@@ -10,28 +10,28 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 2 of 7 (Parser & AST)
-Plan: 1 of 3 in current phase (02-01 complete)
+Plan: 2 of 3 in current phase (02-02 complete)
 Status: Executing Phase 2
-Last activity: 2026-02-25 -- Completed 02-01-PLAN.md
+Last activity: 2026-02-25 -- Completed 02-02-PLAN.md
 
-Progress: [###.......] 19%
+Progress: [####......] 24%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 4
-- Average duration: 11min
-- Total execution time: 0.75 hours
+- Total plans completed: 5
+- Average duration: 10min
+- Total execution time: 0.83 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
-| 2. Parser & AST | 1/3 | 15min | 15min |
+| 2. Parser & AST | 2/3 | 20min | 10min |
 
 **Recent Trend:**
-- Last 5 plans: 10min, 10min, 10min, 15min
+- Last 5 plans: 10min, 10min, 10min, 15min, 5min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -60,6 +60,13 @@ Recent decisions affecting current work:
 - 02-01: All binary operators left-associative via precedence+1 in infix handler
 - 02-01: make_node is static in parser.c (only parser creates nodes)
 - 02-01: DynArray-to-arena copy pattern for child lists (avoids dangling pointers)
+- 02-02: loop while uses identifier text check (no TOKEN_WHILE); "while" is not a standalone keyword
+- 02-02: Loop-range extracts start/end from NODE_BINARY(..) produced by Pratt parser
+- 02-02: F-string interpolation uses sub-Lexer + sub-Parser for embedded expressions
+- 02-02: Function return type colon disambiguation: type keyword after : means return type; NEWLINE means block start
+- 02-02: Breed body reuses parse_block(); block stmts become breed members
+- 02-02: consume_newline tolerates EOF/DEDENT as implicit statement terminators
+- 02-02: parse() implemented early (plan said Plan 03) for error cap testing
 
 ### Pending Todos
 
@@ -72,5 +79,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 02-01-PLAN.md
+Stopped at: Completed 02-02-PLAN.md
 Resume file: None
