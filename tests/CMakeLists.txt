@@ -1,0 +1,22 @@
+include(FetchContent)
+FetchContent_Declare(
+    unity
+    GIT_REPOSITORY https://github.com/ThrowTheSwitch/Unity.git
+    GIT_TAG v2.6.1
+)
+FetchContent_MakeAvailable(unity)
+
+# Helper function to create a test executable
+function(pepper_add_test test_name test_source)
+    add_executable(${test_name} ${test_source})
+    target_link_libraries(${test_name} PRIVATE pepper_lib unity)
+    add_test(NAME ${test_name} COMMAND ${test_name})
+endfunction()
+
+pepper_add_test(test_arena test_arena.c)
+pepper_add_test(test_array test_array.c)
+pepper_add_test(test_table test_table.c)
+pepper_add_test(test_lexer_basic test_lexer_basic.c)
+pepper_add_test(test_lexer_literals test_lexer_literals.c)
+pepper_add_test(test_lexer_indent test_lexer_indent.c)
+pepper_add_test(test_lexer_errors test_lexer_errors.c)

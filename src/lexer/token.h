@@ -1,0 +1,100 @@
+#ifndef PEPPER_TOKEN_H
+#define PEPPER_TOKEN_H
+
+#include <stdbool.h>
+
+typedef enum {
+    /* Single-character tokens */
+    TOKEN_LEFT_PAREN,       /* ( */
+    TOKEN_RIGHT_PAREN,      /* ) */
+    TOKEN_LEFT_BRACKET,     /* [ */
+    TOKEN_RIGHT_BRACKET,    /* ] */
+    TOKEN_LEFT_BRACE,       /* { */
+    TOKEN_RIGHT_BRACE,      /* } */
+    TOKEN_COMMA,            /* , */
+    TOKEN_DOT,              /* . */
+    TOKEN_COLON,            /* : */
+    TOKEN_PLUS,             /* + */
+    TOKEN_MINUS,            /* - */
+    TOKEN_STAR,             /* * */
+    TOKEN_SLASH,            /* / */
+    TOKEN_PERCENT,          /* % */
+
+    /* One or two character tokens */
+    TOKEN_EQUAL,            /* = */
+    TOKEN_EQUAL_EQUAL,      /* == */
+    TOKEN_BANG,             /* ! (used in != parsing) */
+    TOKEN_BANG_EQUAL,       /* != */
+    TOKEN_LESS,             /* < */
+    TOKEN_LESS_EQUAL,       /* <= */
+    TOKEN_GREATER,          /* > */
+    TOKEN_GREATER_EQUAL,    /* >= */
+    TOKEN_DOT_DOT,          /* .. (range operator) */
+
+    /* Literals */
+    TOKEN_IDENTIFIER,
+    TOKEN_STRING,           /* "..." */
+    TOKEN_RAW_STRING,       /* r"..." */
+    TOKEN_MULTILINE_STRING, /* """...""" */
+    TOKEN_INT_LITERAL,      /* 42, 0xFF, 0b1010 */
+    TOKEN_FLOAT_LITERAL,    /* 3.14 */
+    TOKEN_FSTRING,          /* f"..." (Phase 6+, token type defined now) */
+
+    /* Dog-themed keywords */
+    TOKEN_BARK,             /* print */
+    TOKEN_RETRIEVE,         /* import */
+    TOKEN_FETCH,            /* return */
+    TOKEN_SIT,              /* break */
+    TOKEN_STAY,             /* continue */
+    TOKEN_LOOP,             /* loop */
+    TOKEN_SNIFF,            /* if */
+    TOKEN_ESNIFF,           /* elif */
+    TOKEN_ELSE,             /* else */
+    TOKEN_GOOD,             /* true */
+    TOKEN_BAD,              /* false */
+    TOKEN_BREED,            /* class/struct */
+
+    /* Conventional keywords */
+    TOKEN_FN,               /* function definition */
+    TOKEN_LET,              /* immutable variable */
+    TOKEN_MUT,              /* mutable variable */
+    TOKEN_AND,              /* logical and */
+    TOKEN_OR,               /* logical or */
+    TOKEN_NOT,              /* logical not */
+    TOKEN_IN,               /* loop iteration */
+    TOKEN_INT_TYPE,         /* int type name */
+    TOKEN_FLOAT_TYPE,       /* float type name */
+    TOKEN_STR_TYPE,         /* str type name */
+    TOKEN_BOOL_TYPE,        /* bool type name */
+
+    /* Indentation */
+    TOKEN_INDENT,           /* Indentation increased */
+    TOKEN_DEDENT,           /* Indentation decreased */
+    TOKEN_NEWLINE,          /* End of logical line */
+
+    /* Special */
+    TOKEN_EOF,              /* End of file */
+    TOKEN_ERROR,            /* Lexer error (message in token start) */
+
+    TOKEN_COUNT             /* Sentinel for array sizing */
+} TokenType;
+
+typedef struct {
+    TokenType type;
+    const char* start;      /* Pointer into source buffer */
+    int length;
+    int line;
+    int column;
+} Token;
+
+/* Return a human-readable name for a token type.
+ * E.g. TOKEN_BARK -> "bark", TOKEN_PLUS -> "+", TOKEN_INDENT -> "INDENT". */
+const char* token_type_name(TokenType type);
+
+/* Return true if the token type is a keyword (dog-themed or conventional). */
+bool token_is_keyword(TokenType type);
+
+/* Return true if the token type is a literal (identifier, string, number). */
+bool token_is_literal(TokenType type);
+
+#endif /* PEPPER_TOKEN_H */

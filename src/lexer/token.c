@@ -1,0 +1,91 @@
+#include "lexer/token.h"
+
+/* Static array of token type names indexed by TokenType for O(1) lookup. */
+static const char* token_names[] = {
+    /* Single-character tokens */
+    [TOKEN_LEFT_PAREN]      = "(",
+    [TOKEN_RIGHT_PAREN]     = ")",
+    [TOKEN_LEFT_BRACKET]    = "[",
+    [TOKEN_RIGHT_BRACKET]   = "]",
+    [TOKEN_LEFT_BRACE]      = "{",
+    [TOKEN_RIGHT_BRACE]     = "}",
+    [TOKEN_COMMA]           = ",",
+    [TOKEN_DOT]             = ".",
+    [TOKEN_COLON]           = ":",
+    [TOKEN_PLUS]            = "+",
+    [TOKEN_MINUS]           = "-",
+    [TOKEN_STAR]            = "*",
+    [TOKEN_SLASH]           = "/",
+    [TOKEN_PERCENT]         = "%",
+
+    /* One or two character tokens */
+    [TOKEN_EQUAL]           = "=",
+    [TOKEN_EQUAL_EQUAL]     = "==",
+    [TOKEN_BANG]            = "!",
+    [TOKEN_BANG_EQUAL]      = "!=",
+    [TOKEN_LESS]            = "<",
+    [TOKEN_LESS_EQUAL]      = "<=",
+    [TOKEN_GREATER]         = ">",
+    [TOKEN_GREATER_EQUAL]   = ">=",
+    [TOKEN_DOT_DOT]         = "..",
+
+    /* Literals */
+    [TOKEN_IDENTIFIER]      = "IDENTIFIER",
+    [TOKEN_STRING]          = "STRING",
+    [TOKEN_RAW_STRING]      = "RAW_STRING",
+    [TOKEN_MULTILINE_STRING]= "MULTILINE_STRING",
+    [TOKEN_INT_LITERAL]     = "INT",
+    [TOKEN_FLOAT_LITERAL]   = "FLOAT",
+    [TOKEN_FSTRING]         = "FSTRING",
+
+    /* Dog-themed keywords */
+    [TOKEN_BARK]            = "bark",
+    [TOKEN_RETRIEVE]        = "retrieve",
+    [TOKEN_FETCH]           = "fetch",
+    [TOKEN_SIT]             = "sit",
+    [TOKEN_STAY]            = "stay",
+    [TOKEN_LOOP]            = "loop",
+    [TOKEN_SNIFF]           = "sniff",
+    [TOKEN_ESNIFF]          = "esniff",
+    [TOKEN_ELSE]            = "else",
+    [TOKEN_GOOD]            = "good",
+    [TOKEN_BAD]             = "bad",
+    [TOKEN_BREED]           = "breed",
+
+    /* Conventional keywords */
+    [TOKEN_FN]              = "fn",
+    [TOKEN_LET]             = "let",
+    [TOKEN_MUT]             = "mut",
+    [TOKEN_AND]             = "and",
+    [TOKEN_OR]              = "or",
+    [TOKEN_NOT]             = "not",
+    [TOKEN_IN]              = "in",
+    [TOKEN_INT_TYPE]        = "int",
+    [TOKEN_FLOAT_TYPE]      = "float",
+    [TOKEN_STR_TYPE]        = "str",
+    [TOKEN_BOOL_TYPE]       = "bool",
+
+    /* Indentation */
+    [TOKEN_INDENT]          = "INDENT",
+    [TOKEN_DEDENT]          = "DEDENT",
+    [TOKEN_NEWLINE]         = "NEWLINE",
+
+    /* Special */
+    [TOKEN_EOF]             = "EOF",
+    [TOKEN_ERROR]           = "ERROR",
+};
+
+const char* token_type_name(TokenType type) {
+    if (type < 0 || type >= TOKEN_COUNT) {
+        return "<unknown>";
+    }
+    return token_names[type];
+}
+
+bool token_is_keyword(TokenType type) {
+    return (type >= TOKEN_BARK && type <= TOKEN_BOOL_TYPE);
+}
+
+bool token_is_literal(TokenType type) {
+    return (type >= TOKEN_IDENTIFIER && type <= TOKEN_FSTRING);
+}
