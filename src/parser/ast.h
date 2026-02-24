@@ -1,0 +1,93 @@
+#ifndef PEPPER_AST_H
+#define PEPPER_AST_H
+
+#include "lexer/token.h"
+
+/* ---------- Node types ---------- */
+
+typedef enum {
+    /* Expressions */
+    NODE_LITERAL,          /* int, float, string, bool literals */
+    NODE_IDENTIFIER,       /* variable reference */
+    NODE_UNARY,            /* -expr, not expr */
+    NODE_BINARY,           /* expr op expr */
+    NODE_CALL,             /* expr(args...) */
+    NODE_INDEX,            /* expr[index] */
+    NODE_MEMBER,           /* expr.field */
+    NODE_GROUPING,         /* (expr) */
+    NODE_FSTRING,          /* f"text {expr} text" */
+    NODE_ARRAY_LITERAL,    /* [expr, expr, ...] */
+
+    /* Statements */
+    NODE_EXPRESSION_STMT,  /* expr at statement level */
+    NODE_LET_DECL,         /* let x: type = expr */
+    NODE_MUT_DECL,         /* mut x: type = expr */
+    NODE_ASSIGN,           /* x = expr */
+    NODE_BLOCK,            /* INDENT stmts DEDENT */
+
+    /* Control flow */
+    NODE_IF,               /* sniff/esniff/else */
+    NODE_LOOP_RANGE,       /* loop i in expr..expr: */
+    NODE_LOOP_WHILE,       /* loop while cond: */
+    NODE_BREAK,            /* sit */
+    NODE_CONTINUE,         /* stay */
+    NODE_RETURN,           /* fetch expr */
+
+    /* Definitions */
+    NODE_FN_DEF,           /* fn name(params): return_type: body */
+    NODE_BREED_DEF,        /* breed Name: body */
+    NODE_PARAM,            /* name: type (in function params) */
+
+    /* Types */
+    NODE_TYPE_ANNOTATION,  /* type name with source location */
+
+    /* Top-level */
+    NODE_PROGRAM,          /* root: list of top-level statements */
+} NodeType;
+
+/* ---------- AST node ---------- */
+
+typedef struct ASTNode ASTNode;
+
+struct ASTNode {
+    NodeType type;
+    int line;
+    int column;
+    union {
+        struct { Token value; } literal;
+        struct { Token name; } identifier;
+        struct { TokenType op; ASTNode* operand; } unary;
+        struct { TokenType op; ASTNode* left; ASTNode* right; } binary;
+        struct { ASTNode* callee; ASTNode** args; int arg_count; } call;
+        struct { ASTNode* object; ASTNode* index; } index_expr;
+        struct { ASTNode* object; Token name; } member;
+        struct { ASTNode* expr; } grouping;
+        struct {
+            Token name; ASTNode* type_ann;
+            ASTNode* initializer; bool is_mutable;
+        } var_decl;
+        struct { ASTNode* target; ASTNode* value; } assign;
+        struct { ASTNode** stmts; int stmt_count; } block;
+        struct {
+            ASTNode* condition; ASTNode* then_block;
+            ASTNode** esniff_conditions; ASTNode** esniff_blocks;
+            int esniff_count; ASTNode* else_block;
+        } if_stmt;
+        struct { Token var; ASTNode* start; ASTNode* end; ASTNode* body; } loop_range;
+        struct { ASTNode* condition; ASTNode* body; } loop_while;
+        struct { ASTNode* value; } return_stmt;
+        struct {
+            Token name; ASTNode** params; int param_count;
+            ASTNode* return_type; ASTNode* body;
+        } fn_def;
+        struct { Token name; ASTNode** members; int member_count; } breed_def;
+        struct { Token name; ASTNode* type_ann; } param;
+        struct { Token name; } type_ann;
+        struct { ASTNode** stmts; int stmt_count; } program;
+        struct { ASTNode* expr; } expr_stmt;
+        struct { ASTNode** parts; int part_count; } fstring;
+        struct { ASTNode** elements; int element_count; } array_literal;
+    };
+};
+
+#endif /* PEPPER_AST_H */
