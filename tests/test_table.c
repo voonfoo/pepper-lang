@@ -2,6 +2,7 @@
 #include "common/table.h"
 #include "common/strings.h"
 #include <string.h>
+#include <stdlib.h>
 
 static Table table;
 
@@ -154,9 +155,14 @@ void test_string_intern_deduplication(void) {
     TEST_ASSERT_NOT_EQUAL((uintptr_t)s1, (uintptr_t)s3);
     TEST_ASSERT_EQUAL_STRING("world", s3);
 
-    /* Clean up: free interned strings (they were malloc'd). */
-    /* NOTE: In production, interned strings live in an arena. Here we
-     * skip freeing individual strings since this is a test. */
+    /* Clean up: free interned strings (they were malloc'd by string_intern).
+     * In production, interned strings would live in an arena. Here we must
+     * free them explicitly to avoid leaks detected by ASan. */
+    for (int i = 0; i < intern_table.capacity; i++) {
+        if (intern_table.entries[i].is_occupied) {
+            free((void*)intern_table.entries[i].key);
+        }
+    }
     table_free(&intern_table);
 }
 

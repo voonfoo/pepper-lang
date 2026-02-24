@@ -6,6 +6,9 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(unity)
 
+# Enable double-precision floating-point assertions in Unity
+target_compile_definitions(unity PUBLIC UNITY_INCLUDE_DOUBLE)
+
 # Helper function to create a test executable
 function(pepper_add_test test_name test_source)
     add_executable(${test_name} ${test_source})

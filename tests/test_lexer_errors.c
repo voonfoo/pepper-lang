@@ -23,7 +23,7 @@ static Token expect_token(Lexer* lexer, TokenType expected) {
 
 static Token expect_error_containing(Lexer* lexer, const char* substring) {
     Token tok = next_token(lexer);
-    char msg[256];
+    char msg[512];
     snprintf(msg, sizeof(msg), "expected TOKEN_ERROR but got %s",
              token_type_name(tok.type));
     TEST_ASSERT_EQUAL_INT_MESSAGE(TOKEN_ERROR, tok.type, msg);
