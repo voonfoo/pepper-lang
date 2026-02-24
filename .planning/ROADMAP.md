@@ -13,7 +13,7 @@ Pepper is a statically-typed, compiled programming language with Python-like ind
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Foundation & Lexer** - Cross-platform build system, core infrastructure, and a fully-tested indentation-aware lexer
-- [ ] **Phase 2: Parser & AST** - Recursive descent parser producing a complete AST from all Pepper syntax constructs
+- [x] **Phase 2: Parser & AST** - Recursive descent parser producing a complete AST from all Pepper syntax constructs
 - [ ] **Phase 3: Type Checker** - Static type checking with error recovery, symbol table, and clear compile-time error messages
 - [ ] **Phase 4: Bytecode Compiler & VM** - Bytecode generation and stack-based VM executing the first end-to-end Pepper programs
 - [ ] **Phase 5: Control Flow & Functions** - Conditionals, loops, function definitions/calls, recursion, and early return
@@ -52,7 +52,7 @@ Plans:
 Plans:
 - [x] 02-01-PLAN.md -- AST node definitions, parser infrastructure, and Pratt expression parsing (TDD)
 - [x] 02-02-PLAN.md -- Statement and declaration parsing with error recovery and f-string parsing (TDD)
-- [ ] 02-03-PLAN.md -- Top-level parse() entry point, AST debug printer, and integration tests
+- [x] 02-03-PLAN.md -- Top-level parse() entry point, AST debug printer, and integration tests
 
 ### Phase 3: Type Checker
 **Goal**: The type checker validates all types at compile time, catching type errors before bytecode generation, with error recovery that reports multiple errors per compilation

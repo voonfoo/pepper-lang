@@ -5,33 +5,33 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 2 in progress: Parser & AST
+**Current focus:** Phase 2 complete. Ready for Phase 3: Type Checker
 
 ## Current Position
 
-Phase: 2 of 7 (Parser & AST)
-Plan: 2 of 3 in current phase (02-02 complete)
-Status: Executing Phase 2
-Last activity: 2026-02-25 -- Completed 02-02-PLAN.md
+Phase: 3 of 7 (Type Checker)
+Plan: 0 of ? in current phase (phase not yet planned)
+Status: Phase 2 Complete
+Last activity: 2026-02-25 -- Completed 02-03-PLAN.md
 
-Progress: [####......] 24%
+Progress: [####......] 29%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 5
+- Total plans completed: 6
 - Average duration: 10min
-- Total execution time: 0.83 hours
+- Total execution time: 0.98 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
-| 2. Parser & AST | 2/3 | 20min | 10min |
+| 2. Parser & AST | 3/3 | 29min | 10min |
 
 **Recent Trend:**
-- Last 5 plans: 10min, 10min, 10min, 15min, 5min
+- Last 5 plans: 10min, 10min, 15min, 5min, 9min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -67,6 +67,10 @@ Recent decisions affecting current work:
 - 02-02: Breed body reuses parse_block(); block stmts become breed members
 - 02-02: consume_newline tolerates EOF/DEDENT as implicit statement terminators
 - 02-02: parse() implemented early (plan said Plan 03) for error cap testing
+- 02-03: ParseResult struct replaces old ASTNode* + DynArray* signature for cleaner public API
+- 02-03: Error array arena-allocated in ParseResult (no caller cleanup needed beyond arena destroy)
+- 02-03: format_parse_error takes full source string and walks to Nth line (no internal state dependency)
+- 02-03: ast_to_string returns malloc'd copy so caller can free independently of StringBuffer
 
 ### Pending Todos
 
@@ -79,5 +83,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 02-02-PLAN.md
+Stopped at: Completed 02-03-PLAN.md (Phase 2 complete)
 Resume file: None
