@@ -31,12 +31,13 @@ typedef struct {
     Precedence precedence;
 } ParseRule;
 
-/* Forward declarations for parse rule handlers */
+/* Forward declarations for expression handlers */
 static ASTNode* literal(Parser* p);
 static ASTNode* variable(Parser* p);
 static ASTNode* unary(Parser* p);
 static ASTNode* grouping(Parser* p);
 static ASTNode* array_lit(Parser* p);
+static ASTNode* fstring(Parser* p);
 static ASTNode* binary(Parser* p, ASTNode* left);
 static ASTNode* call(Parser* p, ASTNode* left);
 static ASTNode* index_expr(Parser* p, ASTNode* left);
@@ -45,6 +46,11 @@ static ASTNode* member(Parser* p, ASTNode* left);
 static ParseRule* get_rule(TokenType type);
 static ASTNode* parse_expression(Parser* p, Precedence min_prec);
 static ASTNode* expression(Parser* p);
+
+/* Forward declarations for statement parsers */
+static ASTNode* parse_declaration(Parser* p);
+static ASTNode* parse_block(Parser* p);
+static void synchronize(Parser* p);
 
 /* ================================================================
  *  AST node creation
@@ -106,6 +112,68 @@ static bool match(Parser* p, TokenType type) {
     if (!check(p, type)) return false;
     advance(p);
     return true;
+}
+
+/* ================================================================
+ *  NEWLINE handling helpers
+ * ================================================================ */
+
+/* Consume a NEWLINE token at end of statement. */
+static void consume_newline(Parser* p) {
+    if (check(p, TOKEN_NEWLINE)) {
+        advance(p);
+        return;
+    }
+    /* At EOF or DEDENT, don't require newline */
+    if (check(p, TOKEN_EOF) || check(p, TOKEN_DEDENT)) return;
+    error_at_current(p, "expected newline after statement");
+}
+
+/* Skip any pending NEWLINE tokens (used between statements in blocks). */
+static void skip_newlines(Parser* p) {
+    while (check(p, TOKEN_NEWLINE)) {
+        advance(p);
+    }
+}
+
+/* ================================================================
+ *  Type annotation parsing
+ * ================================================================ */
+
+static ASTNode* parse_type_annotation(Parser* p) {
+    /* Expect a type keyword or identifier */
+    if (check(p, TOKEN_INT_TYPE) || check(p, TOKEN_FLOAT_TYPE) ||
+        check(p, TOKEN_STR_TYPE) || check(p, TOKEN_BOOL_TYPE) ||
+        check(p, TOKEN_IDENTIFIER)) {
+        advance(p);
+        ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
+        node->type_ann.name = p->previous;
+        return node;
+    }
+
+    /* Array type: [type] */
+    if (check(p, TOKEN_LEFT_BRACKET)) {
+        advance(p);
+        int line = p->previous.line;
+        int col = p->previous.column;
+
+        /* Parse inner type */
+        ASTNode* inner = parse_type_annotation(p);
+        (void)inner; /* Array type annotation stores name token */
+        consume(p, TOKEN_RIGHT_BRACKET, "expected ']' after array type");
+
+        /* For now, create a type annotation with the bracket token */
+        ASTNode* node = arena_new(p->arena, ASTNode, 1);
+        node->type = NODE_TYPE_ANNOTATION;
+        node->line = line;
+        node->column = col;
+        /* Store a synthetic token for array type */
+        node->type_ann.name = p->previous;
+        return node;
+    }
+
+    error_at_current(p, "expected type name");
+    return NULL;
 }
 
 /* ================================================================
@@ -187,6 +255,134 @@ static ASTNode* array_lit(Parser* p) {
     node->column = col;
     node->array_literal.elements = arena_elems;
     node->array_literal.element_count = count;
+    return node;
+}
+
+/* ================================================================
+ *  F-string parsing
+ * ================================================================ */
+
+static ASTNode* fstring(Parser* p) {
+    int line = p->previous.line;
+    int col = p->previous.column;
+    Token fstr_token = p->previous;
+
+    /* Token content is f"..." -- skip the f" prefix and trailing " */
+    const char* content = fstr_token.start + 2; /* skip f" */
+    int content_len = fstr_token.length - 3;    /* skip f" and trailing " */
+
+    if (content_len < 0) content_len = 0;
+
+    DynArray parts;
+    ARRAY_INIT(parts, ASTNode*);
+
+    int i = 0;
+    while (i < content_len) {
+        /* Check for interpolation */
+        if (content[i] == '{') {
+            /* Handle escaped brace {{ */
+            if (i + 1 < content_len && content[i + 1] == '{') {
+                /* Literal { -- create a string literal part for it */
+                ASTNode* lit = arena_new(p->arena, ASTNode, 1);
+                lit->type = NODE_LITERAL;
+                lit->line = line;
+                lit->column = col;
+                lit->literal.value.type = TOKEN_STRING;
+                lit->literal.value.start = content + i;
+                lit->literal.value.length = 1;
+                lit->literal.value.line = line;
+                lit->literal.value.column = col;
+                ARRAY_PUSH(parts, ASTNode*, lit);
+                i += 2;
+                continue;
+            }
+
+            /* Find matching } */
+            int brace_depth = 1;
+            int start = i + 1;
+            int end = start;
+            while (end < content_len && brace_depth > 0) {
+                if (content[end] == '{') brace_depth++;
+                else if (content[end] == '}') brace_depth--;
+                if (brace_depth > 0) end++;
+            }
+
+            /* Parse the expression between { and } */
+            int expr_len = end - start;
+            if (expr_len > 0) {
+                /* Create a temporary source string for the expression */
+                char* expr_src = (char*)malloc(expr_len + 1);
+                memcpy(expr_src, content + start, expr_len);
+                expr_src[expr_len] = '\0';
+
+                /* Create a sub-lexer and sub-parser for the expression */
+                Lexer sub_lexer;
+                init_lexer(&sub_lexer, expr_src);
+
+                Parser sub_parser;
+                memset(&sub_parser, 0, sizeof(Parser));
+                sub_parser.lexer = &sub_lexer;
+                sub_parser.arena = p->arena;
+                ARRAY_INIT(sub_parser.errors, ParseError);
+
+                advance(&sub_parser);
+                ASTNode* expr_node = expression(&sub_parser);
+
+                if (expr_node != NULL) {
+                    ARRAY_PUSH(parts, ASTNode*, expr_node);
+                }
+
+                ARRAY_FREE(sub_parser.errors);
+                free(expr_src);
+            }
+
+            i = end + 1; /* skip past } */
+            continue;
+        }
+
+        /* Literal text segment -- collect until { or end */
+        int seg_start = i;
+        while (i < content_len && content[i] != '{') {
+            /* Handle escaped }} */
+            if (content[i] == '}' && i + 1 < content_len && content[i + 1] == '}') {
+                i += 2;
+                continue;
+            }
+            i++;
+        }
+
+        int seg_len = i - seg_start;
+        if (seg_len > 0) {
+            ASTNode* lit = arena_new(p->arena, ASTNode, 1);
+            lit->type = NODE_LITERAL;
+            lit->line = line;
+            lit->column = col;
+            lit->literal.value.type = TOKEN_STRING;
+            lit->literal.value.start = content + seg_start;
+            lit->literal.value.length = seg_len;
+            lit->literal.value.line = line;
+            lit->literal.value.column = col;
+            ARRAY_PUSH(parts, ASTNode*, lit);
+        }
+    }
+
+    /* Copy parts to arena */
+    int part_count = parts.count;
+    ASTNode** arena_parts = NULL;
+    if (part_count > 0) {
+        arena_parts = arena_new(p->arena, ASTNode*, part_count);
+        for (int j = 0; j < part_count; j++) {
+            arena_parts[j] = ARRAY_GET(parts, ASTNode*, j);
+        }
+    }
+    ARRAY_FREE(parts);
+
+    ASTNode* node = arena_new(p->arena, ASTNode, 1);
+    node->type = NODE_FSTRING;
+    node->line = line;
+    node->column = col;
+    node->fstring.parts = arena_parts;
+    node->fstring.part_count = part_count;
     return node;
 }
 
@@ -280,7 +476,7 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_RAW_STRING]    = { literal,   NULL,       PREC_NONE },
     [TOKEN_GOOD]          = { literal,   NULL,       PREC_NONE },
     [TOKEN_BAD]           = { literal,   NULL,       PREC_NONE },
-    [TOKEN_FSTRING]       = { literal,   NULL,       PREC_NONE },
+    [TOKEN_FSTRING]       = { fstring,   NULL,       PREC_NONE },
 
     /* Identifiers */
     [TOKEN_IDENTIFIER]    = { variable,  NULL,       PREC_NONE },
@@ -353,6 +549,388 @@ static ASTNode* expression(Parser* p) {
 }
 
 /* ================================================================
+ *  Error recovery
+ * ================================================================ */
+
+static void synchronize(Parser* p) {
+    p->panic_mode = false;
+
+    while (p->current.type != TOKEN_EOF) {
+        /* Synchronize at statement boundaries */
+        if (p->previous.type == TOKEN_NEWLINE) return;
+        if (p->previous.type == TOKEN_DEDENT) return;
+
+        /* Statement-starting keywords are sync points */
+        switch (p->current.type) {
+            case TOKEN_FN:
+            case TOKEN_LET:
+            case TOKEN_MUT:
+            case TOKEN_SNIFF:
+            case TOKEN_LOOP:
+            case TOKEN_FETCH:
+            case TOKEN_BARK:
+            case TOKEN_BREED:
+            case TOKEN_SIT:
+            case TOKEN_STAY:
+                return;
+            default:
+                advance(p);
+        }
+    }
+}
+
+/* ================================================================
+ *  Statement parsing functions
+ * ================================================================ */
+
+/* --- Variable declaration: let / mut --- */
+
+static ASTNode* parse_let_or_mut(Parser* p, bool is_mutable) {
+    /* TOKEN_LET or TOKEN_MUT already consumed */
+    consume(p, TOKEN_IDENTIFIER, "expected variable name");
+    Token name = p->previous;
+
+    /* Optional type annotation */
+    ASTNode* type_ann = NULL;
+    if (match(p, TOKEN_COLON)) {
+        type_ann = parse_type_annotation(p);
+    }
+
+    /* Optional initializer */
+    ASTNode* init = NULL;
+    if (match(p, TOKEN_EQUAL)) {
+        init = expression(p);
+    }
+
+    consume_newline(p);
+
+    NodeType nt = is_mutable ? NODE_MUT_DECL : NODE_LET_DECL;
+    ASTNode* node = make_node(p, nt);
+    node->var_decl.name = name;
+    node->var_decl.type_ann = type_ann;
+    node->var_decl.initializer = init;
+    node->var_decl.is_mutable = is_mutable;
+    return node;
+}
+
+/* --- Assignment or expression statement --- */
+
+static ASTNode* parse_expression_statement(Parser* p) {
+    ASTNode* expr = expression(p);
+
+    /* If next token is '=', this is an assignment */
+    if (match(p, TOKEN_EQUAL)) {
+        ASTNode* value = expression(p);
+        consume_newline(p);
+
+        ASTNode* node = make_node(p, NODE_ASSIGN);
+        node->assign.target = expr;
+        node->assign.value = value;
+        return node;
+    }
+
+    /* Otherwise it's an expression statement */
+    consume_newline(p);
+
+    ASTNode* node = make_node(p, NODE_EXPRESSION_STMT);
+    node->expr_stmt.expr = expr;
+    return node;
+}
+
+/* --- Block parsing: INDENT stmts DEDENT --- */
+
+static ASTNode* parse_block(Parser* p) {
+    consume(p, TOKEN_INDENT, "expected indented block");
+
+    DynArray stmts;
+    ARRAY_INIT(stmts, ASTNode*);
+
+    /* Skip leading newlines */
+    skip_newlines(p);
+
+    while (!check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
+        ASTNode* stmt = parse_declaration(p);
+        if (stmt != NULL) {
+            ARRAY_PUSH(stmts, ASTNode*, stmt);
+        }
+        if (p->panic_mode) synchronize(p);
+        /* Skip newlines between statements */
+        skip_newlines(p);
+    }
+
+    consume(p, TOKEN_DEDENT, "expected end of indented block");
+
+    /* Copy to arena */
+    int count = stmts.count;
+    ASTNode** arena_stmts = NULL;
+    if (count > 0) {
+        arena_stmts = arena_new(p->arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) {
+            arena_stmts[i] = ARRAY_GET(stmts, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(stmts);
+
+    ASTNode* node = make_node(p, NODE_BLOCK);
+    node->block.stmts = arena_stmts;
+    node->block.stmt_count = count;
+    return node;
+}
+
+/* --- sniff/esniff/else --- */
+
+static ASTNode* parse_if(Parser* p) {
+    /* TOKEN_SNIFF already consumed */
+    ASTNode* condition = expression(p);
+    consume(p, TOKEN_COLON, "expected ':' after sniff condition");
+    consume_newline(p);
+    ASTNode* then_block = parse_block(p);
+
+    /* Collect esniff chains */
+    DynArray esniff_conds, esniff_blocks;
+    ARRAY_INIT(esniff_conds, ASTNode*);
+    ARRAY_INIT(esniff_blocks, ASTNode*);
+
+    while (match(p, TOKEN_ESNIFF)) {
+        ASTNode* econd = expression(p);
+        consume(p, TOKEN_COLON, "expected ':' after esniff condition");
+        consume_newline(p);
+        ASTNode* eblock = parse_block(p);
+        ARRAY_PUSH(esniff_conds, ASTNode*, econd);
+        ARRAY_PUSH(esniff_blocks, ASTNode*, eblock);
+    }
+
+    ASTNode* else_block = NULL;
+    if (match(p, TOKEN_ELSE)) {
+        consume(p, TOKEN_COLON, "expected ':' after else");
+        consume_newline(p);
+        else_block = parse_block(p);
+    }
+
+    /* Copy esniff arrays to arena */
+    int esniff_count = esniff_conds.count;
+    ASTNode** arena_esniff_conds = NULL;
+    ASTNode** arena_esniff_blocks = NULL;
+    if (esniff_count > 0) {
+        arena_esniff_conds = arena_new(p->arena, ASTNode*, esniff_count);
+        arena_esniff_blocks = arena_new(p->arena, ASTNode*, esniff_count);
+        for (int i = 0; i < esniff_count; i++) {
+            arena_esniff_conds[i] = ARRAY_GET(esniff_conds, ASTNode*, i);
+            arena_esniff_blocks[i] = ARRAY_GET(esniff_blocks, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(esniff_conds);
+    ARRAY_FREE(esniff_blocks);
+
+    ASTNode* node = make_node(p, NODE_IF);
+    node->if_stmt.condition = condition;
+    node->if_stmt.then_block = then_block;
+    node->if_stmt.esniff_conditions = arena_esniff_conds;
+    node->if_stmt.esniff_blocks = arena_esniff_blocks;
+    node->if_stmt.esniff_count = esniff_count;
+    node->if_stmt.else_block = else_block;
+    return node;
+}
+
+/* --- Loops --- */
+
+/* Check if current token is an identifier with the given text. */
+static bool check_identifier(Parser* p, const char* text) {
+    if (p->current.type != TOKEN_IDENTIFIER) return false;
+    int len = (int)strlen(text);
+    return p->current.length == len &&
+           memcmp(p->current.start, text, len) == 0;
+}
+
+static ASTNode* parse_loop(Parser* p) {
+    /* TOKEN_LOOP already consumed */
+
+    if (check_identifier(p, "while")) {
+        advance(p); /* consume "while" identifier */
+        /* loop while cond: body */
+        ASTNode* condition = expression(p);
+        consume(p, TOKEN_COLON, "expected ':' after loop while condition");
+        consume_newline(p);
+        ASTNode* body = parse_block(p);
+
+        ASTNode* node = make_node(p, NODE_LOOP_WHILE);
+        node->loop_while.condition = condition;
+        node->loop_while.body = body;
+        return node;
+    }
+
+    /* loop i in start..end: body */
+    consume(p, TOKEN_IDENTIFIER, "expected loop variable name");
+    Token var = p->previous;
+
+    consume(p, TOKEN_IN, "expected 'in' after loop variable");
+
+    /* Parse the range expression -- expect expr..expr */
+    ASTNode* range_expr = expression(p);
+
+    /* Extract start and end from range binary node */
+    ASTNode* start = NULL;
+    ASTNode* end = NULL;
+    if (range_expr != NULL && range_expr->type == NODE_BINARY &&
+        range_expr->binary.op == TOKEN_DOT_DOT) {
+        start = range_expr->binary.left;
+        end = range_expr->binary.right;
+    } else {
+        /* Not a range expression -- store what we got */
+        start = range_expr;
+        end = NULL;
+    }
+
+    consume(p, TOKEN_COLON, "expected ':' after loop range");
+    consume_newline(p);
+    ASTNode* body = parse_block(p);
+
+    ASTNode* node = make_node(p, NODE_LOOP_RANGE);
+    node->loop_range.var = var;
+    node->loop_range.start = start;
+    node->loop_range.end = end;
+    node->loop_range.body = body;
+    return node;
+}
+
+/* --- Break / Continue / Return --- */
+
+static ASTNode* parse_break(Parser* p) {
+    /* TOKEN_SIT already consumed */
+    ASTNode* node = make_node(p, NODE_BREAK);
+    consume_newline(p);
+    return node;
+}
+
+static ASTNode* parse_continue(Parser* p) {
+    /* TOKEN_STAY already consumed */
+    ASTNode* node = make_node(p, NODE_CONTINUE);
+    consume_newline(p);
+    return node;
+}
+
+static ASTNode* parse_return(Parser* p) {
+    /* TOKEN_FETCH already consumed */
+    ASTNode* value = NULL;
+
+    /* If not at newline/EOF/DEDENT, parse return value */
+    if (!check(p, TOKEN_NEWLINE) && !check(p, TOKEN_EOF) && !check(p, TOKEN_DEDENT)) {
+        value = expression(p);
+    }
+
+    consume_newline(p);
+
+    ASTNode* node = make_node(p, NODE_RETURN);
+    node->return_stmt.value = value;
+    return node;
+}
+
+/* --- Function definition --- */
+
+static ASTNode* parse_fn(Parser* p) {
+    /* TOKEN_FN already consumed */
+    consume(p, TOKEN_IDENTIFIER, "expected function name");
+    Token name = p->previous;
+
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after function name");
+
+    /* Parse parameter list */
+    DynArray params;
+    ARRAY_INIT(params, ASTNode*);
+
+    if (!check(p, TOKEN_RIGHT_PAREN)) {
+        do {
+            consume(p, TOKEN_IDENTIFIER, "expected parameter name");
+            Token pname = p->previous;
+            consume(p, TOKEN_COLON, "expected ':' after parameter name");
+            ASTNode* ptype = parse_type_annotation(p);
+
+            ASTNode* param = make_node(p, NODE_PARAM);
+            param->param.name = pname;
+            param->param.type_ann = ptype;
+            ARRAY_PUSH(params, ASTNode*, param);
+        } while (match(p, TOKEN_COMMA));
+    }
+
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after parameters");
+
+    /* Disambiguation: after ), expect : for either return type or block start.
+     * If next is : followed by a type keyword/identifier (not NEWLINE/INDENT),
+     * parse as return type. Then expect another : for block start. */
+    ASTNode* ret_type = NULL;
+    if (match(p, TOKEN_COLON)) {
+        /* Check what follows the colon */
+        if (!check(p, TOKEN_NEWLINE) && !check(p, TOKEN_INDENT) &&
+            !check(p, TOKEN_EOF)) {
+            /* This colon introduces a return type annotation */
+            ret_type = parse_type_annotation(p);
+            /* Now expect the block-starting colon */
+            consume(p, TOKEN_COLON, "expected ':' before function body");
+        }
+        /* else: this colon IS the block-start colon, no return type */
+    }
+
+    consume_newline(p);
+    ASTNode* body = parse_block(p);
+
+    /* Copy params to arena */
+    int param_count = params.count;
+    ASTNode** arena_params = NULL;
+    if (param_count > 0) {
+        arena_params = arena_new(p->arena, ASTNode*, param_count);
+        for (int i = 0; i < param_count; i++) {
+            arena_params[i] = ARRAY_GET(params, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(params);
+
+    ASTNode* node = make_node(p, NODE_FN_DEF);
+    node->fn_def.name = name;
+    node->fn_def.params = arena_params;
+    node->fn_def.param_count = param_count;
+    node->fn_def.return_type = ret_type;
+    node->fn_def.body = body;
+    return node;
+}
+
+/* --- Breed definition --- */
+
+static ASTNode* parse_breed(Parser* p) {
+    /* TOKEN_BREED already consumed */
+    consume(p, TOKEN_IDENTIFIER, "expected breed name");
+    Token name = p->previous;
+
+    consume(p, TOKEN_COLON, "expected ':' after breed name");
+    consume_newline(p);
+
+    /* Parse body as a block -- members are let/mut/fn declarations */
+    ASTNode* body = parse_block(p);
+
+    /* The block's statements become the breed's members */
+    ASTNode* node = make_node(p, NODE_BREED_DEF);
+    node->breed_def.name = name;
+    node->breed_def.members = body->block.stmts;
+    node->breed_def.member_count = body->block.stmt_count;
+    return node;
+}
+
+/* --- Top-level declaration dispatcher --- */
+
+static ASTNode* parse_declaration(Parser* p) {
+    if (match(p, TOKEN_LET))   return parse_let_or_mut(p, false);
+    if (match(p, TOKEN_MUT))   return parse_let_or_mut(p, true);
+    if (match(p, TOKEN_FN))    return parse_fn(p);
+    if (match(p, TOKEN_SNIFF)) return parse_if(p);
+    if (match(p, TOKEN_LOOP))  return parse_loop(p);
+    if (match(p, TOKEN_SIT))   return parse_break(p);
+    if (match(p, TOKEN_STAY))  return parse_continue(p);
+    if (match(p, TOKEN_FETCH)) return parse_return(p);
+    if (match(p, TOKEN_BREED)) return parse_breed(p);
+
+    return parse_expression_statement(p);
+}
+
+/* ================================================================
  *  Public API
  * ================================================================ */
 
@@ -375,9 +953,84 @@ ASTNode* parse_expression_standalone(const char* source, Arena* arena) {
     return result;
 }
 
+ASTNode* parse_statement_standalone(const char* source, Arena* arena,
+                                    int* error_count) {
+    Lexer lexer;
+    init_lexer(&lexer, source);
+
+    Parser parser;
+    memset(&parser, 0, sizeof(Parser));
+    parser.lexer = &lexer;
+    parser.arena = arena;
+    ARRAY_INIT(parser.errors, ParseError);
+
+    /* Prime the parser with the first token */
+    advance(&parser);
+
+    ASTNode* result = parse_declaration(&parser);
+
+    if (error_count != NULL) {
+        *error_count = parser.error_count;
+    }
+
+    ARRAY_FREE(parser.errors);
+    return result;
+}
+
 ASTNode* parse(const char* source, Arena* arena, DynArray* errors) {
-    (void)source;
-    (void)arena;
-    (void)errors;
-    return NULL; /* Implemented in Plan 03 */
+    Lexer lexer;
+    init_lexer(&lexer, source);
+
+    Parser parser;
+    memset(&parser, 0, sizeof(Parser));
+    parser.lexer = &lexer;
+    parser.arena = arena;
+    ARRAY_INIT(parser.errors, ParseError);
+
+    /* Prime the parser with the first token */
+    advance(&parser);
+
+    DynArray stmts;
+    ARRAY_INIT(stmts, ASTNode*);
+
+    /* Skip leading newlines */
+    skip_newlines(&parser);
+
+    while (!check(&parser, TOKEN_EOF)) {
+        ASTNode* stmt = parse_declaration(&parser);
+        if (stmt != NULL) {
+            ARRAY_PUSH(stmts, ASTNode*, stmt);
+        }
+        if (parser.panic_mode) synchronize(&parser);
+        skip_newlines(&parser);
+    }
+
+    /* Copy to arena */
+    int count = stmts.count;
+    ASTNode** arena_stmts = NULL;
+    if (count > 0) {
+        arena_stmts = arena_new(arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) {
+            arena_stmts[i] = ARRAY_GET(stmts, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(stmts);
+
+    ASTNode* prog = arena_new(arena, ASTNode, 1);
+    prog->type = NODE_PROGRAM;
+    prog->line = 1;
+    prog->column = 1;
+    prog->program.stmts = arena_stmts;
+    prog->program.stmt_count = count;
+
+    /* Copy errors to caller if requested */
+    if (errors != NULL) {
+        for (int i = 0; i < parser.errors.count; i++) {
+            ParseError err = ARRAY_GET(parser.errors, ParseError, i);
+            ARRAY_PUSH(*errors, ParseError, err);
+        }
+    }
+
+    ARRAY_FREE(parser.errors);
+    return prog;
 }
