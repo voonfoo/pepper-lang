@@ -5,32 +5,33 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 1 complete. Ready for Phase 2: Parser & AST
+**Current focus:** Phase 2 in progress: Parser & AST
 
 ## Current Position
 
-Phase: 1 of 7 (Foundation & Lexer) -- COMPLETE
-Plan: 3 of 3 in current phase (all done)
-Status: Phase 1 Complete
-Last activity: 2026-02-24 -- Completed 01-03-PLAN.md
+Phase: 2 of 7 (Parser & AST)
+Plan: 1 of 3 in current phase (02-01 complete)
+Status: Executing Phase 2
+Last activity: 2026-02-25 -- Completed 02-01-PLAN.md
 
-Progress: [##........] 14%
+Progress: [###.......] 19%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 3
-- Average duration: 10min
-- Total execution time: 0.50 hours
+- Total plans completed: 4
+- Average duration: 11min
+- Total execution time: 0.75 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
+| 2. Parser & AST | 1/3 | 15min | 15min |
 
 **Recent Trend:**
-- Last 5 plans: 10min, 10min, 10min
+- Last 5 plans: 10min, 10min, 10min, 15min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -54,6 +55,11 @@ Recent decisions affecting current work:
 - 01-03: Comment-only lines consumed during indentation processing (no tokens emitted)
 - 01-03: Synthetic newline suppressed when last_type is TOKEN_EOF sentinel (no real content emitted)
 - 01-03: handle_indentation returns TOKEN_EOF sentinel to signal no indentation change
+- 02-01: TOKEN_BARK registered as variable prefix in parse rules (bark() parses as regular call)
+- 02-01: Pratt precedence matches CONTEXT.md: OR < AND < EQUALITY < COMPARISON < RANGE < TERM < FACTOR < UNARY < CALL
+- 02-01: All binary operators left-associative via precedence+1 in infix handler
+- 02-01: make_node is static in parser.c (only parser creates nodes)
+- 02-01: DynArray-to-arena copy pattern for child lists (avoids dangling pointers)
 
 ### Pending Todos
 
@@ -65,6 +71,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-02-24
-Stopped at: Completed 01-03-PLAN.md (Phase 1 complete)
+Last session: 2026-02-25
+Stopped at: Completed 02-01-PLAN.md
 Resume file: None

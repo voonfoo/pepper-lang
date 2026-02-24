@@ -50,7 +50,7 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 02-01-PLAN.md -- AST node definitions, parser infrastructure, and Pratt expression parsing (TDD)
+- [x] 02-01-PLAN.md -- AST node definitions, parser infrastructure, and Pratt expression parsing (TDD)
 - [ ] 02-02-PLAN.md -- Statement and declaration parsing with error recovery and f-string parsing (TDD)
 - [ ] 02-03-PLAN.md -- Top-level parse() entry point, AST debug printer, and integration tests
 
@@ -145,7 +145,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Foundation & Lexer | 3/3 | Complete | 2026-02-24 |
-| 2. Parser & AST | 0/0 | Not started | - |
+| 2. Parser & AST | 1/3 | In progress | - |
 | 3. Type Checker | 0/0 | Not started | - |
 | 4. Bytecode Compiler & VM | 0/0 | Not started | - |
 | 5. Control Flow & Functions | 0/0 | Not started | - |
