@@ -2,6 +2,7 @@
 #define PEPPER_AST_H
 
 #include "lexer/token.h"
+#include "common/strings.h"
 
 /* ---------- Node types ---------- */
 
@@ -89,5 +90,13 @@ struct ASTNode {
         struct { ASTNode** elements; int element_count; } array_literal;
     };
 };
+
+/* ---------- AST debug printer ---------- */
+
+/* Print AST in S-expression format to a StringBuffer. */
+void ast_print(ASTNode* node, StringBuffer* buf);
+
+/* Convenience: print AST to a newly allocated string (caller frees). */
+char* ast_to_string(ASTNode* node);
 
 #endif /* PEPPER_AST_H */
