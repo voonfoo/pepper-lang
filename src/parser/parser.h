@@ -14,6 +14,15 @@ typedef struct {
     int column;
 } ParseError;
 
+/* ---------- Parse result ---------- */
+
+typedef struct {
+    ASTNode* program;      /* Root NODE_PROGRAM node (NULL if catastrophic failure) */
+    bool had_error;        /* true if any parse errors occurred */
+    int error_count;       /* number of errors recorded */
+    ParseError* errors;    /* array of ParseError structs (arena-allocated) */
+} ParseResult;
+
 /* ---------- Parser state ---------- */
 
 typedef struct {
@@ -36,8 +45,21 @@ ASTNode* parse_expression_standalone(const char* source, Arena* arena);
  * If error_count is non-NULL, it receives the number of parse errors. */
 ASTNode* parse_statement_standalone(const char* source, Arena* arena, int* error_count);
 
-/* Parse a complete Pepper source file into a program AST node.
- * Implemented in Plan 03. */
-ASTNode* parse(const char* source, Arena* arena, DynArray* errors);
+/* Parse a complete Pepper source file into a NODE_PROGRAM AST.
+ * Returns ParseResult with program root, error flag, error count, and error array.
+ * All allocations come from the provided arena. */
+ParseResult parse(const char* source, Arena* arena);
+
+/* Format a parse error into a Rust-style diagnostic string.
+ * Writes into buf (up to buf_size bytes). Returns number of bytes written.
+ * Format matches format_lex_error():
+ *   error: <message>
+ *    --> line N, column C
+ *     |
+ *   N | <source line>
+ *     |   ^
+ */
+int format_parse_error(const ParseError* error, const char* source,
+                       char* buf, int buf_size);
 
 #endif /* PEPPER_PARSER_H */

@@ -348,14 +348,11 @@ void test_error_count_caps_at_ten(void) {
         "let = 14\n"
         "let = 15\n";
     /* Use parse() to parse multiple statements (error cap test) */
-    DynArray errors;
-    ARRAY_INIT(errors, ParseError);
-    ASTNode* prog = parse(src, &arena, &errors);
-    (void)prog;
+    ParseResult result = parse(src, &arena);
+    (void)result.program;
     /* Error count should be capped at around 10 */
-    TEST_ASSERT_LESS_OR_EQUAL(11, errors.count);
-    TEST_ASSERT_GREATER_OR_EQUAL(1, errors.count);
-    ARRAY_FREE(errors);
+    TEST_ASSERT_LESS_OR_EQUAL(11, result.error_count);
+    TEST_ASSERT_GREATER_OR_EQUAL(1, result.error_count);
 }
 
 /* ================================================================

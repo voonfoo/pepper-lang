@@ -1,4 +1,5 @@
 #include "parser/parser.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -977,7 +978,7 @@ ASTNode* parse_statement_standalone(const char* source, Arena* arena,
     return result;
 }
 
-ASTNode* parse(const char* source, Arena* arena, DynArray* errors) {
+ParseResult parse(const char* source, Arena* arena) {
     Lexer lexer;
     init_lexer(&lexer, source);
 
@@ -1005,7 +1006,7 @@ ASTNode* parse(const char* source, Arena* arena, DynArray* errors) {
         skip_newlines(&parser);
     }
 
-    /* Copy to arena */
+    /* Copy statements to arena */
     int count = stmts.count;
     ASTNode** arena_stmts = NULL;
     if (count > 0) {
@@ -1023,14 +1024,95 @@ ASTNode* parse(const char* source, Arena* arena, DynArray* errors) {
     prog->program.stmts = arena_stmts;
     prog->program.stmt_count = count;
 
-    /* Copy errors to caller if requested */
-    if (errors != NULL) {
-        for (int i = 0; i < parser.errors.count; i++) {
-            ParseError err = ARRAY_GET(parser.errors, ParseError, i);
-            ARRAY_PUSH(*errors, ParseError, err);
+    /* Copy errors to arena-allocated array */
+    int err_count = parser.errors.count;
+    ParseError* arena_errors = NULL;
+    if (err_count > 0) {
+        arena_errors = arena_new(arena, ParseError, err_count);
+        for (int i = 0; i < err_count; i++) {
+            arena_errors[i] = ARRAY_GET(parser.errors, ParseError, i);
         }
     }
 
+    ParseResult result;
+    result.program = prog;
+    result.had_error = parser.had_error;
+    result.error_count = err_count;
+    result.errors = arena_errors;
+
     ARRAY_FREE(parser.errors);
-    return prog;
+    return result;
+}
+
+/* ================================================================
+ *  Error formatting
+ * ================================================================ */
+
+int format_parse_error(const ParseError* error, const char* source,
+                       char* buf, int buf_size) {
+    if (!error || !source || !buf || buf_size <= 0) return 0;
+
+    const char* message = error->message;
+    int line = error->line;
+    int col = error->column;
+
+    /* Walk to the Nth line in source */
+    const char* line_ptr = source;
+    int current_line = 1;
+    while (current_line < line && *line_ptr != '\0') {
+        if (*line_ptr == '\n') {
+            current_line++;
+        }
+        line_ptr++;
+    }
+
+    /* Find end of line */
+    const char* line_end = line_ptr;
+    while (*line_end != '\0' && *line_end != '\n' && *line_end != '\r') {
+        line_end++;
+    }
+    int line_len = (int)(line_end - line_ptr);
+
+    /* Count digits in line number for alignment */
+    int line_digits = 0;
+    { int tmp = line; while (tmp > 0) { line_digits++; tmp /= 10; } }
+    if (line_digits == 0) line_digits = 1;
+
+    /* Format:
+     * error: <message>
+     *  --> line N, column C
+     *   |
+     * N | <source line>
+     *   |   ^
+     */
+    int written = snprintf(buf, (size_t)buf_size,
+        "error: %s\n"
+        " --> line %d, column %d\n"
+        "%*s|\n"
+        "%d | %.*s\n"
+        "%*s|",
+        message,
+        line, col,
+        line_digits + 1, "",
+        line, line_len, line_ptr,
+        line_digits + 1, "");
+
+    if (written < 0 || written >= buf_size) return written;
+
+    /* Add spaces for the caret position */
+    int pos = written;
+    for (int i = 0; i < col; i++) {
+        if (pos < buf_size - 1) {
+            buf[pos++] = ' ';
+        }
+    }
+    if (pos < buf_size - 1) {
+        buf[pos++] = '^';
+    }
+    if (pos < buf_size - 1) {
+        buf[pos++] = '\n';
+    }
+    buf[pos] = '\0';
+
+    return pos;
 }
