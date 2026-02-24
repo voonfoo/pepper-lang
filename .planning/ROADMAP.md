@@ -47,11 +47,12 @@ Plans:
   2. Parser correctly handles indentation-based block scoping via INDENT/DEDENT tokens (no curly braces or explicit end markers)
   3. Expression parsing respects operator precedence and associativity for all arithmetic, comparison, and logical operators
   4. Parser errors include source location and meaningful descriptions (e.g., "expected expression, got 'sniff'")
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 02-01: TBD
-- [ ] 02-02: TBD
+- [ ] 02-01-PLAN.md -- AST node definitions, parser infrastructure, and Pratt expression parsing (TDD)
+- [ ] 02-02-PLAN.md -- Statement and declaration parsing with error recovery and f-string parsing (TDD)
+- [ ] 02-03-PLAN.md -- Top-level parse() entry point, AST debug printer, and integration tests
 
 ### Phase 3: Type Checker
 **Goal**: The type checker validates all types at compile time, catching type errors before bytecode generation, with error recovery that reports multiple errors per compilation
