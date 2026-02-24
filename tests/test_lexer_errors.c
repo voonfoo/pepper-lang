@@ -4,6 +4,7 @@
 #include "common/array.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 void setUp(void) {}
 void tearDown(void) {}

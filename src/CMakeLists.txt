@@ -8,3 +8,4 @@ add_library(pepper_lib STATIC
 )
 
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(pepper_lib PRIVATE ${PEPPER_WARNINGS})

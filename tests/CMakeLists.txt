@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(unity)
 function(pepper_add_test test_name test_source)
     add_executable(${test_name} ${test_source})
     target_link_libraries(${test_name} PRIVATE pepper_lib unity)
+    target_compile_options(${test_name} PRIVATE ${PEPPER_WARNINGS})
     add_test(NAME ${test_name} COMMAND ${test_name})
 endfunction()
 
