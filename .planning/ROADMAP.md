@@ -63,11 +63,11 @@ Plans:
   2. Type checker validates function signatures: parameter types, return types, and argument count at call sites
   3. Type checker uses an error/poison type that prevents cascading errors -- multiple independent type errors are all reported in a single compilation
   4. Type checker builds a hierarchical symbol table that resolves variable references across nested scopes
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 03-01: TBD
-- [ ] 03-02: TBD
+- [x] 03-01-PLAN.md -- Type system infrastructure, symbol table, expression/variable type checking (TDD)
+- [ ] 03-02-PLAN.md -- Two-pass function handling, control flow checking, return analysis, bark() built-in, integration tests (TDD)
 
 ### Phase 4: Bytecode Compiler & VM
 **Goal**: Users can write, compile, and execute simple Pepper programs end-to-end -- the first working "bark('Hello, world!')" from source to output
@@ -145,8 +145,8 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Foundation & Lexer | 3/3 | Complete | 2026-02-24 |
-| 2. Parser & AST | 2/3 | In progress | - |
-| 3. Type Checker | 0/0 | Not started | - |
+| 2. Parser & AST | 3/3 | Complete | 2026-02-25 |
+| 3. Type Checker | 1/2 | In Progress | - |
 | 4. Bytecode Compiler & VM | 0/0 | Not started | - |
 | 5. Control Flow & Functions | 0/0 | Not started | - |
 | 6. Collections, Closures & Breed | 0/0 | Not started | - |

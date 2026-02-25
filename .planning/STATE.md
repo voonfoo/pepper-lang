@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 2 complete. Ready for Phase 3: Type Checker
+**Current focus:** Phase 3 in progress: Type Checker
 
 ## Current Position
 
 Phase: 3 of 7 (Type Checker)
-Plan: 0 of ? in current phase (phase not yet planned)
-Status: Phase 2 Complete
-Last activity: 2026-02-25 -- Completed 02-03-PLAN.md
+Plan: 1 of 2 in current phase
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 03-01-PLAN.md
 
-Progress: [####......] 29%
+Progress: [#####.....] 36%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 6
-- Average duration: 10min
-- Total execution time: 0.98 hours
+- Total plans completed: 7
+- Average duration: 9min
+- Total execution time: 1.05 hours
 
 **By Phase:**
 
@@ -29,10 +29,11 @@ Progress: [####......] 29%
 |-------|-------|-------|----------|
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
+| 3. Type Checker | 1/2 | 4min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 10min, 10min, 15min, 5min, 9min
-- Trend: stable
+- Last 5 plans: 10min, 15min, 5min, 9min, 4min
+- Trend: stable/improving
 
 *Updated after each plan completion*
 
@@ -71,6 +72,9 @@ Recent decisions affecting current work:
 - 02-03: Error array arena-allocated in ParseResult (no caller cleanup needed beyond arena destroy)
 - 02-03: format_parse_error takes full source string and walks to Nth line (no internal state dependency)
 - 02-03: ast_to_string returns malloc'd copy so caller can free independently of StringBuffer
+- 03-01: Symbol table uses array of Table scopes with arena-allocated Symbol* pointers stored as void* values
+- 03-01: Type resolution uses TOKEN_*_TYPE token types directly rather than string comparison
+- 03-01: Poison propagation centralized at top of check_binary/check_unary before operator-specific logic
 
 ### Pending Todos
 
@@ -83,5 +87,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 02-03-PLAN.md (Phase 2 complete)
+Stopped at: Completed 03-01-PLAN.md
 Resume file: None
