@@ -65,6 +65,56 @@ static void patch_jump(Compiler* c, int offset) {
     chunk->code[offset + 1] = (uint8_t)(jump & 0xFF);
 }
 
+/* ---------- Breed field registry (for named-arg reordering) ---------- */
+
+/* Simple registry so the compiler knows field declaration order for each breed.
+ * Stored as a linked list in the top-level compiler. */
+typedef struct BreedFieldInfo {
+    const char* breed_name;
+    int breed_name_len;
+    const char** field_names;    /* Array of field name pointers */
+    int* field_name_lens;        /* Array of field name lengths */
+    int field_count;
+    struct BreedFieldInfo* next;
+} BreedFieldInfo;
+
+/* Global breed registry (set during compilation of top-level program) */
+static BreedFieldInfo* breed_registry = NULL;
+
+static void register_breed_fields(const char* name, int name_len,
+                                   const char** field_names, int* field_name_lens,
+                                   int field_count) {
+    BreedFieldInfo* info = malloc(sizeof(BreedFieldInfo));
+    info->breed_name = name;
+    info->breed_name_len = name_len;
+    info->field_names = field_names;
+    info->field_name_lens = field_name_lens;
+    info->field_count = field_count;
+    info->next = breed_registry;
+    breed_registry = info;
+}
+
+static BreedFieldInfo* find_breed_fields(const char* name, int name_len) {
+    for (BreedFieldInfo* info = breed_registry; info != NULL; info = info->next) {
+        if (info->breed_name_len == name_len &&
+            memcmp(info->breed_name, name, (size_t)name_len) == 0) {
+            return info;
+        }
+    }
+    return NULL;
+}
+
+static void free_breed_registry(void) {
+    BreedFieldInfo* info = breed_registry;
+    while (info != NULL) {
+        BreedFieldInfo* next = info->next;
+        /* field_names and field_name_lens point into AST memory, don't free */
+        free(info);
+        info = next;
+    }
+    breed_registry = NULL;
+}
+
 /* ---------- Forward declarations ---------- */
 
 static void emit_node(Compiler* c, ASTNode* node);
@@ -282,6 +332,23 @@ static void emit_var_decl(Compiler* c, ASTNode* node) {
 static void emit_assign(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
+
+    /* Member assignment: obj.field = val */
+    if (node->assign.target != NULL &&
+        node->assign.target->type == NODE_MEMBER) {
+        /* Emit the object */
+        emit_node(c, node->assign.target->member.object);
+        /* Emit the value */
+        emit_node(c, node->assign.value);
+        /* Emit OP_SET_PROPERTY with field name constant */
+        Token field_name = node->assign.target->member.name;
+        ObjString* name_str = copy_string(field_name.start, field_name.length);
+        int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        emit_bytes(c, OP_SET_PROPERTY, (uint8_t)name_idx, line, col);
+        /* Pop the result (assignment is a statement) */
+        emit_byte(c, OP_POP, line, col);
+        return;
+    }
 
     /* Index assignment: arr[i] = val */
     if (node->assign.target != NULL &&
@@ -750,6 +817,146 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
     add_local(c, node->fn_def.name, false);
 }
 
+/* ---------- Breed definition compilation ---------- */
+
+static void emit_breed_def(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Count fields and methods in the breed */
+    int field_count = 0;
+    int method_count = 0;
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_PARAM) {
+            field_count++;
+        } else if (member->type == NODE_FN_DEF) {
+            method_count++;
+        }
+    }
+
+    /* Register field names in the breed registry for named-arg reordering */
+    const char** field_names = NULL;
+    int* field_name_lens = NULL;
+    if (field_count > 0) {
+        field_names = malloc(sizeof(const char*) * (size_t)field_count);
+        field_name_lens = malloc(sizeof(int) * (size_t)field_count);
+        int fi = 0;
+        for (int i = 0; i < node->breed_def.member_count; i++) {
+            ASTNode* member = node->breed_def.members[i];
+            if (member->type == NODE_PARAM) {
+                field_names[fi] = member->param.name.start;
+                field_name_lens[fi] = member->param.name.length;
+                fi++;
+            }
+        }
+    }
+    register_breed_fields(node->breed_def.name.start, node->breed_def.name.length,
+                          field_names, field_name_lens, field_count);
+
+    /* Emit OP_CLASS with breed name as constant */
+    ObjString* name_str = copy_string(node->breed_def.name.start,
+                                       node->breed_def.name.length);
+    int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+    emit_bytes(c, OP_CLASS, (uint8_t)name_idx, line, col);
+
+    /* Emit field count and field name constants so the VM can populate ObjClass */
+    emit_byte(c, (uint8_t)field_count, line, col);
+    for (int i = 0; i < field_count; i++) {
+        ObjString* fname = copy_string(field_names[i], field_name_lens[i]);
+        int fidx = chunk_add_constant(current_chunk(c), OBJ_VAL(fname));
+        emit_byte(c, (uint8_t)fidx, line, col);
+    }
+
+    /* Add the breed name as a local variable (the class object is on the stack) */
+    add_local(c, node->breed_def.name, false);
+
+    /* Compile each trick method as a closure and emit OP_METHOD */
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type != NODE_FN_DEF) continue;
+
+        /* Create child compiler for method body */
+        Compiler child;
+        init_compiler(&child, c, c->source);
+
+        ObjFunction* fn = new_function();
+        fn->arity = member->fn_def.param_count;
+        fn->name = copy_string(member->fn_def.name.start, member->fn_def.name.length);
+
+        child.function = fn;
+        child.scope_depth = 1;
+
+        /* Slot 0: reserved for the instance (paw) */
+        Token paw_token;
+        memset(&paw_token, 0, sizeof(Token));
+        paw_token.start = "paw";
+        paw_token.length = 3;
+        paw_token.line = member->line;
+        paw_token.column = member->column;
+        add_local(&child, paw_token, false);
+
+        /* Add each parameter as a local (slot 1+) */
+        for (int j = 0; j < member->fn_def.param_count; j++) {
+            ASTNode* param = member->fn_def.params[j];
+            add_local(&child, param->param.name, false);
+        }
+
+        /* Compile method body statements */
+        if (member->fn_def.body != NULL) {
+            for (int j = 0; j < member->fn_def.body->block.stmt_count; j++) {
+                emit_node(&child, member->fn_def.body->block.stmts[j]);
+            }
+        }
+
+        /* Implicit void return at end of method body */
+        int end_line = member->line;
+        int end_col = member->column;
+        if (member->fn_def.body != NULL && member->fn_def.body->block.stmt_count > 0) {
+            ASTNode* last = member->fn_def.body->block.stmts[member->fn_def.body->block.stmt_count - 1];
+            end_line = last->line;
+            end_col = last->column;
+        }
+        emit_byte(&child, OP_FALSE, end_line, end_col);
+        emit_return_op(&child, end_line, end_col);
+
+        if (child.had_error) {
+            c->had_error = true;
+        }
+
+        /* In the parent compiler: emit OP_CLOSURE with ObjFunction as constant */
+        int fn_constant = chunk_add_constant(current_chunk(c), OBJ_VAL(fn));
+        emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+
+        for (int j = 0; j < fn->upvalue_count; j++) {
+            emit_byte(c, child.upvalues[j].is_local ? 1 : 0, line, col);
+            emit_byte(c, child.upvalues[j].index, line, col);
+        }
+
+        /* Emit OP_METHOD with method name constant */
+        ObjString* method_name = copy_string(member->fn_def.name.start,
+                                              member->fn_def.name.length);
+        int method_name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(method_name));
+        emit_bytes(c, OP_METHOD, (uint8_t)method_name_idx, line, col);
+    }
+}
+
+/* ---------- Property access compilation ---------- */
+
+static void emit_get_property(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Emit the object */
+    emit_node(c, node->member.object);
+
+    /* Emit OP_GET_PROPERTY with property name constant */
+    ObjString* name_str = copy_string(node->member.name.start,
+                                       node->member.name.length);
+    int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+    emit_bytes(c, OP_GET_PROPERTY, (uint8_t)name_idx, line, col);
+}
+
 /* ---------- F-string compilation ---------- */
 
 static void emit_fstring(Compiler* c, ASTNode* node) {
@@ -873,10 +1080,53 @@ static void emit_call(Compiler* c, ASTNode* node) {
     }
 
     /* General function call: compile callee (pushes function value),
-     * compile each argument, emit OP_CALL with arg count */
+     * compile each argument, emit OP_CALL with arg count.
+     * If this is a breed construction (has arg_names), reorder arguments
+     * to match field declaration order. */
     emit_node(c, node->call.callee);
-    for (int i = 0; i < node->call.arg_count; i++) {
-        emit_node(c, node->call.args[i]);
+
+    if (node->call.arg_names != NULL && node->call.arg_count > 0) {
+        /* Named argument call (breed construction).
+         * Look up field declaration order and emit args in that order. */
+        Token callee_name = {0};
+        if (node->call.callee->type == NODE_IDENTIFIER) {
+            callee_name = node->call.callee->identifier.name;
+        }
+        BreedFieldInfo* info = NULL;
+        if (callee_name.start != NULL) {
+            info = find_breed_fields(callee_name.start, callee_name.length);
+        }
+
+        if (info != NULL) {
+            /* Reorder: for each field in declaration order, find the matching named arg */
+            for (int fi = 0; fi < info->field_count; fi++) {
+                bool found = false;
+                for (int ai = 0; ai < node->call.arg_count; ai++) {
+                    Token arg_name = node->call.arg_names[ai];
+                    if (arg_name.length == info->field_name_lens[fi] &&
+                        memcmp(arg_name.start, info->field_names[fi], (size_t)arg_name.length) == 0) {
+                        emit_node(c, node->call.args[ai]);
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    /* Should not happen if checker validated, but emit error */
+                    c->had_error = true;
+                    fprintf(stderr, "error: missing field '%.*s' in breed construction at line %d\n",
+                            info->field_name_lens[fi], info->field_names[fi], node->line);
+                }
+            }
+        } else {
+            /* Fallback: emit in call order */
+            for (int i = 0; i < node->call.arg_count; i++) {
+                emit_node(c, node->call.args[i]);
+            }
+        }
+    } else {
+        for (int i = 0; i < node->call.arg_count; i++) {
+            emit_node(c, node->call.args[i]);
+        }
     }
     emit_bytes(c, OP_CALL, (uint8_t)node->call.arg_count, node->line, node->column);
 }
@@ -972,6 +1222,14 @@ static void emit_node(Compiler* c, ASTNode* node) {
         case NODE_FN_DEF:
             emit_fn_def(c, node);
             break;
+        case NODE_BREED_DEF:
+            emit_breed_def(c, node);
+            break;
+
+        /* Property access (non-call context) */
+        case NODE_MEMBER:
+            emit_get_property(c, node);
+            break;
 
         /* Program root */
         case NODE_PROGRAM: {
@@ -1010,6 +1268,9 @@ CompileResult compile(ASTNode* program, const char* source) {
     compiler.function = fn;
 
     emit_node(&compiler, program);
+
+    /* Clean up breed field registry */
+    free_breed_registry();
 
     CompileResult result;
     result.had_error = compiler.had_error;

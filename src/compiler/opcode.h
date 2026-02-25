@@ -72,6 +72,12 @@ typedef enum {
     OP_GET_UPVALUE,     /* Get captured variable: [opcode][slot] */
     OP_SET_UPVALUE,     /* Set captured variable: [opcode][slot] */
     OP_CLOSE_UPVALUE,   /* Close topmost upvalue (heap-copy stack value), then pop */
+
+    /* Breeds (classes) */
+    OP_CLASS,           /* Create breed class: [opcode][name_constant] */
+    OP_GET_PROPERTY,    /* Get instance field: [opcode][name_constant] */
+    OP_SET_PROPERTY,    /* Set instance field: [opcode][name_constant] */
+    OP_METHOD,          /* Bind method to class: [opcode][name_constant] */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

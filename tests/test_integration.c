@@ -925,6 +925,124 @@ void test_closure_multiple_closures_same_variable(void) {
     TEST_ASSERT_EQUAL_STRING("10\n15\n", captured_output);
 }
 
+/* ========== DATA-03: Breeds ========== */
+
+void test_breed_basic(void) {
+    InterpretResult r = run_program(
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let dog: Dog = Dog(name: \"Rex\", age: 3)\n"
+        "bark(dog.name)\n"
+        "bark(dog.age)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Rex\n3\n", captured_output);
+}
+
+void test_breed_named_args_reorder(void) {
+    InterpretResult r = run_program(
+        "breed Point:\n"
+        "    x: int\n"
+        "    y: int\n"
+        "let p: Point = Point(y: 20, x: 10)\n"
+        "bark(p.x)\n"
+        "bark(p.y)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n20\n", captured_output);
+}
+
+void test_breed_method(void) {
+    InterpretResult r = run_program(
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "    trick greet(): str:\n"
+        "        fetch f\"Woof! I'm {paw.name}\"\n"
+        "let dog: Dog = Dog(name: \"Rex\", age: 3)\n"
+        "bark(dog.greet())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Woof! I'm Rex\n", captured_output);
+}
+
+void test_breed_method_with_params(void) {
+    InterpretResult r = run_program(
+        "breed Counter:\n"
+        "    value: int\n"
+        "    trick add(n: int): int:\n"
+        "        fetch paw.value + n\n"
+        "let c: Counter = Counter(value: 10)\n"
+        "bark(c.add(5))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("15\n", captured_output);
+}
+
+void test_breed_field_set(void) {
+    InterpretResult r = run_program(
+        "breed Counter:\n"
+        "    value: int\n"
+        "mut c: Counter = Counter(value: 0)\n"
+        "c.value = 42\n"
+        "bark(c.value)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_breed_multiple_methods(void) {
+    InterpretResult r = run_program(
+        "breed Rect:\n"
+        "    width: int\n"
+        "    height: int\n"
+        "    trick area(): int:\n"
+        "        fetch paw.width * paw.height\n"
+        "    trick perimeter(): int:\n"
+        "        fetch 2 * (paw.width + paw.height)\n"
+        "let r: Rect = Rect(width: 3, height: 4)\n"
+        "bark(r.area())\n"
+        "bark(r.perimeter())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("12\n14\n", captured_output);
+}
+
+void test_breed_type_error_wrong_field(void) {
+    /* Checker should catch unknown field name in construction */
+    InterpretResult r = run_program(
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let d: Dog = Dog(name: \"Rex\", weight: 30)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_breed_type_error_wrong_type(void) {
+    /* Checker should catch wrong field type in construction */
+    InterpretResult r = run_program(
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let d: Dog = Dog(name: \"Rex\", age: \"three\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_breed_print(void) {
+    InterpretResult r = run_program(
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let d: Dog = Dog(name: \"Rex\", age: 3)\n"
+        "bark(d)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("<Dog instance>\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1070,6 +1188,17 @@ int main(void) {
     RUN_TEST(test_closure_no_capture);
     RUN_TEST(test_existing_functions_still_work);
     RUN_TEST(test_closure_multiple_closures_same_variable);
+
+    /* DATA-03: Breeds */
+    RUN_TEST(test_breed_basic);
+    RUN_TEST(test_breed_named_args_reorder);
+    RUN_TEST(test_breed_method);
+    RUN_TEST(test_breed_method_with_params);
+    RUN_TEST(test_breed_field_set);
+    RUN_TEST(test_breed_multiple_methods);
+    RUN_TEST(test_breed_type_error_wrong_field);
+    RUN_TEST(test_breed_type_error_wrong_type);
+    RUN_TEST(test_breed_print);
 
     return UNITY_END();
 }

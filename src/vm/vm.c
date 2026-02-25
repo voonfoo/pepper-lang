@@ -715,6 +715,35 @@ static InterpretResult run(VM* vm) {
                 uint8_t arg_count = READ_BYTE();
                 Value callee = peek(vm, arg_count);
 
+                if (IS_CLASS(callee)) {
+                    /* Breed construction: create instance and populate fields */
+                    ObjClass* klass = AS_CLASS(callee);
+
+                    if (arg_count != klass->field_count) {
+                        runtime_error(vm, "Ruh-roh! Breed '%s' expects %d fields but got %d, pup!",
+                                      klass->name->chars, klass->field_count, arg_count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    ObjInstance* instance = new_instance(klass);
+
+                    /* Arguments are on the stack in field-declaration order
+                     * (compiler reordered them). Map them to named fields. */
+                    for (int i = 0; i < klass->field_count; i++) {
+                        ObjString* fname = klass->field_names[i];
+                        Value arg_val = peek(vm, arg_count - 1 - i);
+                        /* Allocate a Value on the heap for the table */
+                        Value* heap_val = ALLOC(Value, 1);
+                        *heap_val = arg_val;
+                        table_set(&instance->fields, fname->chars, fname->length, heap_val);
+                    }
+
+                    /* Pop all args + the class value, push the instance */
+                    vm->stack_top -= arg_count + 1;
+                    if (!push(vm, OBJ_VAL(instance))) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
                 if (!IS_CLOSURE(callee)) {
                     runtime_error(vm, "Ruh-roh! Can only call functions, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -811,6 +840,48 @@ static InterpretResult run(VM* vm) {
                     if (result != INTERPRET_OK) return result;
                     break;
                 }
+                if (IS_INSTANCE(receiver)) {
+                    ObjInstance* instance = AS_INSTANCE(receiver);
+                    ObjClosure* method = (ObjClosure*)table_get(
+                        &instance->klass->methods,
+                        method_name->chars, method_name->length);
+
+                    if (method == NULL) {
+                        runtime_error(vm, "Ruh-roh! '%s' instance has no method '%.*s', pup!",
+                                      instance->klass->name->chars,
+                                      method_name->length, method_name->chars);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    ObjFunction* fn = method->function;
+
+                    if (arg_count != fn->arity) {
+                        runtime_error(vm, "Ruh-roh! Method '%.*s' expects %d arguments but got %d, pup!",
+                                      method_name->length, method_name->chars,
+                                      fn->arity, arg_count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    if (vm->frame_count >= FRAMES_MAX) {
+                        runtime_error_overflow(vm);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    /* Set up call frame for the method.
+                     * The receiver (instance) is at peek(arg_count) = slots[0] = paw.
+                     * Arguments are at slots[1..arg_count]. */
+                    CallFrame* new_frame = &vm->frames[vm->frame_count++];
+                    new_frame->closure = method;
+                    new_frame->chunk = &fn->chunk;
+                    new_frame->ip = fn->chunk.code;
+                    new_frame->slots = vm->stack_top - arg_count - 1;
+                    new_frame->fn_name = fn->name ? fn->name->chars : method_name->chars;
+                    new_frame->source = frame->source;
+                    new_frame->file_path = frame->file_path;
+
+                    frame = new_frame;
+                    break;
+                }
 
                 runtime_error(vm, "Type has no methods, pup!");
                 return INTERPRET_RUNTIME_ERROR;
@@ -884,6 +955,103 @@ static InterpretResult run(VM* vm) {
 
                 /* Push value back (assignment expression result) */
                 if (!push(vm, val)) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_CLASS: {
+                uint8_t name_idx = READ_BYTE();
+                uint8_t field_count = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+                ObjClass* klass = new_class(name);
+
+                /* Read field name constants */
+                klass->field_count = field_count;
+                if (field_count > 0) {
+                    klass->field_names = ALLOC(ObjString*, field_count);
+                    for (int i = 0; i < field_count; i++) {
+                        uint8_t fidx = READ_BYTE();
+                        Value fname_val = ARRAY_GET(frame->chunk->constants, Value, fidx);
+                        klass->field_names[i] = AS_STRING(fname_val);
+                    }
+                }
+
+                if (!push(vm, OBJ_VAL(klass))) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_METHOD: {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* method_name = AS_STRING(name_val);
+
+                /* Top of stack: closure. Below it: class. */
+                Value closure_val = peek(vm, 0);
+                Value class_val = peek(vm, 1);
+
+                if (!IS_CLOSURE(closure_val) || !IS_CLASS(class_val)) {
+                    runtime_error(vm, "Ruh-roh! Bad method binding, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjClass* klass = AS_CLASS(class_val);
+                table_set(&klass->methods, method_name->chars, method_name->length,
+                          AS_CLOSURE(closure_val));
+
+                /* Pop the closure, leave the class on stack */
+                pop(vm);
+                break;
+            }
+
+            case OP_GET_PROPERTY: {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* prop_name = AS_STRING(name_val);
+
+                Value receiver = peek(vm, 0);
+                if (!IS_INSTANCE(receiver)) {
+                    runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjInstance* instance = AS_INSTANCE(receiver);
+                Value* field_val = (Value*)table_get(&instance->fields,
+                                                      prop_name->chars, prop_name->length);
+                if (field_val != NULL) {
+                    pop(vm); /* pop the instance */
+                    if (!push(vm, *field_val)) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
+                runtime_error(vm, "Ruh-roh! '%s' instance has no field '%.*s', pup!",
+                              instance->klass->name->chars,
+                              prop_name->length, prop_name->chars);
+                return INTERPRET_RUNTIME_ERROR;
+            }
+
+            case OP_SET_PROPERTY: {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* prop_name = AS_STRING(name_val);
+
+                /* Stack: [instance][value] with value on top */
+                Value value = pop(vm);
+                Value receiver = pop(vm);
+
+                if (!IS_INSTANCE(receiver)) {
+                    runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjInstance* instance = AS_INSTANCE(receiver);
+
+                /* Allocate a Value on the heap to store in the table */
+                Value* heap_val = ALLOC(Value, 1);
+                *heap_val = value;
+                table_set(&instance->fields, prop_name->chars, prop_name->length, heap_val);
+
+                /* Push the value back as the assignment result */
+                if (!push(vm, value)) return INTERPRET_RUNTIME_ERROR;
                 break;
             }
 

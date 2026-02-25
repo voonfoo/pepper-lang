@@ -1171,6 +1171,72 @@ void test_checker_empty_array_with_annotation(void) {
     ));
 }
 
+/* ========== Phase 6 Plan 04: Breed compilation tests ========== */
+
+void test_compile_breed_def(void) {
+    const char* src =
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "    trick greet(): str:\n"
+        "        fetch \"woof\"\n";
+    TestCompileResult r = compile_source(src);
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Look for OP_CLASS in the bytecode */
+    bool found_class = false;
+    bool found_method = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_CLASS) found_class = true;
+        if (r.chunk->code[i] == OP_METHOD) found_method = true;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(found_class, "Expected OP_CLASS in bytecode");
+    TEST_ASSERT_TRUE_MESSAGE(found_method, "Expected OP_METHOD in bytecode");
+}
+
+void test_compile_breed_construction(void) {
+    const char* src =
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let d: Dog = Dog(name: \"Rex\", age: 3)\n";
+    TestCompileResult r = compile_source(src);
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Look for OP_CALL in the bytecode (breed construction uses OP_CALL) */
+    bool found_call = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_CALL) {
+            found_call = true;
+            /* Arg count should be 2 (name + age) */
+            TEST_ASSERT_EQUAL_UINT8(2, r.chunk->code[i + 1]);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(found_call, "Expected OP_CALL for breed construction");
+}
+
+void test_compile_property_access(void) {
+    const char* src =
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n"
+        "let d: Dog = Dog(name: \"Rex\", age: 3)\n"
+        "bark(d.name)\n";
+    TestCompileResult r = compile_source(src);
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Look for OP_GET_PROPERTY in the bytecode */
+    bool found_get_prop = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_GET_PROPERTY) {
+            found_get_prop = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(found_get_prop, "Expected OP_GET_PROPERTY in bytecode");
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1307,6 +1373,11 @@ int main(void) {
     RUN_TEST(test_checker_array_method_length_valid);
     RUN_TEST(test_checker_array_index_valid);
     RUN_TEST(test_checker_empty_array_with_annotation);
+
+    /* Phase 6 Plan 04: Breed compilation */
+    RUN_TEST(test_compile_breed_def);
+    RUN_TEST(test_compile_breed_construction);
+    RUN_TEST(test_compile_property_access);
 
     return UNITY_END();
 }

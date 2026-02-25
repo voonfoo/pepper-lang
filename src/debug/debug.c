@@ -160,6 +160,21 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return byte_instruction("OP_SET_UPVALUE", chunk, offset);
         case OP_CLOSE_UPVALUE:
             return simple_instruction("OP_CLOSE_UPVALUE", offset);
+        case OP_CLASS: {
+            /* OP_CLASS: [opcode][name_idx][field_count][field_name_idx...] */
+            uint8_t name_idx = chunk->code[offset + 1];
+            uint8_t field_count = chunk->code[offset + 2];
+            fprintf(stderr, "%-16s %4d '", "OP_CLASS", name_idx);
+            value_print(ARRAY_GET(chunk->constants, Value, name_idx), stderr);
+            fprintf(stderr, "' (%d fields)\n", field_count);
+            return offset + 3 + field_count;
+        }
+        case OP_GET_PROPERTY:
+            return constant_instruction("OP_GET_PROPERTY", chunk, offset);
+        case OP_SET_PROPERTY:
+            return constant_instruction("OP_SET_PROPERTY", chunk, offset);
+        case OP_METHOD:
+            return constant_instruction("OP_METHOD", chunk, offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;
