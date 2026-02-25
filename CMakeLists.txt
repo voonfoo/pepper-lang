@@ -27,6 +27,12 @@ set(PEPPER_WARNINGS
 # Main library
 add_subdirectory(src)
 
+# Pepper executable (CLI entry point)
+add_executable(pepper_exe src/main.c)
+set_target_properties(pepper_exe PROPERTIES OUTPUT_NAME pepper)
+target_link_libraries(pepper_exe PRIVATE pepper_lib)
+target_compile_options(pepper_exe PRIVATE ${PEPPER_WARNINGS})
+
 # Tests
 include(CTest)
 if(BUILD_TESTING)

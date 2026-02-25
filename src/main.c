@@ -1,0 +1,181 @@
+#include "parser/parser.h"
+#include "checker/checker.h"
+#include "compiler/compiler.h"
+#include "vm/vm.h"
+#include "debug/debug.h"
+#include "common/arena.h"
+#include "vm/object.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+/* Read an entire file into a malloc'd null-terminated buffer.
+ * Opens in binary mode for cross-platform consistency (Pitfall 6).
+ * Returns NULL on failure (prints error to stderr). */
+static char* read_file(const char* path) {
+    FILE* file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", path);
+        return NULL;
+    }
+
+    fseek(file, 0L, SEEK_END);
+    long file_size = ftell(file);
+    fseek(file, 0L, SEEK_SET);
+
+    if (file_size < 0) {
+        fprintf(stderr, "Ruh-roh! Could not determine size of file '%s'\n", path);
+        fclose(file);
+        return NULL;
+    }
+
+    char* buffer = (char*)malloc((size_t)file_size + 1);
+    if (buffer == NULL) {
+        fprintf(stderr, "Ruh-roh! Not enough memory to read file '%s'\n", path);
+        fclose(file);
+        return NULL;
+    }
+
+    size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
+    buffer[bytes_read] = '\0';
+    fclose(file);
+
+    return buffer;
+}
+
+/* Print usage information to stderr. */
+static void print_usage(void) {
+    fprintf(stderr, "Usage: pepper run <file.poodle> [--disassemble] [--debug]\n");
+}
+
+/* Check if a file path has the .poodle extension. */
+static bool has_poodle_extension(const char* path) {
+    const char* dot = strrchr(path, '.');
+    if (dot == NULL) return false;
+    return strcmp(dot, ".poodle") == 0;
+}
+
+int main(int argc, char* argv[]) {
+    /* Require at least: pepper run <file> */
+    if (argc < 3) {
+        print_usage();
+        return 2;
+    }
+
+    /* First argument must be "run" */
+    if (strcmp(argv[1], "run") != 0) {
+        print_usage();
+        return 2;
+    }
+
+    const char* file_path = argv[2];
+    bool flag_disassemble = false;
+    bool flag_debug = false;
+
+    /* Parse optional flags */
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--disassemble") == 0) {
+            flag_disassemble = true;
+        } else if (strcmp(argv[i], "--debug") == 0) {
+            flag_debug = true;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            print_usage();
+            return 2;
+        }
+    }
+
+    /* Warn if file does not have .poodle extension (but still attempt to run) */
+    if (!has_poodle_extension(file_path)) {
+        fprintf(stderr, "Warning: file '%s' does not have a .poodle extension\n", file_path);
+    }
+
+    /* Step 1: Read the source file */
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        return 2;
+    }
+
+    /* Initialize string interning */
+    intern_table_init();
+
+    /* Step 2: Create arena for AST allocation (1 MB) */
+    Arena arena = arena_create(1024 * 1024);
+
+    /* Step 3: Parse */
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        char buf[2048];
+        for (int i = 0; i < pr.error_count; i++) {
+            int written = format_parse_error(&pr.errors[i], source, buf, (int)sizeof(buf));
+            if (written > 0) {
+                fprintf(stderr, "%s", buf);
+            }
+        }
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    /* Step 4: Type check */
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        char buf[2048];
+        for (int i = 0; i < cr.error_count; i++) {
+            int written = format_type_error(&cr.errors[i], source, buf, (int)sizeof(buf));
+            if (written > 0) {
+                fprintf(stderr, "%s", buf);
+            }
+        }
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    /* Step 5: Compile */
+    CompileResult comp = compile(pr.program, source);
+
+    /* AST no longer needed after compilation */
+    arena_destroy(&arena);
+
+    if (comp.had_error) {
+        chunk_free(&comp.chunk);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    /* Step 6: Disassemble if requested */
+    if (flag_disassemble) {
+        disassemble_chunk(&comp.chunk, file_path);
+    }
+
+    /* Step 7: Execute */
+    VM vm;
+    vm_init(&vm);
+    vm.debug_mode = flag_debug;
+
+    InterpretResult result = vm_interpret(&vm, &comp.chunk, source, file_path);
+
+    /* Step 8: Cleanup */
+    vm_free(&vm);
+    chunk_free(&comp.chunk);
+    free(source);
+    intern_table_free();
+
+    /* Step 9: Exit codes */
+    switch (result) {
+        case INTERPRET_OK:
+            return 0;
+        case INTERPRET_RUNTIME_ERROR:
+            return 1;
+        case INTERPRET_COMPILE_ERROR:
+            return 2;
+    }
+
+    return 0;
+}
