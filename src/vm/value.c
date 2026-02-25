@@ -59,6 +59,9 @@ static void print_object(Value value, FILE* stream) {
             fprintf(stream, "<%s instance>", instance->klass->name->chars);
             break;
         }
+        case OBJ_NATIVE:
+            fprintf(stream, "<native fn>");
+            break;
     }
 }
 

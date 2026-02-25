@@ -12,6 +12,7 @@ add_library(pepper_lib STATIC
     vm/value.c
     vm/object.c
     compiler/compiler.c
+    diagnostic/diagnostic.c
     debug/debug.c
     vm/vm.c
 )
