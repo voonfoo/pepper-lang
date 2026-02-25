@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 01 (native function infrastructure) complete.
+**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 02 (shared diagnostic module) complete.
 
 ## Current Position
 
 Phase: 7 of 7 (Modules, Standard Library & Polish)
-Plan: 1 of 5 in current phase
+Plan: 2 of 5 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 07-01-PLAN.md
+Last activity: 2026-02-25 -- Completed 07-02-PLAN.md
 
-Progress: [#######---] 76%
+Progress: [########--] 80%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 19
-- Average duration: 8min
-- Total execution time: 2.7 hours
+- Total plans completed: 20
+- Average duration: 9min
+- Total execution time: 2.8 hours
 
 **By Phase:**
 
@@ -33,11 +33,11 @@ Progress: [#######---] 76%
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
 | 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
-| 7. Modules, Stdlib & Polish | 1/5 | 15min | 15min |
+| 7. Modules, Stdlib & Polish | 2/5 | 40min | 20min |
 
 **Recent Trend:**
-- Last 5 plans: 5min, 8min, 20min, 5min, 15min
-- Trend: stable (Plan 07-01 longer due to OP_GET_GLOBAL deviation)
+- Last 5 plans: 8min, 20min, 5min, 15min, 25min
+- Trend: stable (Plan 07-02 longer due to cross-file migration and test fixes)
 
 *Updated after each plan completion*
 
@@ -134,6 +134,10 @@ Recent decisions affecting current work:
 - 07-01: Compiler uses is_native_builtin() to emit OP_GET_GLOBAL for known native names
 - 07-01: NativeFn typedef includes VM* for runtime access; ObjNative name NOT owned (static string)
 - 07-01: bark() remains OP_BARK; input() uses general ObjNative + OP_CALL mechanism
+- 07-02: Diagnostic module uses deterministic hash-based dog prefix selection (sum of first N chars mod 5)
+- 07-02: Cross-platform terminal detection: _isatty/_fileno on MSVC, isatty/fileno on POSIX with _POSIX_C_SOURCE 200809L
+- 07-02: format_parse_error/format_type_error preserved with same API signatures, delegating internally to format_diagnostic
+- 07-02: Created separate test_diagnostic.c to avoid freopen stdout capture conflicts in test_integration.c
 
 ### Pending Todos
 
@@ -146,5 +150,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-01-PLAN.md
+Stopped at: Completed 07-02-PLAN.md
 Resume file: None
