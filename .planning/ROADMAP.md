@@ -15,7 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Foundation & Lexer** - Cross-platform build system, core infrastructure, and a fully-tested indentation-aware lexer
 - [x] **Phase 2: Parser & AST** - Recursive descent parser producing a complete AST from all Pepper syntax constructs
 - [x] **Phase 3: Type Checker** - Static type checking with error recovery, symbol table, and clear compile-time error messages (completed 2026-02-25)
-- [ ] **Phase 4: Bytecode Compiler & VM** - Bytecode generation and stack-based VM executing the first end-to-end Pepper programs
+- [x] **Phase 4: Bytecode Compiler & VM** - Bytecode generation and stack-based VM executing the first end-to-end Pepper programs
 - [ ] **Phase 5: Control Flow & Functions** - Conditionals, loops, function definitions/calls, recursion, and early return
 - [ ] **Phase 6: Collections, Closures & Breed** - Arrays, string operations, closures with upvalue capture, and breed (struct) with methods
 - [ ] **Phase 7: Modules, Standard Library & Polish** - Module system, standard library, REPL, stdin input, and Elm/Rust-quality error messages
@@ -83,9 +83,9 @@ Plans:
 
 Plans:
 - [x] 04-01-PLAN.md -- Bytecode infrastructure: opcodes, chunk, value system, ObjString, disassembler (TDD)
-- [ ] 04-02-PLAN.md -- AST-walking bytecode compiler for expressions, operators, variables, bark (TDD)
-- [ ] 04-03-PLAN.md -- Stack-based VM execution engine with runtime error handling (TDD)
-- [ ] 04-04-PLAN.md -- CLI entry point (pepper run), full pipeline integration, end-to-end tests
+- [x] 04-02-PLAN.md -- AST-walking bytecode compiler for expressions, operators, variables, bark (TDD)
+- [x] 04-03-PLAN.md -- Stack-based VM execution engine with runtime error handling (TDD)
+- [x] 04-04-PLAN.md -- CLI entry point (pepper run), full pipeline integration, end-to-end tests
 
 ### Phase 5: Control Flow & Functions
 **Goal**: Users can write Pepper programs with conditionals, loops, and functions -- the language can compile and run the FizzBuzz example from PROJECT.md

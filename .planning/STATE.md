@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 4 in progress: Bytecode Compiler & VM
+**Current focus:** Phase 4 complete: Bytecode Compiler & VM. Ready for Phase 5.
 
 ## Current Position
 
 Phase: 4 of 7 (Bytecode Compiler & VM)
-Plan: 3 of 4 in current phase
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 04-03-PLAN.md
+Plan: 4 of 4 in current phase
+Status: Phase Complete
+Last activity: 2026-02-25 -- Completed 04-04-PLAN.md
 
-Progress: [#######...] 65%
+Progress: [########..] 70%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 11
-- Average duration: 8min
-- Total execution time: 1.47 hours
+- Total plans completed: 12
+- Average duration: 7min
+- Total execution time: 1.53 hours
 
 **By Phase:**
 
@@ -30,10 +30,10 @@ Progress: [#######...] 65%
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
-| 4. Bytecode Compiler & VM | 3/4 | 20min | 7min |
+| 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 
 **Recent Trend:**
-- Last 5 plans: 4min, 5min, 7min, 6min, 7min
+- Last 5 plans: 5min, 7min, 6min, 7min, 4min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -92,6 +92,9 @@ Recent decisions affecting current work:
 - 04-03: OP_JUMP_IF_FALSE peeks without popping (short-circuit needs value on stack)
 - 04-03: Source line extraction walks source string counting newlines (matches format_parse_error pattern)
 - 04-03: Debug mode diagnostics to stderr; bark output to stdout
+- 04-04: pepper executable uses separate target pepper_exe with OUTPUT_NAME pepper to avoid CMake name collision
+- 04-04: Integration test output capture uses freopen with platform-specific stdout restore (CON on Windows, /dev/tty on Unix)
+- 04-04: intern_table_init/free called in main.c for string interning lifecycle management
 
 ### Pending Todos
 
@@ -104,5 +107,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 04-03-PLAN.md
+Stopped at: Completed 04-04-PLAN.md (Phase 4 complete)
 Resume file: None
