@@ -783,7 +783,9 @@ static InterpretResult run(VM* vm) {
                 vm->frame_count--;
 
                 if (vm->frame_count == 0) {
-                    /* Returning from top-level script */
+                    /* Returning from top-level script -- save result for REPL */
+                    vm->last_result = result;
+                    vm->has_last_result = true;
                     if (vm->debug_mode) {
                         fprintf(stderr, "[debug] Objects allocated: %d\n", vm->object_count);
                         fprintf(stderr, "[debug] Stack depth at exit: %d\n",
@@ -1551,6 +1553,8 @@ void vm_init(VM* vm) {
     vm->file_path = NULL;
     vm->debug_mode = false;
     vm->peak_stack_depth = 0;
+    vm->last_result = BOOL_VAL(false);
+    vm->has_last_result = false;
 }
 
 void vm_free(VM* vm) {

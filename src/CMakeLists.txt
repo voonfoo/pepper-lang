@@ -1,3 +1,10 @@
+# Linenoise: third-party line editing library (compiled without -Werror)
+if(NOT MSVC)
+    add_library(linenoise_lib STATIC repl/linenoise.c)
+    target_include_directories(linenoise_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    # No PEPPER_WARNINGS for third-party code
+endif()
+
 add_library(pepper_lib STATIC
     common/arena.c
     common/array.c
@@ -19,10 +26,16 @@ add_library(pepper_lib STATIC
     stdlib/math_mod.c
     stdlib/str_mod.c
     stdlib/io_mod.c
+    repl/repl.c
 )
 
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(pepper_lib PRIVATE ${PEPPER_WARNINGS})
+
+# Link linenoise on non-MSVC platforms (linenoise requires POSIX termios)
+if(NOT MSVC)
+    target_link_libraries(pepper_lib PUBLIC linenoise_lib)
+endif()
 
 # Link libm on non-MSVC platforms (Linux requires explicit linking of math.h functions)
 if(NOT MSVC)

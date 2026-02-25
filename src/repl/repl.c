@@ -1,0 +1,359 @@
+/* Pepper REPL -- interactive Read-Eval-Print Loop with linenoise.
+ *
+ * Features:
+ *   - Dog emoji prompt
+ *   - Expression result display with "=> " prefix
+ *   - Multi-line input (trailing colon / unbalanced brackets)
+ *   - Command history (up/down arrows)
+ *   - Tab completion (keywords + user-defined globals from VM)
+ *   - Persistent VM state across REPL inputs
+ */
+
+#include "repl/repl.h"
+#include "parser/parser.h"
+#include "compiler/compiler.h"
+#include "vm/vm.h"
+#include "vm/object.h"
+#include "vm/value.h"
+#include "stdlib/stdlib.h"
+#include "diagnostic/diagnostic.h"
+#include "common/arena.h"
+#include "common/table.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* On Windows, linenoise is not available (no termios).
+ * Provide a minimal fallback using fgets. */
+#ifdef _WIN32
+
+static char repl_buf[4096];
+
+static char* linenoise(const char* prompt) {
+    printf("%s", prompt);
+    fflush(stdout);
+    if (fgets(repl_buf, (int)sizeof(repl_buf), stdin) == NULL) {
+        return NULL;
+    }
+    /* Strip trailing newline */
+    size_t len = strlen(repl_buf);
+    if (len > 0 && repl_buf[len - 1] == '\n') repl_buf[len - 1] = '\0';
+    char* copy = malloc(strlen(repl_buf) + 1);
+    if (copy) strcpy(copy, repl_buf);
+    return copy;
+}
+
+static void linenoiseFree(void* ptr) { free(ptr); }
+static int linenoiseHistoryAdd(const char* line) { (void)line; return 0; }
+static void linenoiseSetMultiLine(int ml) { (void)ml; }
+static int linenoiseHistorySetMaxLen(int len) { (void)len; return 0; }
+
+/* No-op completion types for Windows */
+typedef struct { size_t len; char** cvec; } linenoiseCompletions;
+typedef void(linenoiseCompletionCallback)(const char*, linenoiseCompletions*);
+static void linenoiseSetCompletionCallback(linenoiseCompletionCallback* fn) { (void)fn; }
+static void linenoiseAddCompletion(linenoiseCompletions* lc, const char* s) {
+    (void)lc; (void)s;
+}
+
+#else
+#include "repl/linenoise.h"
+#endif
+
+/* ---- Tab completion ---- */
+
+/* Module-level VM pointer for the completion callback to access globals. */
+static VM* repl_vm = NULL;
+
+static void completion_callback(const char* buf, linenoiseCompletions* lc) {
+    static const char* keywords[] = {
+        "let", "mut", "fn", "bark", "sniff", "esniff", "else",
+        "loop", "while", "in", "fetch", "sit", "stay", "breed",
+        "trick", "paw", "good", "bad", "not", "and", "or",
+        "retrieve", "from", "input", NULL
+    };
+
+    int len = (int)strlen(buf);
+    if (len == 0) return;
+
+    /* Find the last word (after space, paren, comma, etc.) */
+    const char* word = buf;
+    for (int i = len - 1; i >= 0; i--) {
+        if (buf[i] == ' ' || buf[i] == '(' || buf[i] == ',' || buf[i] == '.') {
+            word = buf + i + 1;
+            break;
+        }
+    }
+    int word_len = (int)(buf + len - word);
+    if (word_len == 0) return;
+
+    /* 1. Complete keywords */
+    for (int i = 0; keywords[i] != NULL; i++) {
+        if (strncmp(word, keywords[i], (size_t)word_len) == 0) {
+            char completion[512];
+            snprintf(completion, sizeof(completion), "%.*s%s",
+                     (int)(word - buf), buf, keywords[i]);
+            linenoiseAddCompletion(lc, completion);
+        }
+    }
+
+    /* 2. Complete user-defined variable names from VM globals table */
+    if (repl_vm != NULL && repl_vm->globals.entries != NULL) {
+        for (int i = 0; i < repl_vm->globals.capacity; i++) {
+            Entry* entry = &repl_vm->globals.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone &&
+                entry->key != NULL && entry->key_length > 0) {
+                const char* name = entry->key;
+                int name_len = entry->key_length;
+                if (name_len >= word_len &&
+                    strncmp(word, name, (size_t)word_len) == 0) {
+                    char completion[512];
+                    snprintf(completion, sizeof(completion), "%.*s%.*s",
+                             (int)(word - buf), buf, name_len, name);
+                    linenoiseAddCompletion(lc, completion);
+                }
+            }
+        }
+    }
+}
+
+/* ---- Multi-line detection ---- */
+
+/* Check if the input requires continuation lines.
+ * Returns a malloc'd string with the full (possibly multi-line) input.
+ * Caller must free the returned string. */
+static char* check_multiline(char* first_line) {
+    int len = (int)strlen(first_line);
+
+    /* Count unbalanced brackets/parens/braces */
+    int open_parens = 0, open_brackets = 0, open_braces = 0;
+    bool in_string = false;
+
+    for (int i = 0; i < len; i++) {
+        char ch = first_line[i];
+        if (ch == '"' && (i == 0 || first_line[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (in_string) continue;
+
+        switch (ch) {
+            case '(': open_parens++; break;
+            case ')': open_parens--; break;
+            case '[': open_brackets++; break;
+            case ']': open_brackets--; break;
+            case '{': open_braces++; break;
+            case '}': open_braces--; break;
+        }
+    }
+
+    /* Check for trailing colon (block opener) */
+    bool trailing_colon = false;
+    if (!in_string) {
+        for (int i = len - 1; i >= 0; i--) {
+            if (first_line[i] == ' ' || first_line[i] == '\t') continue;
+            if (first_line[i] == ':') trailing_colon = true;
+            break;
+        }
+    }
+
+    bool needs_more = (open_parens > 0 || open_brackets > 0 || open_braces > 0 || trailing_colon);
+
+    if (!needs_more) {
+        /* Single line: return a copy */
+        char* copy = malloc((size_t)len + 1);
+        if (copy) {
+            memcpy(copy, first_line, (size_t)len);
+            copy[len] = '\0';
+        }
+        return copy;
+    }
+
+    /* Accumulate lines */
+    size_t capacity = 1024;
+    size_t used = (size_t)len;
+    char* result = malloc(capacity);
+    if (!result) return NULL;
+    memcpy(result, first_line, (size_t)len);
+
+    while (true) {
+        char* cont = linenoise("...> ");
+        if (cont == NULL) break; /* EOF / Ctrl+D */
+
+        int cont_len = (int)strlen(cont);
+
+        /* For block mode (trailing colon): empty line ends the block */
+        if (trailing_colon && cont_len == 0) {
+            linenoiseFree(cont);
+            break;
+        }
+
+        /* Ensure capacity for newline + cont_len + null */
+        while (used + 1 + (size_t)cont_len + 1 > capacity) {
+            capacity *= 2;
+            char* tmp = realloc(result, capacity);
+            if (!tmp) { linenoiseFree(cont); break; }
+            result = tmp;
+        }
+
+        result[used] = '\n';
+        used++;
+        memcpy(result + used, cont, (size_t)cont_len);
+        used += (size_t)cont_len;
+
+        /* Re-check balance for bracket continuation */
+        if (!trailing_colon) {
+            in_string = false;
+            open_parens = 0;
+            open_brackets = 0;
+            open_braces = 0;
+            for (size_t i = 0; i < used; i++) {
+                char ch = result[i];
+                if (ch == '"' && (i == 0 || result[i - 1] != '\\')) {
+                    in_string = !in_string;
+                    continue;
+                }
+                if (in_string) continue;
+                switch (ch) {
+                    case '(': open_parens++; break;
+                    case ')': open_parens--; break;
+                    case '[': open_brackets++; break;
+                    case ']': open_brackets--; break;
+                    case '{': open_braces++; break;
+                    case '}': open_braces--; break;
+                }
+            }
+            if (open_parens <= 0 && open_brackets <= 0 && open_braces <= 0) {
+                linenoiseFree(cont);
+                break;
+            }
+        }
+
+        linenoiseFree(cont);
+    }
+
+    result[used] = '\0';
+    return result;
+}
+
+/* ---- REPL execution ---- */
+
+/* Execute a single REPL input. The VM persists across calls.
+ * If the input is a single expression statement, display its value with "=> ". */
+static void repl_execute(VM* vm, const char* input) {
+    /* Create per-iteration arena (64 KB) */
+    Arena arena = arena_create(64 * 1024);
+
+    /* Parse */
+    ParseResult pr = parse(input, &arena);
+    if (pr.had_error) {
+        char buf[2048];
+        for (int i = 0; i < pr.error_count; i++) {
+            Diagnostic diag;
+            diag.level = DIAG_ERROR;
+            diag.message = pr.errors[i].message;
+            diag.suggestion = NULL;
+            diag.line = pr.errors[i].line;
+            diag.column = pr.errors[i].column;
+            diag.length = 0;
+            int written = format_diagnostic(&diag, input, "<repl>", buf, (int)sizeof(buf));
+            if (written > 0) fprintf(stderr, "%s", buf);
+        }
+        arena_destroy(&arena);
+        return;
+    }
+
+    /* Detect if input is a single expression statement */
+    bool is_expr = (pr.program != NULL &&
+                    pr.program->type == NODE_PROGRAM &&
+                    pr.program->program.stmt_count == 1 &&
+                    pr.program->program.stmts[0]->type == NODE_EXPRESSION_STMT);
+
+    /* Skip type checking in REPL mode for v1.
+     * The checker doesn't track cross-input state (previously defined globals),
+     * so it would report false "undefined variable" errors. Runtime errors
+     * still catch type mismatches. */
+
+    /* Compile in REPL mode (expression values stay on stack) */
+    CompileResult comp = compile_repl(pr.program, input);
+    arena_destroy(&arena);
+
+    if (comp.had_error) {
+        return;
+    }
+
+    /* Execute */
+    InterpretResult result = vm_interpret(vm, comp.function, input, "<repl>");
+
+    /* Display expression result if applicable.
+     * In compile_repl mode, expression statements return their value directly
+     * (no OP_FALSE void sentinel). The VM stores the return value in last_result. */
+    if (is_expr && result == INTERPRET_OK && vm->has_last_result) {
+        Value val = vm->last_result;
+        /* Don't print the void sentinel (false from non-expression scripts) */
+        if (!(IS_BOOL(val) && !AS_BOOL(val))) {
+            printf("=> ");
+            value_print(val, stdout);
+            printf("\n");
+        }
+    }
+}
+
+/* ---- Main REPL entry point ---- */
+
+void run_repl(void) {
+    /* Print welcome banner */
+    printf("Pepper REPL v0.1.0 -- Type expressions to evaluate, Ctrl+D to exit\n");
+
+    /* Initialize string interning */
+    intern_table_init();
+
+    /* Initialize VM with persistent state */
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+    register_all_stdlib();
+
+    /* Set up linenoise */
+    linenoiseSetMultiLine(1);
+    linenoiseHistorySetMaxLen(256);
+
+    /* Set up tab completion */
+    repl_vm = &vm;
+    linenoiseSetCompletionCallback(completion_callback);
+
+    /* REPL prompt with dog emoji (UTF-8: F0 9F 90 95 = U+1F415 DOG) */
+    const char* prompt = "\xF0\x9F\x90\x95 pepper> ";
+
+    /* Main loop */
+    char* line;
+    while ((line = linenoise(prompt)) != NULL) {
+        /* Skip empty lines */
+        if (line[0] == '\0') {
+            linenoiseFree(line);
+            continue;
+        }
+
+        /* Check for multi-line input */
+        char* full_input = check_multiline(line);
+        linenoiseFree(line);
+
+        if (full_input == NULL) continue;
+
+        /* Add to history */
+        linenoiseHistoryAdd(full_input);
+
+        /* Execute */
+        repl_execute(&vm, full_input);
+
+        free(full_input);
+    }
+
+    printf("\nGoodbye! Woof!\n");
+
+    /* Cleanup */
+    repl_vm = NULL;
+    vm_free(&vm);
+    intern_table_free();
+}

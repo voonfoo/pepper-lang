@@ -81,6 +81,10 @@ typedef struct BreedFieldInfo {
 /* Global breed registry (set during compilation of top-level program) */
 static BreedFieldInfo* breed_registry = NULL;
 
+/* REPL mode flag: when true, top-level expression statements keep their
+ * value on the stack (no OP_POP) so the REPL can display the result. */
+static bool compiler_repl_mode = false;
+
 static void register_breed_fields(const char* name, int name_len,
                                    const char** field_names, int* field_name_lens,
                                    int field_count) {
@@ -1152,6 +1156,12 @@ static void emit_expr_stmt(Compiler* c, ASTNode* node) {
         return;
     }
 
+    /* In REPL mode at top level, keep the expression value on the stack
+     * so the REPL can display it with "=> " prefix. */
+    if (compiler_repl_mode && c->enclosing == NULL) {
+        return;
+    }
+
     /* Discard the expression result to prevent stack growth.
      * This handles general function calls too -- OP_RETURN pushes
      * the return value (or void sentinel) which needs to be popped. */
@@ -1281,8 +1291,6 @@ static void emit_node(Compiler* c, ASTNode* node) {
             for (int i = 0; i < node->program.stmt_count; i++) {
                 emit_node(c, node->program.stmts[i]);
             }
-            /* Emit implicit void return at end of program:
-             * OP_FALSE (void sentinel) + OP_RETURN */
             int line = node->line;
             int col = node->column;
             if (node->program.stmt_count > 0) {
@@ -1290,6 +1298,20 @@ static void emit_node(Compiler* c, ASTNode* node) {
                 line = last->line;
                 col = last->column;
             }
+
+            /* In REPL mode, if the last statement was an expression statement
+             * (and not bark), the expression value is on the stack -- return it
+             * directly so the REPL can display it. */
+            if (compiler_repl_mode && node->program.stmt_count > 0) {
+                ASTNode* last = node->program.stmts[node->program.stmt_count - 1];
+                if (last->type == NODE_EXPRESSION_STMT && !is_bark_call(last->expr_stmt.expr)) {
+                    /* Expression value already on stack; return it directly */
+                    emit_return_op(c, line, col);
+                    break;
+                }
+            }
+
+            /* Default: emit implicit void return (OP_FALSE sentinel + OP_RETURN) */
             emit_byte(c, OP_FALSE, line, col);
             emit_return_op(c, line, col);
             break;
@@ -1312,7 +1334,28 @@ CompileResult compile(ASTNode* program, const char* source) {
     ObjFunction* fn = new_function();
     compiler.function = fn;
 
+    compiler_repl_mode = false;
     emit_node(&compiler, program);
+
+    /* Clean up breed field registry */
+    free_breed_registry();
+
+    CompileResult result;
+    result.had_error = compiler.had_error;
+    result.function = fn;
+    return result;
+}
+
+CompileResult compile_repl(ASTNode* program, const char* source) {
+    Compiler compiler;
+    init_compiler(&compiler, NULL, source);
+
+    ObjFunction* fn = new_function();
+    compiler.function = fn;
+
+    compiler_repl_mode = true;
+    emit_node(&compiler, program);
+    compiler_repl_mode = false;
 
     /* Clean up breed field registry */
     free_breed_registry();

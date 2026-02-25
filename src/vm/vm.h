@@ -46,6 +46,10 @@ typedef struct VM {
     Table loaded_modules;           /* resolved_path -> module globals (Table*) */
     const char* loading_stack[MAX_LOADING_DEPTH]; /* Paths being loaded (circular detection) */
     int loading_stack_count;
+
+    /* REPL support: last script return value (set on OP_RETURN from top-level) */
+    Value last_result;
+    bool has_last_result;
 } VM;
 
 /* Result of interpreting bytecode. */

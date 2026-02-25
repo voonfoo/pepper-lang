@@ -63,4 +63,8 @@ typedef struct {
  * Returns a CompileResult with the ObjFunction holding the bytecode. */
 CompileResult compile(ASTNode* program, const char* source);
 
+/* Compile in REPL mode: top-level expression statements keep their value
+ * on the stack (no OP_POP) so the REPL can display "=> <value>". */
+CompileResult compile_repl(ASTNode* program, const char* source);
+
 #endif /* PEPPER_COMPILER_H */
