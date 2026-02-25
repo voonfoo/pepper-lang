@@ -19,7 +19,14 @@ typedef struct {
     Token name;        /* Variable name token */
     int depth;         /* Scope depth where declared */
     bool is_mutable;   /* true for mut, false for let */
+    bool is_captured;  /* true if captured by a closure (emit OP_CLOSE_UPVALUE instead of OP_POP) */
 } Local;
+
+/* Upvalue tracking for closures at compile time. */
+typedef struct {
+    uint8_t index;     /* Local slot (if is_local) or upvalue index (if !is_local) in enclosing */
+    bool is_local;     /* true = captured from immediately enclosing scope's locals */
+} CompilerUpvalue;
 
 /* Compiler state for an AST-walking bytecode compiler.
  * Self-referencing struct to support nested function compilation. */
@@ -32,6 +39,7 @@ struct Compiler {
     int scope_depth;
     const char* source;
     bool had_error;
+    CompilerUpvalue upvalues[256];  /* Upvalues captured by this function */
 
     /* Loop context for break/continue */
     int innermost_loop_start;       /* Bytecode offset of loop condition (-1 = not in loop) */

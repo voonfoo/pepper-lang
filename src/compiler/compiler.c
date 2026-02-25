@@ -196,16 +196,68 @@ static int resolve_local(Compiler* c, Token* name) {
     return -1;
 }
 
+/* Add an upvalue to the compiler's upvalue array. Returns the upvalue index.
+ * Deduplicates: if this upvalue already exists, returns the existing index. */
+static int add_upvalue(Compiler* c, uint8_t index, bool is_local) {
+    int upvalue_count = c->function->upvalue_count;
+
+    /* Check for duplicates */
+    for (int i = 0; i < upvalue_count; i++) {
+        CompilerUpvalue* uv = &c->upvalues[i];
+        if (uv->index == index && uv->is_local == is_local) {
+            return i;
+        }
+    }
+
+    if (upvalue_count >= 256) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many upvalues in function\n");
+        return 0;
+    }
+
+    c->upvalues[upvalue_count].is_local = is_local;
+    c->upvalues[upvalue_count].index = index;
+    return c->function->upvalue_count++;
+}
+
+/* Resolve a variable as an upvalue by walking enclosing compiler chain.
+ * Returns upvalue index or -1 if not found. */
+static int resolve_upvalue(Compiler* c, Token* name) {
+    if (c->enclosing == NULL) return -1;
+
+    /* Check if it's a local in the immediately enclosing compiler */
+    int local = resolve_local(c->enclosing, name);
+    if (local != -1) {
+        c->enclosing->locals[local].is_captured = true;
+        return add_upvalue(c, (uint8_t)local, true);
+    }
+
+    /* Check if it's an upvalue in the enclosing compiler (transitive capture) */
+    int upvalue = resolve_upvalue(c->enclosing, name);
+    if (upvalue != -1) {
+        return add_upvalue(c, (uint8_t)upvalue, false);
+    }
+
+    return -1;
+}
+
 static void emit_identifier(Compiler* c, ASTNode* node) {
     Token name = node->identifier.name;
     int slot = resolve_local(c, &name);
-    if (slot == -1) {
-        c->had_error = true;
-        fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
-                name.length, name.start, node->line);
+    if (slot != -1) {
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)slot, node->line, node->column);
         return;
     }
-    emit_bytes(c, OP_GET_LOCAL, (uint8_t)slot, node->line, node->column);
+
+    int upvalue = resolve_upvalue(c, &name);
+    if (upvalue != -1) {
+        emit_bytes(c, OP_GET_UPVALUE, (uint8_t)upvalue, node->line, node->column);
+        return;
+    }
+
+    c->had_error = true;
+    fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
+            name.length, name.start, node->line);
 }
 
 static void add_local(Compiler* c, Token name, bool is_mutable) {
@@ -218,6 +270,7 @@ static void add_local(Compiler* c, Token name, bool is_mutable) {
     local->name = name;
     local->depth = c->scope_depth;
     local->is_mutable = is_mutable;
+    local->is_captured = false;
 }
 
 static void emit_var_decl(Compiler* c, ASTNode* node) {
@@ -249,17 +302,23 @@ static void emit_assign(Compiler* c, ASTNode* node) {
     /* Compile the value expression */
     emit_node(c, node->assign.value);
 
-    /* Find the local */
+    /* Find the local or upvalue */
     ASTNode* target = node->assign.target;
     Token name = target->identifier.name;
     int slot = resolve_local(c, &name);
-    if (slot == -1) {
-        c->had_error = true;
-        fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
-                name.length, name.start, line);
-        return;
+    if (slot != -1) {
+        emit_bytes(c, OP_SET_LOCAL, (uint8_t)slot, line, col);
+    } else {
+        int upvalue = resolve_upvalue(c, &name);
+        if (upvalue != -1) {
+            emit_bytes(c, OP_SET_UPVALUE, (uint8_t)upvalue, line, col);
+        } else {
+            c->had_error = true;
+            fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
+                    name.length, name.start, line);
+            return;
+        }
     }
-    emit_bytes(c, OP_SET_LOCAL, (uint8_t)slot, line, col);
 
     /* NODE_ASSIGN is always a statement in Pepper (parser returns it unwrapped,
      * not inside NODE_EXPRESSION_STMT), so pop the result to prevent stack growth. */
@@ -275,7 +334,11 @@ static void begin_scope(Compiler* c) {
 static void end_scope(Compiler* c, int line, int col) {
     while (c->local_count > 0 &&
            c->locals[c->local_count - 1].depth == c->scope_depth) {
-        emit_byte(c, OP_POP, line, col);
+        if (c->locals[c->local_count - 1].is_captured) {
+            emit_byte(c, OP_CLOSE_UPVALUE, line, col);
+        } else {
+            emit_byte(c, OP_POP, line, col);
+        }
         c->local_count--;
     }
     c->scope_depth--;
@@ -531,7 +594,11 @@ static void emit_break(Compiler* c, ASTNode* node) {
     /* Pop locals between current scope and loop scope to clean up stack */
     for (int i = c->local_count - 1; i >= 0; i--) {
         if (c->locals[i].depth <= c->innermost_loop_scope) break;
-        emit_byte(c, OP_POP, line, col);
+        if (c->locals[i].is_captured) {
+            emit_byte(c, OP_CLOSE_UPVALUE, line, col);
+        } else {
+            emit_byte(c, OP_POP, line, col);
+        }
     }
 
     /* Emit forward jump (will be patched when loop ends) */
@@ -560,7 +627,11 @@ static void emit_continue(Compiler* c, ASTNode* node) {
     /* Pop locals between current scope and loop scope to clean up stack */
     for (int i = c->local_count - 1; i >= 0; i--) {
         if (c->locals[i].depth <= c->innermost_loop_scope) break;
-        emit_byte(c, OP_POP, line, col);
+        if (c->locals[i].is_captured) {
+            emit_byte(c, OP_CLOSE_UPVALUE, line, col);
+        } else {
+            emit_byte(c, OP_POP, line, col);
+        }
     }
 
     if (c->is_range_loop) {
@@ -665,8 +736,15 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
         c->had_error = true;
     }
 
-    /* In the parent compiler: emit OP_CONSTANT with ObjFunction value */
-    emit_constant(c, OBJ_VAL(fn), line, col);
+    /* In the parent compiler: emit OP_CLOSURE with ObjFunction as constant,
+     * followed by upvalue descriptors (is_local, index) for each upvalue. */
+    int fn_constant = chunk_add_constant(current_chunk(c), OBJ_VAL(fn));
+    emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+
+    for (int i = 0; i < fn->upvalue_count; i++) {
+        emit_byte(c, child.upvalues[i].is_local ? 1 : 0, line, col);
+        emit_byte(c, child.upvalues[i].index, line, col);
+    }
 
     /* Add the function name as a local variable in the parent scope */
     add_local(c, node->fn_def.name, false);

@@ -66,6 +66,12 @@ typedef enum {
 
     /* Arrays */
     OP_ARRAY_NEW,       /* Create array from stack: [opcode][count] -- pop count values, push ObjArray */
+
+    /* Closures */
+    OP_CLOSURE,         /* Create closure: [opcode][constant_idx] + N * [is_local][index] */
+    OP_GET_UPVALUE,     /* Get captured variable: [opcode][slot] */
+    OP_SET_UPVALUE,     /* Set captured variable: [opcode][slot] */
+    OP_CLOSE_UPVALUE,   /* Close topmost upvalue (heap-copy stack value), then pop */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

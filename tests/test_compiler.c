@@ -808,8 +808,8 @@ void test_compile_fn_def_creates_obj_function(void) {
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_NOT_NULL(r.function);
 
-    /* The script chunk should contain OP_CONSTANT (the function) + local declaration */
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
+    /* The script chunk should contain OP_CLOSURE (the function) + local declaration */
+    TEST_ASSERT_EQUAL_UINT8(OP_CLOSURE, r.chunk->code[0]);
     uint8_t idx = r.chunk->code[1];
     Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
     TEST_ASSERT_TRUE(IS_FUNCTION(fn_val));
@@ -826,7 +826,7 @@ void test_compile_fn_def_with_params(void) {
     TEST_ASSERT_FALSE(r.had_error);
 
     /* Find the ObjFunction in the script's constants */
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_CLOSURE, r.chunk->code[0]);
     uint8_t idx = r.chunk->code[1];
     Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
     TEST_ASSERT_TRUE(IS_FUNCTION(fn_val));

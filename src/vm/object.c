@@ -20,10 +20,49 @@ ObjFunction* new_function(void) {
     objects = (Obj*)fn;
 
     fn->arity = 0;
+    fn->upvalue_count = 0;
     fn->name = NULL;
     chunk_init(&fn->chunk);
 
     return fn;
+}
+
+ObjClosure* new_closure(ObjFunction* function) {
+    /* Allocate upvalue pointer array */
+    ObjUpvalue** upvalues = ALLOC(ObjUpvalue*, function->upvalue_count);
+    for (int i = 0; i < function->upvalue_count; i++) {
+        upvalues[i] = NULL;
+    }
+
+    ObjClosure* closure = ALLOC(ObjClosure, 1);
+    if (closure == NULL) return NULL;
+
+    closure->obj.type = OBJ_CLOSURE;
+    closure->obj.ref_count = 1;
+    closure->obj.next = objects;
+    objects = (Obj*)closure;
+
+    closure->function = function;
+    closure->upvalues = upvalues;
+    closure->upvalue_count = function->upvalue_count;
+
+    return closure;
+}
+
+ObjUpvalue* new_upvalue(Value* slot) {
+    ObjUpvalue* upvalue = ALLOC(ObjUpvalue, 1);
+    if (upvalue == NULL) return NULL;
+
+    upvalue->obj.type = OBJ_UPVALUE;
+    upvalue->obj.ref_count = 1;
+    upvalue->obj.next = objects;
+    objects = (Obj*)upvalue;
+
+    upvalue->location = slot;
+    upvalue->closed = BOOL_VAL(false); /* Sentinel */
+    upvalue->next = NULL;
+
+    return upvalue;
 }
 
 ObjArray* new_array(ElemTypeKind elem_type) {
@@ -217,6 +256,20 @@ void obj_free(Obj* obj) {
             ObjFunction* fn = (ObjFunction*)obj;
             chunk_free(&fn->chunk);
             FREE(fn);
+            break;
+        }
+        case OBJ_CLOSURE: {
+            ObjClosure* closure = (ObjClosure*)obj;
+            /* Free the upvalue pointer array (not the upvalues themselves --
+             * they are tracked separately in the object linked list). */
+            FREE(closure->upvalues);
+            FREE(closure);
+            break;
+        }
+        case OBJ_UPVALUE: {
+            /* The ObjUpvalue itself is freed; the value it holds (closed)
+             * is a Value (not heap-allocated beyond Obj*). */
+            FREE(obj);
             break;
         }
         case OBJ_ARRAY: {

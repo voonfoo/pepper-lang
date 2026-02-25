@@ -19,6 +19,19 @@ static void print_object(Value value, FILE* stream) {
             }
             break;
         }
+        case OBJ_CLOSURE: {
+            ObjClosure* closure = AS_CLOSURE(value);
+            ObjFunction* fn = closure->function;
+            if (fn->name != NULL) {
+                fprintf(stream, "<fn %s>", fn->name->chars);
+            } else {
+                fprintf(stream, "<fn script>");
+            }
+            break;
+        }
+        case OBJ_UPVALUE:
+            fprintf(stream, "upvalue");
+            break;
         case OBJ_ARRAY: {
             ObjArray* arr = AS_ARRAY(value);
             fprintf(stream, "[");
@@ -101,6 +114,18 @@ void value_to_string(Value value, StringBuffer* buf) {
                 } else {
                     string_buffer_append(buf, "<fn script>", 11);
                 }
+            } else if (OBJ_TYPE(value) == OBJ_CLOSURE) {
+                ObjClosure* closure = AS_CLOSURE(value);
+                ObjFunction* fn = closure->function;
+                if (fn->name != NULL) {
+                    string_buffer_append(buf, "<fn ", 4);
+                    string_buffer_append(buf, fn->name->chars, fn->name->length);
+                    string_buffer_append(buf, ">", 1);
+                } else {
+                    string_buffer_append(buf, "<fn script>", 11);
+                }
+            } else if (OBJ_TYPE(value) == OBJ_UPVALUE) {
+                string_buffer_append(buf, "upvalue", 7);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);

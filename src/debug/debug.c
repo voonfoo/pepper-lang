@@ -1,6 +1,7 @@
 #include "debug/debug.h"
 #include "compiler/opcode.h"
 #include "vm/value.h"
+#include "vm/object.h"
 #include <stdio.h>
 
 /* Print a simple instruction (no operands). Returns offset + 1. */
@@ -137,6 +138,28 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_INDEX_SET", offset);
         case OP_ARRAY_NEW:
             return byte_instruction("OP_ARRAY_NEW", chunk, offset);
+        case OP_CLOSURE: {
+            offset++;
+            uint8_t constant_idx = chunk->code[offset++];
+            fprintf(stderr, "%-16s %4d ", "OP_CLOSURE", constant_idx);
+            value_print(ARRAY_GET(chunk->constants, Value, constant_idx), stderr);
+            fprintf(stderr, "\n");
+
+            ObjFunction* fn = AS_FUNCTION(ARRAY_GET(chunk->constants, Value, constant_idx));
+            for (int j = 0; j < fn->upvalue_count; j++) {
+                int is_local = chunk->code[offset++];
+                int index = chunk->code[offset++];
+                fprintf(stderr, "%04d      |                     %s %d\n",
+                        offset - 2, is_local ? "local" : "upvalue", index);
+            }
+            return offset;
+        }
+        case OP_GET_UPVALUE:
+            return byte_instruction("OP_GET_UPVALUE", chunk, offset);
+        case OP_SET_UPVALUE:
+            return byte_instruction("OP_SET_UPVALUE", chunk, offset);
+        case OP_CLOSE_UPVALUE:
+            return simple_instruction("OP_CLOSE_UPVALUE", offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

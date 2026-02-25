@@ -20,6 +20,8 @@ typedef enum {
 typedef enum {
     OBJ_STRING,
     OBJ_FUNCTION,
+    OBJ_CLOSURE,
+    OBJ_UPVALUE,
     OBJ_ARRAY,
 } ObjType;
 
@@ -43,9 +45,30 @@ typedef struct {
 typedef struct {
     Obj obj;           /* Base object (must be first field) */
     int arity;         /* Number of parameters */
+    int upvalue_count; /* Number of upvalues this function captures */
     Chunk chunk;       /* Function's bytecode */
     ObjString* name;   /* Function name (NULL for top-level script) */
 } ObjFunction;
+
+/* Heap-allocated upvalue: captures a variable from an enclosing scope.
+ * "Open" upvalues point to a stack slot; "closed" upvalues store the
+ * value on the heap after the enclosing scope exits. */
+typedef struct ObjUpvalue ObjUpvalue;
+struct ObjUpvalue {
+    Obj obj;
+    Value* location;         /* Points to stack slot (open) or &closed (closed) */
+    Value closed;            /* Heap-stored value after closing */
+    struct ObjUpvalue* next; /* Linked list for VM's open upvalues */
+};
+
+/* Heap-allocated closure: wraps an ObjFunction with captured upvalues.
+ * ALL user-defined functions are ObjClosure (even with 0 upvalues). */
+typedef struct {
+    Obj obj;
+    ObjFunction* function;
+    ObjUpvalue** upvalues;   /* Array of upvalue pointers */
+    int upvalue_count;
+} ObjClosure;
 
 /* Heap-allocated dynamic array object. */
 typedef struct {
@@ -61,11 +84,25 @@ typedef struct {
 #define AS_CSTRING(value)    (((ObjString*)AS_OBJ(value))->chars)
 #define IS_FUNCTION(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_FUNCTION)
 #define AS_FUNCTION(value)   ((ObjFunction*)AS_OBJ(value))
+#define IS_CLOSURE(value)    (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLOSURE)
+#define AS_CLOSURE(value)    ((ObjClosure*)AS_OBJ(value))
+#define IS_UPVALUE(value)    (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_UPVALUE)
+#define AS_UPVALUE(value)    ((ObjUpvalue*)AS_OBJ(value))
 #define IS_ARRAY(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_ARRAY)
 #define AS_ARRAY(value)      ((ObjArray*)AS_OBJ(value))
 
-/* Allocate a new ObjFunction. Initializes chunk, sets arity=0, name=NULL. */
+/* Allocate a new ObjFunction. Initializes chunk, sets arity=0, upvalue_count=0, name=NULL. */
 ObjFunction* new_function(void);
+
+/* Allocate a new ObjClosure wrapping the given function.
+ * Mallocs the upvalue pointer array (size = function->upvalue_count).
+ * Registered in the object linked list. */
+ObjClosure* new_closure(ObjFunction* function);
+
+/* Allocate a new ObjUpvalue pointing to the given stack slot.
+ * Sets location=slot, closed=FALSE_VAL, next=NULL.
+ * Registered in the object linked list. */
+ObjUpvalue* new_upvalue(Value* slot);
 
 /* Allocate a new ObjArray. Initializes empty DynArray, sets element_type.
  * Registered in the object linked list. */
