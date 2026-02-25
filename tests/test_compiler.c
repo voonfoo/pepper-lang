@@ -348,24 +348,166 @@ void test_compile_comment_ignored(void) {
     chunk_free(&r2.chunk);
 }
 
+/* ========== Task 2: Variable declaration tests ========== */
+
+void test_compile_let_declaration(void) {
+    CompileResult r = compile_source("let x: int = 42\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Expect: OP_CONSTANT(42) -- value on stack becomes local slot 0 */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[0]);
+    uint8_t idx = r.chunk.code[1];
+    Value v = ARRAY_GET(r.chunk.constants, Value, idx);
+    TEST_ASSERT_EQUAL_INT64(42, AS_INT(v));
+
+    /* No OP_POP -- the value stays on stack as the local's slot */
+    /* Next should be OP_RETURN (end of program) */
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[2]);
+
+    chunk_free(&r.chunk);
+}
+
+void test_compile_variable_access(void) {
+    CompileResult r = compile_source("let x: int = 42\nx\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* OP_CONSTANT(42) at [0,1] -- declare x (slot 0)
+     * OP_GET_LOCAL(0) at [2,3] -- access x
+     * OP_POP at [4] -- expression statement pop
+     * OP_RETURN at [5]
+     */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, r.chunk.code[2]);
+    TEST_ASSERT_EQUAL_UINT8(0, r.chunk.code[3]);  /* slot 0 */
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk.code[4]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[5]);
+
+    chunk_free(&r.chunk);
+}
+
+void test_compile_mut_assignment(void) {
+    CompileResult r = compile_source("mut x: int = 1\nx = 2\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* OP_CONSTANT(1) at [0,1] -- declare mut x (slot 0)
+     * OP_CONSTANT(2) at [2,3] -- push new value
+     * OP_SET_LOCAL(0) at [4,5] -- assign to x (leaves value on stack)
+     * OP_POP at [6] -- assignment is a statement, pop the result
+     * OP_RETURN at [7]
+     */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[2]);
+    TEST_ASSERT_EQUAL_UINT8(OP_SET_LOCAL, r.chunk.code[4]);
+    TEST_ASSERT_EQUAL_UINT8(0, r.chunk.code[5]);  /* slot 0 */
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk.code[6]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[7]);
+
+    chunk_free(&r.chunk);
+}
+
+/* ========== Task 2: bark() tests ========== */
+
+void test_compile_bark(void) {
+    CompileResult r = compile_source("bark(42)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* OP_CONSTANT(42) at [0,1], OP_BARK at [2], OP_RETURN at [3] */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk.code[2]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[3]);
+
+    chunk_free(&r.chunk);
+}
+
+void test_compile_bark_no_extra_pop(void) {
+    CompileResult r = compile_source("bark(1)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* bark should NOT emit OP_POP after OP_BARK */
+    /* OP_CONSTANT(1) at [0,1], OP_BARK at [2], OP_RETURN at [3] */
+    TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk.code[2]);
+    /* No OP_POP between OP_BARK and OP_RETURN */
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[3]);
+
+    chunk_free(&r.chunk);
+}
+
+/* ========== Task 2: Expression statement pop tests ========== */
+
+void test_compile_expr_stmt_pops(void) {
+    CompileResult r = compile_source("1 + 2\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* OP_CONSTANT, OP_CONSTANT, OP_ADD, OP_POP, OP_RETURN */
+    TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk.code[4]);
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk.code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk.code[6]);
+
+    chunk_free(&r.chunk);
+}
+
+/* ========== Task 2: Multiple variables with correct slot indices ========== */
+
+void test_compile_multiple_variables(void) {
+    CompileResult r = compile_source("let a: int = 1\nlet b: int = 2\na + b\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* OP_CONSTANT(1) at [0,1] -- a = slot 0
+     * OP_CONSTANT(2) at [2,3] -- b = slot 1
+     * OP_GET_LOCAL(0) at [4,5] -- get a
+     * OP_GET_LOCAL(1) at [6,7] -- get b
+     * OP_ADD at [8]
+     * OP_POP at [9]
+     * OP_RETURN at [10]
+     */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk.code[2]);
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, r.chunk.code[4]);
+    TEST_ASSERT_EQUAL_UINT8(0, r.chunk.code[5]);  /* a = slot 0 */
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, r.chunk.code[6]);
+    TEST_ASSERT_EQUAL_UINT8(1, r.chunk.code[7]);  /* b = slot 1 */
+    TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk.code[8]);
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk.code[9]);
+
+    chunk_free(&r.chunk);
+}
+
+/* ========== Task 2: Comment handling through compilation ========== */
+
+void test_compile_comment_before_bark(void) {
+    /* Comment + bark should compile same as just bark */
+    CompileResult r1 = compile_source("# this is a comment\nbark(42)\n");
+    CompileResult r2 = compile_source("bark(42)\n");
+    TEST_ASSERT_FALSE(r1.had_error);
+    TEST_ASSERT_FALSE(r2.had_error);
+
+    TEST_ASSERT_EQUAL_INT(r2.chunk.count, r1.chunk.count);
+    for (int i = 0; i < r1.chunk.count; i++) {
+        TEST_ASSERT_EQUAL_UINT8(r2.chunk.code[i], r1.chunk.code[i]);
+    }
+
+    chunk_free(&r1.chunk);
+    chunk_free(&r2.chunk);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
-    /* Literal compilation */
+    /* Task 1: Literal compilation */
     RUN_TEST(test_compile_int_literal);
     RUN_TEST(test_compile_float_literal);
     RUN_TEST(test_compile_bool_good);
     RUN_TEST(test_compile_bool_bad);
     RUN_TEST(test_compile_string_literal);
 
-    /* Binary operators */
+    /* Task 1: Binary operators */
     RUN_TEST(test_compile_binary_add);
     RUN_TEST(test_compile_binary_subtract);
     RUN_TEST(test_compile_binary_multiply);
     RUN_TEST(test_compile_binary_divide);
     RUN_TEST(test_compile_binary_modulo);
 
-    /* Comparison operators */
+    /* Task 1: Comparison operators */
     RUN_TEST(test_compile_less_than);
     RUN_TEST(test_compile_less_equal);
     RUN_TEST(test_compile_greater_than);
@@ -373,22 +515,40 @@ int main(void) {
     RUN_TEST(test_compile_equal_equal);
     RUN_TEST(test_compile_not_equal);
 
-    /* Unary operators */
+    /* Task 1: Unary operators */
     RUN_TEST(test_compile_unary_negate);
     RUN_TEST(test_compile_unary_not);
 
-    /* Short-circuit logical */
+    /* Task 1: Short-circuit logical */
     RUN_TEST(test_compile_short_circuit_and);
     RUN_TEST(test_compile_short_circuit_or);
 
-    /* Grouping */
+    /* Task 1: Grouping */
     RUN_TEST(test_compile_grouping);
 
-    /* Source locations */
+    /* Task 1: Source locations */
     RUN_TEST(test_compile_source_locations);
 
-    /* Comment handling (PRIM-06) */
+    /* Task 1: Comment handling (PRIM-06) */
     RUN_TEST(test_compile_comment_ignored);
+
+    /* Task 2: Variable declarations */
+    RUN_TEST(test_compile_let_declaration);
+    RUN_TEST(test_compile_variable_access);
+    RUN_TEST(test_compile_mut_assignment);
+
+    /* Task 2: bark() */
+    RUN_TEST(test_compile_bark);
+    RUN_TEST(test_compile_bark_no_extra_pop);
+
+    /* Task 2: Expression statement pop */
+    RUN_TEST(test_compile_expr_stmt_pops);
+
+    /* Task 2: Multiple variables */
+    RUN_TEST(test_compile_multiple_variables);
+
+    /* Task 2: Comment + bark */
+    RUN_TEST(test_compile_comment_before_bark);
 
     return UNITY_END();
 }

@@ -235,6 +235,10 @@ static void emit_assign(Compiler* c, ASTNode* node) {
         return;
     }
     emit_bytes(c, OP_SET_LOCAL, (uint8_t)slot, node->line, node->column);
+
+    /* NODE_ASSIGN is always a statement in Pepper (parser returns it unwrapped,
+     * not inside NODE_EXPRESSION_STMT), so pop the result to prevent stack growth. */
+    emit_byte(c, OP_POP, node->line, node->column);
 }
 
 /* ---------- Scope management ---------- */
