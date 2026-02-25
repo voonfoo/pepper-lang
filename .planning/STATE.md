@@ -9,19 +9,19 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 3 of 7 (Type Checker)
-Plan: 1 of 2 in current phase
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 03-01-PLAN.md
+Phase: 3 of 7 (Type Checker) -- COMPLETE
+Plan: 2 of 2 in current phase
+Status: Phase Complete
+Last activity: 2026-02-25 -- Completed 03-02-PLAN.md
 
-Progress: [#####.....] 36%
+Progress: [######....] 43%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 7
-- Average duration: 9min
-- Total execution time: 1.05 hours
+- Total plans completed: 8
+- Average duration: 8min
+- Total execution time: 1.13 hours
 
 **By Phase:**
 
@@ -29,10 +29,10 @@ Progress: [#####.....] 36%
 |-------|-------|-------|----------|
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
-| 3. Type Checker | 1/2 | 4min | 4min |
+| 3. Type Checker | 2/2 | 9min | 5min |
 
 **Recent Trend:**
-- Last 5 plans: 10min, 15min, 5min, 9min, 4min
+- Last 5 plans: 15min, 5min, 9min, 4min, 5min
 - Trend: stable/improving
 
 *Updated after each plan completion*
@@ -75,6 +75,10 @@ Recent decisions affecting current work:
 - 03-01: Symbol table uses array of Table scopes with arena-allocated Symbol* pointers stored as void* values
 - 03-01: Type resolution uses TOKEN_*_TYPE token types directly rather than string comparison
 - 03-01: Poison propagation centralized at top of check_binary/check_unary before operator-specific logic
+- 03-02: Function body uses check_block_stmts (no extra scope push) since check_fn_def already pushes scope for params
+- 03-02: bark() registered as built-in with accepts_any=true flag, separate from user-defined functions
+- 03-02: Loop range variable defined with is_mutable=false -- assignment to loop var is a compile error
+- 03-02: all_paths_return checks NODE_EXPRESSION_STMT recursively (in case return is wrapped in expression context)
 
 ### Pending Todos
 
@@ -87,5 +91,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 03-01-PLAN.md
+Stopped at: Completed 03-02-PLAN.md (Phase 3 complete)
 Resume file: None

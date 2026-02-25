@@ -11,7 +11,7 @@ Requirements for initial release. Each maps to roadmap phases.
 
 - [x] **COMP-01**: Lexer tokenizes all Pepper keywords, operators, literals, and indentation (INDENT/DEDENT tokens)
 - [x] **COMP-02**: Parser produces AST from indentation-based syntax with INDENT/DEDENT tokens
-- [ ] **COMP-03**: Type checker validates all types at compile time with clear error messages
+- [x] **COMP-03**: Type checker validates all types at compile time with clear error messages
 - [ ] **COMP-04**: Bytecode compiler generates Pepper bytecode from typed AST
 - [ ] **COMP-05**: Stack-based VM executes Pepper bytecode with separate value and call stacks
 
@@ -110,7 +110,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 |-------------|-------|--------|
 | COMP-01 | Phase 1 | Complete |
 | COMP-02 | Phase 2 | Complete |
-| COMP-03 | Phase 3 | Pending |
+| COMP-03 | Phase 3 | Complete |
 | COMP-04 | Phase 4 | Pending |
 | COMP-05 | Phase 4 | Pending |
 | PRIM-01 | Phase 4 | Pending |
