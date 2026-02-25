@@ -1,0 +1,57 @@
+#ifndef PEPPER_VM_H
+#define PEPPER_VM_H
+
+#include "compiler/chunk.h"
+#include "vm/value.h"
+#include "vm/object.h"
+#include "common/table.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+#define STACK_MAX 1024
+#define FRAMES_MAX 256
+
+/* A single call frame in the VM's call stack. */
+typedef struct {
+    Chunk* chunk;           /* The chunk being executed */
+    uint8_t* ip;            /* Instruction pointer (next byte to execute) */
+    Value* slots;           /* Pointer into VM's value stack for this frame's locals */
+    const char* fn_name;    /* Function name (for stack traces) */
+    const char* source;     /* Source code text (for error reporting) */
+    const char* file_path;  /* Source file path (for error reporting) */
+} CallFrame;
+
+/* The Pepper Virtual Machine. */
+typedef struct {
+    CallFrame frames[FRAMES_MAX];
+    int frame_count;
+    Value stack[STACK_MAX];
+    Value* stack_top;
+    Table globals;
+    Table strings;
+    Obj* objects;
+    int object_count;
+    const char* source;
+    const char* file_path;
+    bool debug_mode;        /* When true, print debug diagnostics to stderr */
+    int peak_stack_depth;   /* High-water mark for stack depth */
+} VM;
+
+/* Result of interpreting bytecode. */
+typedef enum {
+    INTERPRET_OK,
+    INTERPRET_COMPILE_ERROR,
+    INTERPRET_RUNTIME_ERROR,
+} InterpretResult;
+
+/* Initialize the VM (zero/initialize all fields, init tables). */
+void vm_init(VM* vm);
+
+/* Free the VM (free all tracked objects, free tables). */
+void vm_free(VM* vm);
+
+/* Set up the initial CallFrame and run the bytecode in the given chunk.
+ * source and file_path are used for runtime error reporting. */
+InterpretResult vm_interpret(VM* vm, Chunk* chunk, const char* source, const char* file_path);
+
+#endif /* PEPPER_VM_H */

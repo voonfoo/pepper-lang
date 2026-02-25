@@ -1,0 +1,825 @@
+#include "unity.h"
+#include "vm/vm.h"
+#include "compiler/opcode.h"
+#include "compiler/chunk.h"
+#include "vm/value.h"
+#include "vm/object.h"
+#include "common/strings.h"
+#include <string.h>
+#include <stdint.h>
+#include <limits.h>
+#include <inttypes.h>
+
+static VM vm;
+
+void setUp(void) {
+    intern_table_init();
+    vm_init(&vm);
+}
+
+void tearDown(void) {
+    vm_free(&vm);
+    intern_table_free();
+}
+
+/* Helper: emit a constant instruction and return the constant index. */
+static int emit_constant(Chunk* chunk, Value value, int line) {
+    int idx = chunk_add_constant(chunk, value);
+    if (idx <= 255) {
+        chunk_write(chunk, OP_CONSTANT, line, 0);
+        chunk_write(chunk, (uint8_t)idx, line, 0);
+    } else {
+        chunk_write(chunk, OP_CONSTANT_LONG, line, 0);
+        chunk_write(chunk, (uint8_t)((idx >> 8) & 0xFF), line, 0);
+        chunk_write(chunk, (uint8_t)(idx & 0xFF), line, 0);
+    }
+    return idx;
+}
+
+/* Helper: emit a jump instruction and return the offset to patch. */
+static int emit_jump(Chunk* chunk, uint8_t opcode, int line) {
+    chunk_write(chunk, opcode, line, 0);
+    chunk_write(chunk, 0, line, 0);  /* placeholder hi */
+    chunk_write(chunk, 0, line, 0);  /* placeholder lo */
+    return chunk->count - 2;  /* offset of hi byte */
+}
+
+/* Helper: patch a jump instruction with actual offset. */
+static void patch_jump(Chunk* chunk, int offset) {
+    int jump = chunk->count - offset - 2;
+    chunk->code[offset] = (uint8_t)((jump >> 8) & 0xFF);
+    chunk->code[offset + 1] = (uint8_t)(jump & 0xFF);
+}
+
+/* ========== OP_CONSTANT + OP_RETURN ========== */
+
+void test_vm_constant_return_ok(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    chunk_free(&chunk);
+}
+
+/* ========== OP_ADD int ========== */
+
+void test_vm_add_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 + 2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* Stack should have result: 3 -- check vm stack */
+    /* The return pops a frame but the value should be on the stack */
+    TEST_ASSERT_EQUAL_INT64(3, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_ADD float ========== */
+
+void test_vm_add_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(1.5), 1);
+    emit_constant(&chunk, FLOAT_VAL(2.5), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1.5 + 2.5", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, 4.0, AS_FLOAT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_ADD string concatenation ========== */
+
+void test_vm_add_string(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    ObjString* hello = copy_string("hello", 5);
+    ObjString* world = copy_string(" world", 6);
+    emit_constant(&chunk, OBJ_VAL(hello), 1);
+    emit_constant(&chunk, OBJ_VAL(world), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "\"hello\" + \" world\"", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_STRING(vm.stack[0]));
+    TEST_ASSERT_EQUAL_STRING("hello world", AS_CSTRING(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_SUBTRACT int ========== */
+
+void test_vm_subtract_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(10), 1);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    chunk_write(&chunk, OP_SUBTRACT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10 - 3", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(7, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_MULTIPLY int ========== */
+
+void test_vm_multiply_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(6), 1);
+    emit_constant(&chunk, INT_VAL(7), 1);
+    chunk_write(&chunk, OP_MULTIPLY, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "6 * 7", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(42, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_DIVIDE int ========== */
+
+void test_vm_divide_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(20), 1);
+    emit_constant(&chunk, INT_VAL(4), 1);
+    chunk_write(&chunk, OP_DIVIDE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "20 / 4", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(5, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_MODULO int ========== */
+
+void test_vm_modulo_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(17), 1);
+    emit_constant(&chunk, INT_VAL(5), 1);
+    chunk_write(&chunk, OP_MODULO, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "17 % 5", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(2, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_NEGATE int and float ========== */
+
+void test_vm_negate_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_NEGATE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "-42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(-42, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_negate_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(3.14), 1);
+    chunk_write(&chunk, OP_NEGATE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "-3.14", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, -3.14, AS_FLOAT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_EQUAL / OP_NOT_EQUAL ========== */
+
+void test_vm_equal_same_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_EQUAL, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "42 == 42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_equal_different_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    emit_constant(&chunk, INT_VAL(99), 1);
+    chunk_write(&chunk, OP_EQUAL, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "42 == 99", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
+    TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_not_equal(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_NOT_EQUAL, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 != 2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_LESS / OP_GREATER / OP_LESS_EQUAL / OP_GREATER_EQUAL ========== */
+
+void test_vm_less(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_LESS, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 < 2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_greater(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(5), 1);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    chunk_write(&chunk, OP_GREATER, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "5 > 3", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_less_equal(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    chunk_write(&chunk, OP_LESS_EQUAL, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "3 <= 3", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_greater_equal(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    emit_constant(&chunk, INT_VAL(5), 1);
+    chunk_write(&chunk, OP_GREATER_EQUAL, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "3 >= 5", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_NOT ========== */
+
+void test_vm_not_true(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_NOT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "not good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
+    TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_not_false(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_FALSE, 1, 0);
+    chunk_write(&chunk, OP_NOT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "not bad", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_TRUE / OP_FALSE ========== */
+
+void test_vm_true(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_false(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_FALSE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "bad", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
+    TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_GET_LOCAL / OP_SET_LOCAL ========== */
+
+void test_vm_get_set_local(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Simulate: slot 0 = 42, then get slot 0 */
+    emit_constant(&chunk, INT_VAL(42), 1);   /* push 42 to slot 0 */
+    chunk_write(&chunk, OP_GET_LOCAL, 1, 0);  /* push slot 0 onto stack */
+    chunk_write(&chunk, 0, 1, 0);             /* slot index */
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "let x = 42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* Top of stack should be 42 (the get_local pushed it) */
+    TEST_ASSERT_EQUAL_INT64(42, AS_INT(vm.stack[1]));
+    chunk_free(&chunk);
+}
+
+void test_vm_set_local(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Push initial value into slot 0, then overwrite it */
+    emit_constant(&chunk, INT_VAL(10), 1);    /* slot 0 = 10 */
+    emit_constant(&chunk, INT_VAL(99), 1);    /* push 99 on stack */
+    chunk_write(&chunk, OP_SET_LOCAL, 1, 0);  /* slot 0 = 99 (leave 99 on stack) */
+    chunk_write(&chunk, 0, 1, 0);             /* slot index */
+    chunk_write(&chunk, OP_POP, 1, 0);        /* pop the 99 from stack */
+    chunk_write(&chunk, OP_GET_LOCAL, 1, 0);  /* push slot 0 (should be 99) */
+    chunk_write(&chunk, 0, 1, 0);             /* slot index */
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "x = 99", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* slot 0 should now be 99 */
+    TEST_ASSERT_EQUAL_INT64(99, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_POP ========== */
+
+void test_vm_pop_discards_top(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(100), 1);
+    emit_constant(&chunk, INT_VAL(200), 1);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* discard 200 */
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "pop test", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* Only 100 should remain */
+    TEST_ASSERT_EQUAL_INT64(100, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_JUMP_IF_FALSE ========== */
+
+void test_vm_jump_if_false_skips_when_false(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    /* Push false, jump over constant 111, land on constant 222 */
+    chunk_write(&chunk, OP_FALSE, 1, 0);
+    int jump_offset = emit_jump(&chunk, OP_JUMP_IF_FALSE, 1);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* pop the condition */
+    emit_constant(&chunk, INT_VAL(111), 1);  /* skipped */
+    int end_jump = emit_jump(&chunk, OP_JUMP, 1);  /* jump past else */
+    patch_jump(&chunk, jump_offset);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* pop the condition */
+    emit_constant(&chunk, INT_VAL(222), 1);  /* land here when false */
+    patch_jump(&chunk, end_jump);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "if bad", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* Should have 222 on stack (false branch) */
+    TEST_ASSERT_EQUAL_INT64(222, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_jump_if_false_falls_through_when_true(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    /* Push true, don't jump -- execute constant 111, jump over 222 */
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    int jump_offset = emit_jump(&chunk, OP_JUMP_IF_FALSE, 1);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* pop the condition */
+    emit_constant(&chunk, INT_VAL(111), 1);  /* true branch */
+    int end_jump = emit_jump(&chunk, OP_JUMP, 1);
+    patch_jump(&chunk, jump_offset);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* pop the condition (false path) */
+    emit_constant(&chunk, INT_VAL(222), 1);  /* false branch, skipped */
+    patch_jump(&chunk, end_jump);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "if good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* Should have 111 on stack (true branch) */
+    TEST_ASSERT_EQUAL_INT64(111, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_BARK ========== */
+
+void test_vm_bark_does_not_crash(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_BARK, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    /* Just verify it doesn't crash and returns OK */
+    InterpretResult result = vm_interpret(&vm, &chunk, "bark(42)", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_bark_string(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    ObjString* str = copy_string("woof!", 5);
+    emit_constant(&chunk, OBJ_VAL(str), 1);
+    chunk_write(&chunk, OP_BARK, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "bark(\"woof!\")", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Division by zero returns RUNTIME_ERROR ========== */
+
+void test_vm_divide_by_zero_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(10), 1);
+    emit_constant(&chunk, INT_VAL(0), 1);
+    chunk_write(&chunk, OP_DIVIDE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10 / 0", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_divide_by_zero_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(10.0), 1);
+    emit_constant(&chunk, FLOAT_VAL(0.0), 1);
+    chunk_write(&chunk, OP_DIVIDE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10.0 / 0.0", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_modulo_by_zero(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(10), 1);
+    emit_constant(&chunk, INT_VAL(0), 1);
+    chunk_write(&chunk, OP_MODULO, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10 % 0", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Integer overflow returns RUNTIME_ERROR ========== */
+
+void test_vm_add_overflow(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MAX), 1);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "overflow", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_subtract_overflow(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MIN), 1);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_SUBTRACT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "overflow", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_multiply_overflow(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MAX), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_MULTIPLY, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "overflow", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_negate_int64_min_overflow(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MIN), 1);
+    chunk_write(&chunk, OP_NEGATE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "-INT64_MIN", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== OP_CONSTANT_LONG ========== */
+
+void test_vm_constant_long(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    /* Add constant at index 0 with CONSTANT_LONG encoding */
+    int idx = chunk_add_constant(&chunk, INT_VAL(999));
+    chunk_write(&chunk, OP_CONSTANT_LONG, 1, 0);
+    chunk_write(&chunk, (uint8_t)((idx >> 8) & 0xFF), 1, 0);
+    chunk_write(&chunk, (uint8_t)(idx & 0xFF), 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "999", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(999, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_LOOP ========== */
+
+void test_vm_loop_backward_jump(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    /* Simple loop: push 0, increment 3 times, return
+     * slot 0 = counter (starts at 0)
+     * loop body: counter += 1, if counter < 3 loop back
+     */
+    emit_constant(&chunk, INT_VAL(0), 1);     /* slot 0 = 0 */
+
+    int loop_start = chunk.count;
+    /* Increment: get slot 0, push 1, add, set slot 0 */
+    chunk_write(&chunk, OP_GET_LOCAL, 2, 0);
+    chunk_write(&chunk, 0, 2, 0);
+    emit_constant(&chunk, INT_VAL(1), 2);
+    chunk_write(&chunk, OP_ADD, 2, 0);
+    chunk_write(&chunk, OP_SET_LOCAL, 2, 0);
+    chunk_write(&chunk, 0, 2, 0);
+    chunk_write(&chunk, OP_POP, 2, 0);        /* pop set_local result */
+
+    /* Check: get slot 0, push 3, less */
+    chunk_write(&chunk, OP_GET_LOCAL, 3, 0);
+    chunk_write(&chunk, 0, 3, 0);
+    emit_constant(&chunk, INT_VAL(3), 3);
+    chunk_write(&chunk, OP_LESS, 3, 0);
+
+    /* If true (counter < 3), jump back to loop_start */
+    int exit_jump = emit_jump(&chunk, OP_JUMP_IF_FALSE, 3);
+    chunk_write(&chunk, OP_POP, 3, 0);  /* pop condition */
+
+    /* Loop back */
+    chunk_write(&chunk, OP_LOOP, 3, 0);
+    int loop_offset = chunk.count - loop_start + 2;
+    chunk_write(&chunk, (uint8_t)((loop_offset >> 8) & 0xFF), 3, 0);
+    chunk_write(&chunk, (uint8_t)(loop_offset & 0xFF), 3, 0);
+
+    /* Exit */
+    patch_jump(&chunk, exit_jump);
+    chunk_write(&chunk, OP_POP, 3, 0);  /* pop condition */
+
+    chunk_write(&chunk, OP_RETURN, 4, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "loop", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    /* slot 0 should be 3 */
+    TEST_ASSERT_EQUAL_INT64(3, AS_INT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== OP_SUBTRACT / OP_MULTIPLY / OP_DIVIDE float ========== */
+
+void test_vm_subtract_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(10.5), 1);
+    emit_constant(&chunk, FLOAT_VAL(3.2), 1);
+    chunk_write(&chunk, OP_SUBTRACT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10.5 - 3.2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, 7.3, AS_FLOAT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_multiply_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(2.5), 1);
+    emit_constant(&chunk, FLOAT_VAL(4.0), 1);
+    chunk_write(&chunk, OP_MULTIPLY, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "2.5 * 4.0", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, 10.0, AS_FLOAT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+void test_vm_divide_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(10.0), 1);
+    emit_constant(&chunk, FLOAT_VAL(4.0), 1);
+    chunk_write(&chunk, OP_DIVIDE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "10.0 / 4.0", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, 2.5, AS_FLOAT(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+/* ========== Type mismatch errors ========== */
+
+void test_vm_add_type_mismatch(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 + good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_not_non_bool(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_NOT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "not 42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Float comparison ========== */
+
+void test_vm_less_float(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(1.5), 1);
+    emit_constant(&chunk, FLOAT_VAL(2.5), 1);
+    chunk_write(&chunk, OP_LESS, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1.5 < 2.5", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
+    chunk_free(&chunk);
+}
+
+int main(void) {
+    UNITY_BEGIN();
+
+    /* Constants and return */
+    RUN_TEST(test_vm_constant_return_ok);
+    RUN_TEST(test_vm_constant_long);
+
+    /* Arithmetic int */
+    RUN_TEST(test_vm_add_int);
+    RUN_TEST(test_vm_subtract_int);
+    RUN_TEST(test_vm_multiply_int);
+    RUN_TEST(test_vm_divide_int);
+    RUN_TEST(test_vm_modulo_int);
+    RUN_TEST(test_vm_negate_int);
+
+    /* Arithmetic float */
+    RUN_TEST(test_vm_add_float);
+    RUN_TEST(test_vm_subtract_float);
+    RUN_TEST(test_vm_multiply_float);
+    RUN_TEST(test_vm_divide_float);
+    RUN_TEST(test_vm_negate_float);
+
+    /* String concatenation */
+    RUN_TEST(test_vm_add_string);
+
+    /* Comparison */
+    RUN_TEST(test_vm_equal_same_int);
+    RUN_TEST(test_vm_equal_different_int);
+    RUN_TEST(test_vm_not_equal);
+    RUN_TEST(test_vm_less);
+    RUN_TEST(test_vm_greater);
+    RUN_TEST(test_vm_less_equal);
+    RUN_TEST(test_vm_greater_equal);
+    RUN_TEST(test_vm_less_float);
+
+    /* Logical */
+    RUN_TEST(test_vm_not_true);
+    RUN_TEST(test_vm_not_false);
+    RUN_TEST(test_vm_true);
+    RUN_TEST(test_vm_false);
+
+    /* Variables */
+    RUN_TEST(test_vm_get_set_local);
+    RUN_TEST(test_vm_set_local);
+
+    /* Stack */
+    RUN_TEST(test_vm_pop_discards_top);
+
+    /* Control flow */
+    RUN_TEST(test_vm_jump_if_false_skips_when_false);
+    RUN_TEST(test_vm_jump_if_false_falls_through_when_true);
+    RUN_TEST(test_vm_loop_backward_jump);
+
+    /* Bark */
+    RUN_TEST(test_vm_bark_does_not_crash);
+    RUN_TEST(test_vm_bark_string);
+
+    /* Runtime errors */
+    RUN_TEST(test_vm_divide_by_zero_int);
+    RUN_TEST(test_vm_divide_by_zero_float);
+    RUN_TEST(test_vm_modulo_by_zero);
+    RUN_TEST(test_vm_add_overflow);
+    RUN_TEST(test_vm_subtract_overflow);
+    RUN_TEST(test_vm_multiply_overflow);
+    RUN_TEST(test_vm_negate_int64_min_overflow);
+    RUN_TEST(test_vm_add_type_mismatch);
+    RUN_TEST(test_vm_not_non_bool);
+
+    return UNITY_END();
+}
