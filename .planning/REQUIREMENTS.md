@@ -17,12 +17,12 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Primitives
 
-- [ ] **PRIM-01**: User can declare immutable variables with `let` and mutable variables with `mut`
+- [x] **PRIM-01**: User can declare immutable variables with `let` and mutable variables with `mut`
 - [x] **PRIM-02**: Language supports `int` (64-bit signed), `float` (64-bit IEEE 754), `bool` (`good`/`bad`), and `str` (immutable, heap-allocated) types
-- [ ] **PRIM-03**: Arithmetic operators (`+`, `-`, `*`, `/`, `%`) work on numeric types with type checking
-- [ ] **PRIM-04**: Comparison operators (`==`, `!=`, `<`, `>`, `<=`, `>=`) work with type checking
-- [ ] **PRIM-05**: Logical operators (`and`, `or`, `not`) with short-circuit evaluation
-- [ ] **PRIM-06**: Line comments with `#`
+- [x] **PRIM-03**: Arithmetic operators (`+`, `-`, `*`, `/`, `%`) work on numeric types with type checking
+- [x] **PRIM-04**: Comparison operators (`==`, `!=`, `<`, `>`, `<=`, `>=`) work with type checking
+- [x] **PRIM-05**: Logical operators (`and`, `or`, `not`) with short-circuit evaluation
+- [x] **PRIM-06**: Line comments with `#`
 
 ### Control Flow
 
@@ -113,12 +113,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | COMP-03 | Phase 3 | Complete |
 | COMP-04 | Phase 4 | Complete |
 | COMP-05 | Phase 4 | Pending |
-| PRIM-01 | Phase 4 | Pending |
+| PRIM-01 | Phase 4 | Complete |
 | PRIM-02 | Phase 4 | Complete |
-| PRIM-03 | Phase 4 | Pending |
-| PRIM-04 | Phase 4 | Pending |
-| PRIM-05 | Phase 4 | Pending |
-| PRIM-06 | Phase 4 | Pending |
+| PRIM-03 | Phase 4 | Complete |
+| PRIM-04 | Phase 4 | Complete |
+| PRIM-05 | Phase 4 | Complete |
+| PRIM-06 | Phase 4 | Complete |
 | FLOW-01 | Phase 5 | Pending |
 | FLOW-02 | Phase 5 | Pending |
 | FLOW-03 | Phase 5 | Pending |

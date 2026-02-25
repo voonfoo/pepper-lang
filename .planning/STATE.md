@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 4 of 7 (Bytecode Compiler & VM)
-Plan: 1 of 4 in current phase
+Plan: 2 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 04-01-PLAN.md
+Last activity: 2026-02-25 -- Completed 04-02-PLAN.md
 
 Progress: [######....] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 9
+- Total plans completed: 10
 - Average duration: 8min
-- Total execution time: 1.25 hours
+- Total execution time: 1.35 hours
 
 **By Phase:**
 
@@ -30,10 +30,10 @@ Progress: [######....] 50%
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
-| 4. Bytecode Compiler & VM | 1/4 | 7min | 7min |
+| 4. Bytecode Compiler & VM | 2/4 | 13min | 7min |
 
 **Recent Trend:**
-- Last 5 plans: 5min, 9min, 4min, 5min, 7min
+- Last 5 plans: 9min, 4min, 5min, 7min, 6min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -84,6 +84,10 @@ Recent decisions affecting current work:
 - 04-01: Variable-length opcodes (1-3 bytes) matching clox/CPython convention
 - 04-01: Global intern table for string deduplication with ref counting
 - 04-01: value.h includes strings.h directly (forward-declaring typedef struct fails on GCC)
+- 04-02: NODE_ASSIGN emits OP_POP after OP_SET_LOCAL (assignment is always a statement, parser returns it unwrapped)
+- 04-02: bark() detected by name matching in emit_call, compiles to OP_BARK opcode (no general call mechanism in Phase 4)
+- 04-02: Expression statements emit OP_POP except after bark() (OP_BARK already consumes its argument)
+- 04-02: Local variables tracked in flat array with slot indices mirroring runtime stack layout
 
 ### Pending Todos
 
@@ -96,5 +100,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 04-01-PLAN.md
+Stopped at: Completed 04-02-PLAN.md
 Resume file: None
