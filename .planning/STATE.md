@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 5: Control Flow & Functions. Plan 01 complete, starting Plan 02.
+**Current focus:** Phase 5: Control Flow & Functions complete. All requirements met (FLOW-01 to FLOW-05, FUNC-01 to FUNC-03). Ready for Phase 6.
 
 ## Current Position
 
 Phase: 5 of 7 (Control Flow & Functions)
-Plan: 1 of 2 in current phase
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 05-01-PLAN.md
+Plan: 2 of 2 in current phase
+Status: Phase Complete
+Last activity: 2026-02-25 -- Completed 05-02-PLAN.md
 
-Progress: [########..] 76%
+Progress: [########..] 83%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 13
+- Total plans completed: 14
 - Average duration: 7min
-- Total execution time: 1.72 hours
+- Total execution time: 1.83 hours
 
 **By Phase:**
 
@@ -31,10 +31,10 @@ Progress: [########..] 76%
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
-| 5. Control Flow & Functions | 1/2 | 11min | 11min |
+| 5. Control Flow & Functions | 2/2 | 18min | 9min |
 
 **Recent Trend:**
-- Last 5 plans: 7min, 6min, 7min, 4min, 11min
+- Last 5 plans: 6min, 7min, 4min, 11min, 7min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -103,6 +103,11 @@ Recent decisions affecting current work:
 - 05-01: emit_fetch uses OP_FALSE as void sentinel before OP_RETURN for void functions
 - 05-01: Hidden loop end variable uses $end synthetic name to avoid user-name collisions
 - 05-01: Checker loop_depth tracking validates sit/stay only inside loops
+- 05-02: Top-level script compiler does not reserve slot 0 for function (backward compatibility with existing local indices)
+- 05-02: vm_interpret changed to accept ObjFunction* instead of Chunk* for function-based API
+- 05-02: OP_FALSE void sentinel before all OP_RETURN instructions (script and function level) ensures pop() always has value
+- 05-02: Function parameters at slot 1+ (slot 0 reserved for function itself in child compiler)
+- 05-02: Stack overflow at 1024 frames shows last 5 call frames with function names and lines
 
 ### Pending Todos
 
@@ -115,5 +120,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 05-01-PLAN.md
+Stopped at: Completed 05-02-PLAN.md (Phase 5 complete)
 Resume file: None
