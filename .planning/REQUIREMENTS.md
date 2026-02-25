@@ -126,13 +126,62 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| — | — | — |
+| INFRA-01 | Phase 8 | Pending |
+| INFRA-02 | Phase 8 | Pending |
+| INFRA-03 | Phase 8 | Pending |
+| INFRA-04 | Phase 8 | Pending |
+| INFRA-05 | Phase 8 | Pending |
+| DPARM-01 | Phase 8 | Pending |
+| DPARM-02 | Phase 8 | Pending |
+| DPARM-03 | Phase 8 | Pending |
+| DPARM-04 | Phase 8 | Pending |
+| DPARM-05 | Phase 8 | Pending |
+| DICT-01 | Phase 9 | Pending |
+| DICT-02 | Phase 9 | Pending |
+| DICT-03 | Phase 9 | Pending |
+| DICT-04 | Phase 9 | Pending |
+| DICT-05 | Phase 9 | Pending |
+| DICT-06 | Phase 9 | Pending |
+| DICT-07 | Phase 9 | Pending |
+| DICT-08 | Phase 9 | Pending |
+| SET-01 | Phase 9 | Pending |
+| SET-02 | Phase 9 | Pending |
+| SET-03 | Phase 9 | Pending |
+| SET-04 | Phase 9 | Pending |
+| SET-05 | Phase 9 | Pending |
+| SET-06 | Phase 9 | Pending |
+| SET-07 | Phase 9 | Pending |
+| TUPL-01 | Phase 10 | Pending |
+| TUPL-02 | Phase 10 | Pending |
+| TUPL-03 | Phase 10 | Pending |
+| TUPL-04 | Phase 10 | Pending |
+| TUPL-05 | Phase 10 | Pending |
+| TUPL-06 | Phase 10 | Pending |
+| MATR-01 | Phase 11 | Pending |
+| MATR-02 | Phase 11 | Pending |
+| MATR-03 | Phase 11 | Pending |
+| MATR-04 | Phase 11 | Pending |
+| MATR-05 | Phase 11 | Pending |
+| MATR-06 | Phase 11 | Pending |
+| INHR-01 | Phase 12 | Pending |
+| INHR-02 | Phase 12 | Pending |
+| INHR-03 | Phase 12 | Pending |
+| INHR-04 | Phase 12 | Pending |
+| INHR-05 | Phase 12 | Pending |
+| INHR-06 | Phase 12 | Pending |
+| INHR-07 | Phase 12 | Pending |
+| PMTCH-01 | Phase 13 | Pending |
+| PMTCH-02 | Phase 13 | Pending |
+| PMTCH-03 | Phase 13 | Pending |
+| PMTCH-04 | Phase 13 | Pending |
+| PMTCH-05 | Phase 13 | Pending |
+| PMTCH-06 | Phase 13 | Pending |
 
 **Coverage:**
-- v1.1 requirements: 42 total
-- Mapped to phases: 0
-- Unmapped: 42 ⚠️
+- v1.1 requirements: 50 total (5 INFRA + 5 DPARM + 8 DICT + 7 SET + 6 TUPL + 6 MATR + 7 INHR + 6 PMTCH)
+- Mapped to phases: 50
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-02-26*
-*Last updated: 2026-02-26 after initial definition*
+*Last updated: 2026-02-26 after roadmap creation (traceability complete)*
