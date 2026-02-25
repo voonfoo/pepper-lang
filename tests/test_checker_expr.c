@@ -365,7 +365,7 @@ void test_format_type_error(void) {
     /* Verify output contains expected format elements */
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, "error:"), "missing 'error:' prefix");
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, "-->"), "missing '-->' location");
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, "line"), "missing 'line' in location");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, ":1:"), "missing ':line:' in location");
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, "^"), "missing caret indicator");
 }
 
