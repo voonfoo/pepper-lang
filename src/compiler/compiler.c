@@ -824,15 +824,11 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
 
-    /* Count fields and methods in the breed */
+    /* Count fields in the breed */
     int field_count = 0;
-    int method_count = 0;
     for (int i = 0; i < node->breed_def.member_count; i++) {
-        ASTNode* member = node->breed_def.members[i];
-        if (member->type == NODE_PARAM) {
+        if (node->breed_def.members[i]->type == NODE_PARAM) {
             field_count++;
-        } else if (member->type == NODE_FN_DEF) {
-            method_count++;
         }
     }
 

@@ -14,6 +14,13 @@ function(pepper_add_test test_name test_source)
     add_executable(${test_name} ${test_source})
     target_link_libraries(${test_name} PRIVATE pepper_lib unity)
     target_compile_options(${test_name} PRIVATE ${PEPPER_WARNINGS})
+    # Suppress MSVC warnings for safe C functions (C4996) and constant conditionals (C4127)
+    target_compile_definitions(${test_name} PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>
+    )
+    target_compile_options(${test_name} PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:/wd4127>
+    )
     add_test(NAME ${test_name} COMMAND ${test_name})
 endfunction()
 
