@@ -1,0 +1,45 @@
+# Prime number algorithms
+
+# Trial division primality test
+fn is_prime(n: int): bool:
+    sniff n < 2:
+        fetch bad
+    sniff n < 4:
+        fetch good
+    sniff n % 2 == 0:
+        fetch bad
+    mut i: int = 3
+    loop while i * i <= n:
+        sniff n % i == 0:
+            fetch bad
+        i = i + 2
+    fetch good
+
+# Find all primes up to n
+fn primes_up_to(n: int): [int]:
+    mut result: [int] = []
+    loop i in 2..n + 1:
+        sniff is_prime(i):
+            result.push(i)
+    fetch result
+
+# GCD using Euclid's algorithm
+fn gcd(a: int, b: int): int:
+    mut x: int = a
+    mut y: int = b
+    loop while y != 0:
+        let temp: int = y
+        y = x % y
+        x = temp
+    fetch x
+
+bark("Primes up to 50:")
+let primes: [int] = primes_up_to(50)
+bark(primes)
+bark(f"Count: {primes.length()}")
+
+bark("")
+bark("GCD examples:")
+bark(f"gcd(48, 18) = {gcd(48, 18)}")
+bark(f"gcd(100, 75) = {gcd(100, 75)}")
+bark(f"gcd(17, 13) = {gcd(17, 13)}")

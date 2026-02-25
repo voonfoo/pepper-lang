@@ -1,0 +1,29 @@
+# Bubble sort implementation
+
+fn bubble_sort(arr: [int]): [int]:
+    let n: int = arr.length()
+    # Copy array into mutable working copy
+    mut sorted: [int] = []
+    loop i in 0..n:
+        sorted.push(arr[i])
+    # Bubble sort passes
+    mut swapped: bool = good
+    loop while swapped:
+        swapped = bad
+        loop i in 0..sorted.length() - 1:
+            sniff sorted[i] > sorted[i + 1]:
+                # Swap elements
+                let temp: int = sorted[i]
+                sorted[i] = sorted[i + 1]
+                sorted[i + 1] = temp
+                swapped = good
+    fetch sorted
+
+# Test it
+let numbers: [int] = [64, 34, 25, 12, 22, 11, 90]
+bark("Before sorting:")
+bark(numbers)
+
+let result: [int] = bubble_sort(numbers)
+bark("After sorting:")
+bark(result)

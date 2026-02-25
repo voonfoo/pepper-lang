@@ -1,0 +1,14 @@
+# FizzBuzz - the classic interview question
+
+fn fizzbuzz(n: int):
+    loop i in 1..n + 1:
+        sniff i % 15 == 0:
+            bark("FizzBuzz")
+        esniff i % 3 == 0:
+            bark("Fizz")
+        esniff i % 5 == 0:
+            bark("Buzz")
+        else:
+            bark(i)
+
+fizzbuzz(30)

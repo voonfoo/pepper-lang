@@ -1,0 +1,26 @@
+# Fibonacci sequence - recursive and iterative
+
+fn fib_recursive(n: int): int:
+    sniff n <= 1:
+        fetch n
+    fetch fib_recursive(n - 1) + fib_recursive(n - 2)
+
+fn fib_iterative(n: int): int:
+    sniff n <= 1:
+        fetch n
+    mut a: int = 0
+    mut b: int = 1
+    loop i in 2..n + 1:
+        let temp: int = a + b
+        a = b
+        b = temp
+    fetch b
+
+# Print first 20 fibonacci numbers
+bark("Fibonacci (recursive):")
+loop i in 0..10:
+    bark(f"  fib({i}) = {fib_recursive(i)}")
+
+bark("Fibonacci (iterative):")
+loop i in 0..20:
+    bark(f"  fib({i}) = {fib_iterative(i)}")
