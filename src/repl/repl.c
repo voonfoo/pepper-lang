@@ -341,8 +341,10 @@ void run_repl(void) {
 
         if (full_input == NULL) continue;
 
-        /* Add to history */
-        linenoiseHistoryAdd(full_input);
+        /* Add to history (guard against NULL/corrupt input) */
+        if (full_input != NULL && full_input[0] != '\0') {
+            linenoiseHistoryAdd(full_input);
+        }
 
         /* Execute */
         repl_execute(&vm, full_input);

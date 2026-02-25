@@ -2,7 +2,12 @@
 if(NOT MSVC)
     add_library(linenoise_lib STATIC repl/linenoise.c)
     target_include_directories(linenoise_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-    # No PEPPER_WARNINGS for third-party code
+    # No PEPPER_WARNINGS for third-party code.
+    # Linenoise uses POSIX functions (strdup, strcasecmp, fchmod, fileno) that
+    # are not declared under strict -std=c17 without POSIX feature macros.
+    # Without this, strdup's return value is implicitly typed as 'int',
+    # truncating 64-bit pointers and causing SEGV crashes.
+    target_compile_definitions(linenoise_lib PRIVATE _DEFAULT_SOURCE)
 endif()
 
 add_library(pepper_lib STATIC
