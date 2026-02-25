@@ -131,12 +131,14 @@ Plans:
   3. User can read a line from stdin using an input function
   4. User can launch an interactive REPL for expression evaluation and exploration
   5. Compile-time and runtime error messages include source snippets, line/column info, and dog-themed personality (e.g., "Ruh-roh! Expected int but got str on line 7")
-**Plans**: TBD
+**Plans**: 5 plans
 
 Plans:
-- [ ] 07-01: TBD
-- [ ] 07-02: TBD
-- [ ] 07-03: TBD
+- [ ] 07-01-PLAN.md -- ObjNative infrastructure, input() built-in, native function dispatch in VM
+- [ ] 07-02-PLAN.md -- Shared diagnostic module with ANSI color, dog-themed error prefixes, Rust-style source snippets
+- [ ] 07-03-PLAN.md -- Module system: retrieve/from syntax, OP_IMPORT, file module loading, circular import detection
+- [ ] 07-04-PLAN.md -- Standard library modules: math (14 functions + PI/E), str (12 functions), io (7 functions)
+- [ ] 07-05-PLAN.md -- Interactive REPL with linenoise, expression display, multi-line input, updated CLI invocation
 
 ## Progress
 
@@ -151,4 +153,4 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | 4. Bytecode Compiler & VM | 4/4 | Complete | 2026-02-25 |
 | 5. Control Flow & Functions | 2/2 | Complete | 2026-02-25 |
 | 6. Collections, Closures & Breed | 4/4 | Complete    | 2026-02-25 |
-| 7. Modules, Standard Library & Polish | 0/3 | Not started | - |
+| 7. Modules, Standard Library & Polish | 0/5 | Not started | - |
