@@ -48,7 +48,7 @@ Requirements for initial release. Each maps to roadmap phases.
 ### I/O & Standard Library
 
 - [x] **IO-01**: `bark()` prints any type to stdout with automatic string conversion
-- [ ] **IO-02**: Input function reads a line from stdin and returns `str`
+- [x] **IO-02**: Input function reads a line from stdin and returns `str`
 - [x] **IO-03**: String interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
 - [ ] **IO-04**: Module system with `retrieve` for importing other Pepper files (file-based modules)
 - [ ] **IO-05**: Standard library modules: `math` (abs, min, max, pow), `str` (utilities), `io` (file read/write)
@@ -132,7 +132,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DATA-02 | Phase 6 | Complete |
 | DATA-03 | Phase 6 | Complete |
 | IO-01 | Phase 4 | Complete |
-| IO-02 | Phase 7 | Pending |
+| IO-02 | Phase 7 | Complete |
 | IO-03 | Phase 6 | Complete |
 | IO-04 | Phase 7 | Pending |
 | IO-05 | Phase 7 | Pending |

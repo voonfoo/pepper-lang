@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 6: Collections, Closures & Breed complete. All 4 plans (f-strings/methods, arrays, closures, breeds) implemented.
+**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 01 (native function infrastructure) complete.
 
 ## Current Position
 
-Phase: 6 of 7 (Collections, Closures & Breed)
-Plan: 4 of 4 in current phase
-Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 06-04-PLAN.md
+Phase: 7 of 7 (Modules, Standard Library & Polish)
+Plan: 1 of 5 in current phase
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 07-01-PLAN.md
 
-Progress: [##########] 100%
+Progress: [#######---] 76%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 18
+- Total plans completed: 19
 - Average duration: 8min
-- Total execution time: 2.45 hours
+- Total execution time: 2.7 hours
 
 **By Phase:**
 
@@ -33,10 +33,11 @@ Progress: [##########] 100%
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
 | 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
+| 7. Modules, Stdlib & Polish | 1/5 | 15min | 15min |
 
 **Recent Trend:**
-- Last 5 plans: 7min, 5min, 8min, 20min, 5min
-- Trend: stable (breed plan fast due to strong foundation from prior plans)
+- Last 5 plans: 5min, 8min, 20min, 5min, 15min
+- Trend: stable (Plan 07-01 longer due to OP_GET_GLOBAL deviation)
 
 *Updated after each plan completion*
 
@@ -129,6 +130,10 @@ Recent decisions affecting current work:
 - 06-04: Instance fields stored as heap-allocated Value* in Table for flexible field mutation
 - 06-04: OP_CLASS carries inline field count and field name constant indices in bytecode stream
 - 06-04: Breed field syntax uses bare `name: type` (not `let name: type`), parsed as NODE_PARAM
+- 07-01: Added OP_GET_GLOBAL opcode for native function lookup (compiler has no global variable mechanism)
+- 07-01: Compiler uses is_native_builtin() to emit OP_GET_GLOBAL for known native names
+- 07-01: NativeFn typedef includes VM* for runtime access; ObjNative name NOT owned (static string)
+- 07-01: bark() remains OP_BARK; input() uses general ObjNative + OP_CALL mechanism
 
 ### Pending Todos
 
@@ -141,5 +146,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-04-PLAN.md (Phase 6 complete)
+Stopped at: Completed 07-01-PLAN.md
 Resume file: None
