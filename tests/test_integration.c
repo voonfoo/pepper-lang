@@ -1043,6 +1043,59 @@ void test_breed_print(void) {
     TEST_ASSERT_EQUAL_STRING("<Dog instance>\n", captured_output);
 }
 
+/* ========== Empty array inference E2E ========== */
+
+void test_empty_array_passed_to_fn(void) {
+    InterpretResult r = run_program(
+        "fn sum(arr: [int]): int:\n"
+        "    mut total: int = 0\n"
+        "    loop i in 0..arr.length():\n"
+        "        total = total + arr[i]\n"
+        "    fetch total\n"
+        "bark(sum([]))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+void test_empty_array_returned_from_fn(void) {
+    InterpretResult r = run_program(
+        "fn empty(): [int]:\n"
+        "    fetch []\n"
+        "let arr: [int] = empty()\n"
+        "bark(arr.length())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+/* ========== First-class function types E2E ========== */
+
+void test_fn_type_make_adder(void) {
+    InterpretResult r = run_program(
+        "fn make_adder(n: int): fn(int): int:\n"
+        "    fn adder(x: int): int:\n"
+        "        fetch x + n\n"
+        "    fetch adder\n"
+        "let add5: fn(int): int = make_adder(5)\n"
+        "bark(add5(10))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("15\n", captured_output);
+}
+
+void test_fn_type_higher_order(void) {
+    InterpretResult r = run_program(
+        "fn apply(f: fn(int): int, x: int): int:\n"
+        "    fetch f(x)\n"
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+        "bark(apply(double, 5))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1199,6 +1252,14 @@ int main(void) {
     RUN_TEST(test_breed_type_error_wrong_field);
     RUN_TEST(test_breed_type_error_wrong_type);
     RUN_TEST(test_breed_print);
+
+    /* Empty array inference E2E */
+    RUN_TEST(test_empty_array_passed_to_fn);
+    RUN_TEST(test_empty_array_returned_from_fn);
+
+    /* First-class function types E2E */
+    RUN_TEST(test_fn_type_make_adder);
+    RUN_TEST(test_fn_type_higher_order);
 
     return UNITY_END();
 }

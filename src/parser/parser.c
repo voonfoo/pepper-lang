@@ -149,6 +149,10 @@ static ASTNode* parse_type_annotation(Parser* p) {
         advance(p);
         ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
         node->type_ann.name = p->previous;
+        node->type_ann.inner_type = NULL;
+        node->type_ann.fn_param_types = NULL;
+        node->type_ann.fn_param_count = 0;
+        node->type_ann.fn_return_type = NULL;
         return node;
     }
 
@@ -171,6 +175,60 @@ static ASTNode* parse_type_annotation(Parser* p) {
         node->column = col;
         node->type_ann.name = bracket;
         node->type_ann.inner_type = inner;
+        node->type_ann.fn_param_types = NULL;
+        node->type_ann.fn_param_count = 0;
+        node->type_ann.fn_return_type = NULL;
+        return node;
+    }
+
+    /* Function type: fn(T1, T2): R */
+    if (check(p, TOKEN_FN)) {
+        advance(p);
+        Token fn_tok = p->previous;
+        int line = fn_tok.line;
+        int col = fn_tok.column;
+
+        consume(p, TOKEN_LEFT_PAREN, "expected '(' after 'fn' in type annotation");
+
+        /* Parse comma-separated parameter types */
+        DynArray param_types;
+        ARRAY_INIT(param_types, ASTNode*);
+
+        if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+                ASTNode* ptype = parse_type_annotation(p);
+                ARRAY_PUSH(param_types, ASTNode*, ptype);
+            } while (match(p, TOKEN_COMMA));
+        }
+
+        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after function type parameters");
+
+        /* Optional return type: ': T' */
+        ASTNode* ret_type = NULL;
+        if (match(p, TOKEN_COLON)) {
+            ret_type = parse_type_annotation(p);
+        }
+
+        /* Copy params to arena */
+        int param_count = param_types.count;
+        ASTNode** arena_params = NULL;
+        if (param_count > 0) {
+            arena_params = arena_new(p->arena, ASTNode*, param_count);
+            for (int i = 0; i < param_count; i++) {
+                arena_params[i] = ARRAY_GET(param_types, ASTNode*, i);
+            }
+        }
+        ARRAY_FREE(param_types);
+
+        ASTNode* node = arena_new(p->arena, ASTNode, 1);
+        node->type = NODE_TYPE_ANNOTATION;
+        node->line = line;
+        node->column = col;
+        node->type_ann.name = fn_tok;
+        node->type_ann.inner_type = NULL;
+        node->type_ann.fn_param_types = arena_params;
+        node->type_ann.fn_param_count = param_count;
+        node->type_ann.fn_return_type = ret_type;
         return node;
     }
 

@@ -14,14 +14,15 @@
 
 const char* type_name(PepperTypeKind kind) {
     switch (kind) {
-        case TYPE_INT:   return "int";
-        case TYPE_FLOAT: return "float";
-        case TYPE_BOOL:  return "bool";
-        case TYPE_STR:   return "str";
-        case TYPE_VOID:  return "void";
-        case TYPE_ERROR: return "<error>";
-        case TYPE_ARRAY: return "[?]";
-        case TYPE_BREED: return "<breed>";
+        case TYPE_INT:      return "int";
+        case TYPE_FLOAT:    return "float";
+        case TYPE_BOOL:     return "bool";
+        case TYPE_STR:      return "str";
+        case TYPE_VOID:     return "void";
+        case TYPE_ERROR:    return "<error>";
+        case TYPE_ARRAY:    return "[?]";
+        case TYPE_BREED:    return "<breed>";
+        case TYPE_FUNCTION: return "fn(?)";
     }
     return "<unknown>";
 }
@@ -45,6 +46,23 @@ const char* type_name_full(const PepperType* type) {
         buf[len] = '\0';
         return buf;
     }
+    if (type->kind == TYPE_FUNCTION) {
+        /* Format as "fn(int, str): int" */
+        int pos = 0;
+        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "fn(");
+        for (int i = 0; i < type->function.param_count; i++) {
+            if (i > 0) pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, ", ");
+            const char* pname = type_name_full(&type->function.param_types[i]);
+            pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%s", pname);
+        }
+        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, ")");
+        if (type->function.return_type != NULL &&
+            type->function.return_type->kind != TYPE_VOID) {
+            const char* rname = type_name_full(type->function.return_type);
+            snprintf(buf + pos, sizeof(buf) - (size_t)pos, ": %s", rname);
+        }
+        return buf;
+    }
     return type_name(type->kind);
 }
 
@@ -59,6 +77,17 @@ bool types_equal(const PepperType* a, const PepperType* b) {
     if (a->kind == TYPE_BREED) {
         return a->breed.name_len == b->breed.name_len &&
                memcmp(a->breed.name, b->breed.name, (size_t)a->breed.name_len) == 0;
+    }
+    if (a->kind == TYPE_FUNCTION) {
+        if (a->function.param_count != b->function.param_count) return false;
+        for (int i = 0; i < a->function.param_count; i++) {
+            if (!types_equal(&a->function.param_types[i], &b->function.param_types[i]))
+                return false;
+        }
+        /* Compare return types (NULL means void) */
+        if (a->function.return_type == NULL && b->function.return_type == NULL) return true;
+        if (a->function.return_type == NULL || b->function.return_type == NULL) return false;
+        return types_equal(a->function.return_type, b->function.return_type);
     }
     return true;  /* Simple types: equal if kind matches */
 }
@@ -243,6 +272,31 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
         return result;
     }
 
+    /* Function type: fn(T1, T2): R */
+    if (name.type == TOKEN_FN) {
+        int param_count = type_ann->type_ann.fn_param_count;
+        PepperType* param_types = NULL;
+        if (param_count > 0) {
+            param_types = arena_new(c->arena, PepperType, param_count);
+            for (int i = 0; i < param_count; i++) {
+                param_types[i] = resolve_type(c, type_ann->type_ann.fn_param_types[i]);
+                if (param_types[i].kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+            }
+        }
+        PepperType* return_type = NULL;
+        if (type_ann->type_ann.fn_return_type != NULL) {
+            PepperType rt = resolve_type(c, type_ann->type_ann.fn_return_type);
+            if (rt.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+            return_type = clone_type(&rt, c->arena);
+        }
+        PepperType result;
+        result.kind = TYPE_FUNCTION;
+        result.function.param_types = param_types;
+        result.function.param_count = param_count;
+        result.function.return_type = return_type;
+        return result;
+    }
+
     /* Match token type directly for known type keywords */
     switch (name.type) {
         case TOKEN_INT_TYPE:   return TYPE_INT_VAL;
@@ -299,6 +353,21 @@ static void register_function_signature(Checker* c, ASTNode* fn_def) {
     sig->decl_column = fn_def->column;
 
     table_set(&c->functions, name.start, name.length, sig);
+
+    /* Also define a symbol with TYPE_FUNCTION so the function name can be
+     * used as a first-class value (passed, returned, stored in variables) */
+    PepperType fn_type;
+    fn_type.kind = TYPE_FUNCTION;
+    fn_type.function.param_types = param_types;
+    fn_type.function.param_count = param_count;
+    fn_type.function.return_type = (return_type.kind != TYPE_VOID)
+        ? clone_type(&return_type, c->arena) : NULL;
+    Symbol* fn_sym = arena_new(c->arena, Symbol, 1);
+    fn_sym->type = fn_type;
+    fn_sym->is_mutable = false;
+    fn_sym->decl_line = fn_def->line;
+    fn_sym->decl_column = fn_def->column;
+    symtable_define(&c->symbols, name.start, name.length, fn_sym);
 }
 
 static void register_builtin_bark(Checker* c) {
@@ -323,7 +392,7 @@ static FunctionSignature* lookup_function(Checker* c, const char* name,
 
 /* ---------- Forward declarations for check functions ---------- */
 
-static PepperType check_node(Checker* c, ASTNode* node);
+static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected);
 
 /* ---------- all_paths_return analysis ---------- */
 
@@ -411,7 +480,7 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
 /* ---------- Unary operator type checking ---------- */
 
 static PepperType check_unary(Checker* c, ASTNode* node) {
-    PepperType operand_type = check_node(c, node->unary.operand);
+    PepperType operand_type = check_node(c, node->unary.operand, NULL);
 
     /* Poison propagation */
     if (operand_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
@@ -440,8 +509,8 @@ static PepperType check_unary(Checker* c, ASTNode* node) {
 /* ---------- Binary operator type checking ---------- */
 
 static PepperType check_binary(Checker* c, ASTNode* node) {
-    PepperType left_type  = check_node(c, node->binary.left);
-    PepperType right_type = check_node(c, node->binary.right);
+    PepperType left_type  = check_node(c, node->binary.left, NULL);
+    PepperType right_type = check_node(c, node->binary.right, NULL);
 
     /* Poison propagation: if either side is error, silently propagate */
     if (left_type.kind == TYPE_ERROR || right_type.kind == TYPE_ERROR) {
@@ -542,26 +611,23 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
-    /* Check the initializer expression */
-    PepperType init_type = check_node(c, node->var_decl.initializer);
-
     /* Determine the variable's type */
     PepperType var_type;
     if (node->var_decl.type_ann != NULL) {
-        /* Explicit type annotation -- initializer must match exactly */
+        /* Explicit type annotation -- resolve first, then check initializer
+         * with expected type so empty arrays can infer element type */
         var_type = resolve_type(c, node->var_decl.type_ann);
+        PepperType init_type = check_node(c, node->var_decl.initializer, &var_type);
 
-        /* Special case: empty array literal [] with annotation [T] */
-        if (var_type.kind == TYPE_ARRAY && init_type.kind == TYPE_ARRAY &&
-            init_type.array.element_type == NULL) {
-            /* Empty array -- use annotation's element type. OK. */
-        } else if (var_type.kind != TYPE_ERROR && init_type.kind != TYPE_ERROR &&
+        if (var_type.kind != TYPE_ERROR && init_type.kind != TYPE_ERROR &&
             !types_equal(&var_type, &init_type)) {
             type_error(c, node, "type error: expected %s, got %s",
                        type_name_full(&var_type), type_name_full(&init_type));
             return TYPE_ERROR_VAL;
         }
     } else {
+        /* No annotation -- check initializer without expected type */
+        PepperType init_type = check_node(c, node->var_decl.initializer, NULL);
         /* No annotation -- infer from initializer */
         if (init_type.kind == TYPE_ARRAY && init_type.array.element_type == NULL) {
             type_error(c, node, "cannot infer type of empty array, pup! Add a type annotation");
@@ -600,9 +666,9 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     /* Index assignment: arr[i] = val */
     if (node->assign.target != NULL &&
         node->assign.target->type == NODE_INDEX) {
-        PepperType obj_type = check_node(c, node->assign.target->index_expr.object);
-        PepperType idx_type = check_node(c, node->assign.target->index_expr.index);
-        PepperType val_type = check_node(c, node->assign.value);
+        PepperType obj_type = check_node(c, node->assign.target->index_expr.object, NULL);
+        PepperType idx_type = check_node(c, node->assign.target->index_expr.index, NULL);
+        PepperType val_type = check_node(c, node->assign.value, NULL);
 
         if (obj_type.kind == TYPE_ERROR || idx_type.kind == TYPE_ERROR ||
             val_type.kind == TYPE_ERROR) {
@@ -630,8 +696,8 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     /* Member assignment: obj.field = val */
     if (node->assign.target != NULL &&
         node->assign.target->type == NODE_MEMBER) {
-        PepperType obj_type = check_node(c, node->assign.target->member.object);
-        PepperType val_type = check_node(c, node->assign.value);
+        PepperType obj_type = check_node(c, node->assign.target->member.object, NULL);
+        PepperType val_type = check_node(c, node->assign.value, NULL);
 
         if (obj_type.kind == TYPE_ERROR || val_type.kind == TYPE_ERROR) {
             return TYPE_VOID_VAL;
@@ -697,7 +763,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     }
 
     /* Check the assigned value's type matches the variable's type */
-    PepperType value_type = check_node(c, node->assign.value);
+    PepperType value_type = check_node(c, node->assign.value, NULL);
     if (value_type.kind != TYPE_ERROR && sym->type.kind != TYPE_ERROR &&
         !types_equal(&value_type, &sym->type)) {
         type_error(c, node, "type error: expected %s, got %s",
@@ -711,7 +777,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
 
 static PepperType check_block_stmts(Checker* c, ASTNode* node) {
     for (int i = 0; i < node->block.stmt_count; i++) {
-        check_node(c, node->block.stmts[i]);
+        check_node(c, node->block.stmts[i], NULL);
     }
     return TYPE_VOID_VAL;
 }
@@ -734,7 +800,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
     Token method_name = member_node->member.name;
 
     /* Type-check the receiver */
-    PepperType recv_type = check_node(c, receiver);
+    PepperType recv_type = check_node(c, receiver, NULL);
     if (recv_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
     if (recv_type.kind == TYPE_STR) {
@@ -751,7 +817,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "contains() takes exactly 1 argument, pup!");
                 return TYPE_ERROR_VAL;
             }
-            PepperType arg_type = check_node(c, node->call.args[0]);
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
                 type_error(c, node->call.args[0],
                            "contains() argument must be str, got %s",
@@ -766,7 +832,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 return TYPE_ERROR_VAL;
             }
             for (int i = 0; i < 2; i++) {
-                PepperType arg_type = check_node(c, node->call.args[i]);
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
                 if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
                     type_error(c, node->call.args[i],
                                "slice() argument %d must be int, got %s",
@@ -781,7 +847,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "split() takes exactly 1 argument, pup!");
                 return TYPE_ERROR_VAL;
             }
-            PepperType arg_type = check_node(c, node->call.args[0]);
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
                 type_error(c, node->call.args[0],
                            "split() argument must be str, got %s",
@@ -817,7 +883,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "push() takes exactly 1 argument, pup!");
                 return TYPE_ERROR_VAL;
             }
-            PepperType arg_type = check_node(c, node->call.args[0]);
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && recv_type.array.element_type != NULL &&
                 !types_equal(&arg_type, recv_type.array.element_type)) {
                 type_error(c, node->call.args[0],
@@ -843,7 +909,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "join() takes exactly 1 argument, pup!");
                 return TYPE_ERROR_VAL;
             }
-            PepperType arg_type = check_node(c, node->call.args[0]);
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
                 type_error(c, node->call.args[0],
                            "join() argument must be str, got %s",
@@ -899,7 +965,8 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
 
         /* Check argument types */
         for (int i = 0; i < node->call.arg_count; i++) {
-            PepperType arg_type = check_node(c, node->call.args[i]);
+            const PepperType* exp = (sig->param_types != NULL) ? &sig->param_types[i] : NULL;
+            PepperType arg_type = check_node(c, node->call.args[i], exp);
             if (arg_type.kind != TYPE_ERROR &&
                 sig->param_types != NULL &&
                 sig->param_types[i].kind != TYPE_ERROR &&
@@ -924,8 +991,8 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
 /* ---------- Index expression type checking ---------- */
 
 static PepperType check_index_expr(Checker* c, ASTNode* node) {
-    PepperType obj_type = check_node(c, node->index_expr.object);
-    PepperType idx_type = check_node(c, node->index_expr.index);
+    PepperType obj_type = check_node(c, node->index_expr.object, NULL);
+    PepperType idx_type = check_node(c, node->index_expr.index, NULL);
 
     if (obj_type.kind == TYPE_ERROR || idx_type.kind == TYPE_ERROR) {
         return TYPE_ERROR_VAL;
@@ -1021,7 +1088,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
                 }
 
                 /* Type check the argument */
-                PepperType arg_type = check_node(c, node->call.args[i]);
+                PepperType arg_type = check_node(c, node->call.args[i], &bi->field_types[field_idx]);
                 if (arg_type.kind != TYPE_ERROR &&
                     bi->field_types[field_idx].kind != TYPE_ERROR &&
                     !types_equal(&arg_type, &bi->field_types[field_idx])) {
@@ -1035,7 +1102,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         } else {
             /* Positional arguments -- just check types in order */
             for (int i = 0; i < node->call.arg_count; i++) {
-                PepperType arg_type = check_node(c, node->call.args[i]);
+                PepperType arg_type = check_node(c, node->call.args[i], &bi->field_types[i]);
                 if (arg_type.kind != TYPE_ERROR &&
                     bi->field_types[i].kind != TYPE_ERROR &&
                     !types_equal(&arg_type, &bi->field_types[i])) {
@@ -1058,7 +1125,47 @@ static PepperType check_call(Checker* c, ASTNode* node) {
 
     /* Look up function in registry */
     FunctionSignature* sig = lookup_function(c, fn_name, fn_name_len);
+
+    /* If not found in function registry, check if it's a variable with
+     * TYPE_FUNCTION type (first-class function / closure) */
     if (sig == NULL) {
+        Symbol* sym = symtable_lookup(&c->symbols, fn_name, fn_name_len);
+        if (sym != NULL && sym->type.kind == TYPE_FUNCTION) {
+            /* Call through a function-typed variable */
+            const PepperType* ft = &sym->type;
+            if (node->call.arg_count != ft->function.param_count) {
+                type_error(c, node, "'%.*s' expects %d argument(s), got %d",
+                           fn_name_len, fn_name,
+                           ft->function.param_count, node->call.arg_count);
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < node->call.arg_count; i++) {
+                const PepperType* exp = (ft->function.param_types != NULL)
+                    ? &ft->function.param_types[i] : NULL;
+                PepperType arg_type = check_node(c, node->call.args[i], exp);
+                if (arg_type.kind == TYPE_ERROR) continue;
+                if (arg_type.kind == TYPE_VOID) {
+                    type_error(c, node->call.args[i],
+                               "cannot pass void expression as argument to '%.*s'",
+                               fn_name_len, fn_name);
+                    continue;
+                }
+                if (ft->function.param_types != NULL &&
+                    ft->function.param_types[i].kind != TYPE_ERROR &&
+                    !types_equal(&arg_type, &ft->function.param_types[i])) {
+                    type_error(c, node->call.args[i],
+                               "argument %d of '%.*s': expected %s, got %s",
+                               i + 1, fn_name_len, fn_name,
+                               type_name_full(&ft->function.param_types[i]),
+                               type_name_full(&arg_type));
+                }
+            }
+            /* Return type: if non-NULL, use it; otherwise void */
+            if (ft->function.return_type != NULL) {
+                return *ft->function.return_type;
+            }
+            return TYPE_VOID_VAL;
+        }
         type_error(c, node, "undefined function '%.*s'", fn_name_len, fn_name);
         return TYPE_ERROR_VAL;
     }
@@ -1075,7 +1182,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
      * but accept any type (except void) */
     if (sig->accepts_any) {
         for (int i = 0; i < node->call.arg_count; i++) {
-            PepperType arg_type = check_node(c, node->call.args[i]);
+            PepperType arg_type = check_node(c, node->call.args[i], NULL);
             if (arg_type.kind == TYPE_VOID) {
                 type_error(c, node->call.args[i],
                            "cannot pass void expression as argument to '%.*s'",
@@ -1087,7 +1194,8 @@ static PepperType check_call(Checker* c, ASTNode* node) {
 
     /* For regular functions: check each argument type */
     for (int i = 0; i < node->call.arg_count; i++) {
-        PepperType arg_type = check_node(c, node->call.args[i]);
+        const PepperType* expected_arg = (sig->param_types != NULL) ? &sig->param_types[i] : NULL;
+        PepperType arg_type = check_node(c, node->call.args[i], expected_arg);
         if (arg_type.kind == TYPE_ERROR) {
             continue;  /* Poison propagation -- skip arg type check */
         }
@@ -1181,7 +1289,7 @@ static PepperType check_fn_def(Checker* c, ASTNode* node) {
 
 static PepperType check_if(Checker* c, ASTNode* node) {
     /* Check condition -- must be bool */
-    PepperType cond_type = check_node(c, node->if_stmt.condition);
+    PepperType cond_type = check_node(c, node->if_stmt.condition, NULL);
     if (cond_type.kind != TYPE_BOOL && cond_type.kind != TYPE_ERROR) {
         type_error(c, node->if_stmt.condition,
                    "condition must be a bool expression, got %s",
@@ -1197,7 +1305,7 @@ static PepperType check_if(Checker* c, ASTNode* node) {
 
     /* Check each esniff */
     for (int i = 0; i < node->if_stmt.esniff_count; i++) {
-        PepperType esniff_cond = check_node(c, node->if_stmt.esniff_conditions[i]);
+        PepperType esniff_cond = check_node(c, node->if_stmt.esniff_conditions[i], NULL);
         if (esniff_cond.kind != TYPE_BOOL && esniff_cond.kind != TYPE_ERROR) {
             type_error(c, node->if_stmt.esniff_conditions[i],
                        "condition must be a bool expression, got %s",
@@ -1224,8 +1332,8 @@ static PepperType check_if(Checker* c, ASTNode* node) {
 
 static PepperType check_loop_range(Checker* c, ASTNode* node) {
     /* Check start and end expressions -- both must be int */
-    PepperType start_type = check_node(c, node->loop_range.start);
-    PepperType end_type = check_node(c, node->loop_range.end);
+    PepperType start_type = check_node(c, node->loop_range.start, NULL);
+    PepperType end_type = check_node(c, node->loop_range.end, NULL);
 
     if (start_type.kind != TYPE_INT && start_type.kind != TYPE_ERROR) {
         type_error(c, node->loop_range.start,
@@ -1267,7 +1375,7 @@ static PepperType check_loop_range(Checker* c, ASTNode* node) {
 
 static PepperType check_loop_while(Checker* c, ASTNode* node) {
     /* Check condition -- must be bool */
-    PepperType cond_type = check_node(c, node->loop_while.condition);
+    PepperType cond_type = check_node(c, node->loop_while.condition, NULL);
     if (cond_type.kind != TYPE_BOOL && cond_type.kind != TYPE_ERROR) {
         type_error(c, node->loop_while.condition,
                    "condition must be a bool expression, got %s",
@@ -1305,15 +1413,15 @@ static PepperType check_return(Checker* c, ASTNode* node) {
         }
     } else {
         /* fetch with value */
-        PepperType value_type = check_node(c, node->return_stmt.value);
+        PepperType value_type = check_node(c, node->return_stmt.value, &c->current_fn_return);
         if (c->current_fn_return.kind == TYPE_VOID) {
             type_error(c, node, "'fetch' with a value in a void function");
         } else if (value_type.kind != TYPE_ERROR &&
                    c->current_fn_return.kind != TYPE_ERROR &&
-                   value_type.kind != c->current_fn_return.kind) {
+                   !types_equal(&value_type, &c->current_fn_return)) {
             type_error(c, node, "type error: expected %s, got %s",
-                       type_name(c->current_fn_return.kind),
-                       type_name(value_type.kind));
+                       type_name_full(&c->current_fn_return),
+                       type_name_full(&value_type));
         }
     }
 
@@ -1329,7 +1437,7 @@ static PepperType check_fstring(Checker* c, ASTNode* node) {
     for (int i = 0; i < node->fstring.part_count; i++) {
         ASTNode* part = node->fstring.parts[i];
         if (part != NULL) {
-            check_node(c, part);
+            check_node(c, part, NULL);
         }
     }
     return TYPE_STR_VAL;
@@ -1337,14 +1445,18 @@ static PepperType check_fstring(Checker* c, ASTNode* node) {
 
 /* ---------- Array literal type checking ---------- */
 
-static PepperType check_array_literal(Checker* c, ASTNode* node) {
+static PepperType check_array_literal(Checker* c, ASTNode* node,
+                                      const PepperType* expected) {
     int count = node->array_literal.element_count;
 
     if (count == 0) {
-        /* Empty array literal -- return TYPE_ARRAY with NULL element_type.
-         * check_var_decl will fill in element type from annotation context.
-         * If used without annotation context, the NULL element_type signals
-         * "unknown element type" which can be reported as an error. */
+        /* Empty array literal -- if we have an expected array type from the
+         * calling context (e.g. function parameter, return type, variable
+         * annotation), adopt that type. Otherwise return [?] for the caller
+         * to decide. */
+        if (expected != NULL && expected->kind == TYPE_ARRAY) {
+            return *expected;
+        }
         PepperType result;
         result.kind = TYPE_ARRAY;
         result.array.element_type = NULL;
@@ -1352,12 +1464,12 @@ static PepperType check_array_literal(Checker* c, ASTNode* node) {
     }
 
     /* Check first element to determine array type */
-    PepperType first_type = check_node(c, node->array_literal.elements[0]);
+    PepperType first_type = check_node(c, node->array_literal.elements[0], NULL);
     if (first_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
     /* All elements must have the same type */
     for (int i = 1; i < count; i++) {
-        PepperType elem_type = check_node(c, node->array_literal.elements[i]);
+        PepperType elem_type = check_node(c, node->array_literal.elements[i], NULL);
         if (elem_type.kind == TYPE_ERROR) continue;
         if (!types_equal(&first_type, &elem_type)) {
             type_error(c, node->array_literal.elements[i],
@@ -1543,7 +1655,7 @@ static PepperType check_program(Checker* c, ASTNode* node) {
 
     /* Pass 2: Type-check all statements (including function bodies) */
     for (int i = 0; i < node->program.stmt_count; i++) {
-        check_node(c, node->program.stmts[i]);
+        check_node(c, node->program.stmts[i], NULL);
     }
 
     symtable_pop_scope(&c->symbols);
@@ -1553,12 +1665,12 @@ static PepperType check_program(Checker* c, ASTNode* node) {
 /* ---------- Grouping ---------- */
 
 static PepperType check_grouping(Checker* c, ASTNode* node) {
-    return check_node(c, node->grouping.expr);
+    return check_node(c, node->grouping.expr, NULL);
 }
 
 /* ---------- Main dispatch ---------- */
 
-static PepperType check_node(Checker* c, ASTNode* node) {
+static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
     if (node == NULL) return TYPE_ERROR_VAL;
 
     switch (node->type) {
@@ -1568,7 +1680,7 @@ static PepperType check_node(Checker* c, ASTNode* node) {
         case NODE_UNARY:           return check_unary(c, node);
         case NODE_BINARY:          return check_binary(c, node);
         case NODE_GROUPING:        return check_grouping(c, node);
-        case NODE_EXPRESSION_STMT: return check_node(c, node->expr_stmt.expr);
+        case NODE_EXPRESSION_STMT: return check_node(c, node->expr_stmt.expr, NULL);
         case NODE_LET_DECL:
         case NODE_MUT_DECL:        return check_var_decl(c, node);
         case NODE_ASSIGN:          return check_assign(c, node);
@@ -1599,7 +1711,7 @@ static PepperType check_node(Checker* c, ASTNode* node) {
             return check_index_expr(c, node);
         case NODE_MEMBER: {
             /* Standalone member access: expr.field */
-            PepperType obj_type = check_node(c, node->member.object);
+            PepperType obj_type = check_node(c, node->member.object, NULL);
             if (obj_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
             if (obj_type.kind == TYPE_BREED) {
@@ -1628,7 +1740,7 @@ static PepperType check_node(Checker* c, ASTNode* node) {
         }
 
         case NODE_ARRAY_LITERAL:
-            return check_array_literal(c, node);
+            return check_array_literal(c, node, expected);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:
@@ -1662,7 +1774,7 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     ARRAY_INIT(c.errors, TypeErrorInfo);
 
     if (program != NULL) {
-        check_node(&c, program);
+        check_node(&c, program, NULL);
     }
 
     /* Build CheckResult */

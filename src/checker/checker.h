@@ -16,6 +16,7 @@ typedef enum PepperTypeKind {
     TYPE_ERROR,     /* poison type -- suppresses cascading errors */
     TYPE_ARRAY,     /* array type [T] -- element_type gives T */
     TYPE_BREED,     /* breed (user-defined struct type) */
+    TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
 } PepperTypeKind;
 
 typedef struct PepperType PepperType;
@@ -24,6 +25,11 @@ struct PepperType {
     union {
         struct { PepperType* element_type; } array;  /* For TYPE_ARRAY */
         struct { const char* name; int name_len; } breed; /* For TYPE_BREED */
+        struct {
+            PepperType* param_types;  /* Arena-allocated array */
+            int param_count;
+            PepperType* return_type;  /* Arena-allocated, NULL for void */
+        } function; /* For TYPE_FUNCTION */
     };
 };
 

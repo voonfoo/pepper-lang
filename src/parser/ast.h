@@ -83,7 +83,13 @@ struct ASTNode {
         } fn_def;
         struct { Token name; ASTNode** members; int member_count; } breed_def;
         struct { Token name; ASTNode* type_ann; } param;
-        struct { Token name; ASTNode* inner_type; } type_ann; /* inner_type for array types [T] */
+        struct {
+            Token name;
+            ASTNode* inner_type;       /* inner_type for array types [T] */
+            ASTNode** fn_param_types;  /* for fn(...): T type annotations */
+            int fn_param_count;
+            ASTNode* fn_return_type;   /* return type annotation (NULL = void) */
+        } type_ann;
         struct { ASTNode** stmts; int stmt_count; } program;
         struct { ASTNode* expr; } expr_stmt;
         struct { ASTNode** parts; int part_count; } fstring;

@@ -457,6 +457,128 @@ void test_multiple_errors_reported(void) {
 }
 
 /* ================================================================
+ *  Empty array inference tests
+ * ================================================================ */
+
+void test_empty_array_as_fn_arg(void) {
+    CheckResult r = check_source(
+        "fn sum(arr: [int]): int:\n"
+        "    fetch 0\n"
+        "sum([])\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+void test_empty_array_as_return_value(void) {
+    CheckResult r = check_source(
+        "fn empty(): [int]:\n"
+        "    fetch []\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+void test_empty_array_no_annotation_is_error(void) {
+    CheckResult r = check_source("let x = []\n");
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_GREATER_OR_EQUAL(1, r.error_count);
+    bool found = false;
+    for (int i = 0; i < r.error_count; i++) {
+        if (strstr(r.errors[i].message, "cannot infer type of empty array") != NULL) {
+            found = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(found, "expected empty array inference error");
+}
+
+void test_empty_array_with_annotation(void) {
+    CheckResult r = check_source("let x: [int] = []\n");
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+/* ================================================================
+ *  First-class function type tests
+ * ================================================================ */
+
+void test_fn_type_annotation_parse(void) {
+    CheckResult r = check_source(
+        "fn id(x: int): int:\n"
+        "    fetch x\n"
+        "let f: fn(int): int = id\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+void test_fn_type_return_closure(void) {
+    CheckResult r = check_source(
+        "fn make_adder(n: int): fn(int): int:\n"
+        "    fn adder(x: int): int:\n"
+        "        fetch x + n\n"
+        "    fetch adder\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+void test_fn_type_as_parameter(void) {
+    CheckResult r = check_source(
+        "fn apply(f: fn(int): int, x: int): int:\n"
+        "    fetch f(x)\n"
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+        "apply(double, 5)\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+void test_fn_type_wrong_return_type(void) {
+    CheckResult r = check_source(
+        "fn make(): fn(int): int:\n"
+        "    fn wrong(x: int): str:\n"
+        "        fetch \"nope\"\n"
+        "    fetch wrong\n"
+    );
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_GREATER_OR_EQUAL(1, r.error_count);
+}
+
+void test_fn_type_wrong_arg_count_on_call(void) {
+    CheckResult r = check_source(
+        "fn make(): fn(int): int:\n"
+        "    fn inner(x: int): int:\n"
+        "        fetch x\n"
+        "    fetch inner\n"
+        "let f: fn(int): int = make()\n"
+        "f(1, 2)\n"
+    );
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_GREATER_OR_EQUAL(1, r.error_count);
+    bool found = false;
+    for (int i = 0; i < r.error_count; i++) {
+        if (strstr(r.errors[i].message, "expects 1 argument(s), got 2") != NULL) {
+            found = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(found, "expected arg count mismatch error");
+}
+
+void test_fn_type_void_return(void) {
+    CheckResult r = check_source(
+        "fn do_nothing():\n"
+        "    bark(1)\n"
+        "let f: fn() = do_nothing\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+}
+
+/* ================================================================
  *  Integration: complete program type checks
  * ================================================================ */
 
@@ -535,6 +657,20 @@ int main(void) {
 
     /* Multiple error reporting */
     RUN_TEST(test_multiple_errors_reported);
+
+    /* Empty array inference */
+    RUN_TEST(test_empty_array_as_fn_arg);
+    RUN_TEST(test_empty_array_as_return_value);
+    RUN_TEST(test_empty_array_no_annotation_is_error);
+    RUN_TEST(test_empty_array_with_annotation);
+
+    /* First-class function types */
+    RUN_TEST(test_fn_type_annotation_parse);
+    RUN_TEST(test_fn_type_return_closure);
+    RUN_TEST(test_fn_type_as_parameter);
+    RUN_TEST(test_fn_type_wrong_return_type);
+    RUN_TEST(test_fn_type_wrong_arg_count_on_call);
+    RUN_TEST(test_fn_type_void_return);
 
     /* Integration */
     RUN_TEST(test_fizzbuzz_typechecks);
