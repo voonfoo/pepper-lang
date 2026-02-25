@@ -575,6 +575,84 @@ static void emit_fetch(Compiler* c, ASTNode* node) {
     emit_return_op(c, line, col);
 }
 
+/* ---------- Function definition compilation ---------- */
+
+static void init_compiler(Compiler* c, Compiler* enclosing, const char* source) {
+    memset(c, 0, sizeof(Compiler));
+    c->enclosing = enclosing;
+    c->source = source;
+    c->had_error = false;
+    c->local_count = 0;
+    c->scope_depth = 0;
+    c->innermost_loop_start = -1;
+    c->innermost_loop_continue = -1;
+    c->innermost_loop_scope = -1;
+    c->break_count = 0;
+    c->continue_jump_count = 0;
+    c->is_range_loop = false;
+}
+
+static void emit_fn_def(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Create child compiler for function body */
+    Compiler child;
+    init_compiler(&child, c, c->source);
+
+    /* Create a new ObjFunction */
+    ObjFunction* fn = new_function();
+    fn->arity = node->fn_def.param_count;
+    fn->name = copy_string(node->fn_def.name.start, node->fn_def.name.length);
+
+    child.function = fn;
+
+    /* Function body starts at scope depth 1 */
+    child.scope_depth = 1;
+
+    /* Slot 0: reserved for the function itself (clox pattern) */
+    Token fn_token = node->fn_def.name;
+    add_local(&child, fn_token, false);
+
+    /* Add each parameter as a local (slot 1+) */
+    for (int i = 0; i < node->fn_def.param_count; i++) {
+        ASTNode* param = node->fn_def.params[i];
+        add_local(&child, param->param.name, false);
+    }
+
+    /* Compile function body statements */
+    if (node->fn_def.body != NULL) {
+        for (int j = 0; j < node->fn_def.body->block.stmt_count; j++) {
+            emit_node(&child, node->fn_def.body->block.stmts[j]);
+        }
+    }
+
+    /* Implicit void return at end of body:
+     * For void functions, emit OP_FALSE + OP_RETURN.
+     * For non-void functions, the type checker guarantees all paths return,
+     * but we still emit an implicit void return as a safety net. */
+    int end_line = line;
+    int end_col = col;
+    if (node->fn_def.body != NULL && node->fn_def.body->block.stmt_count > 0) {
+        ASTNode* last = node->fn_def.body->block.stmts[node->fn_def.body->block.stmt_count - 1];
+        end_line = last->line;
+        end_col = last->column;
+    }
+    emit_byte(&child, OP_FALSE, end_line, end_col);
+    emit_return_op(&child, end_line, end_col);
+
+    /* Propagate errors from child to parent */
+    if (child.had_error) {
+        c->had_error = true;
+    }
+
+    /* In the parent compiler: emit OP_CONSTANT with ObjFunction value */
+    emit_constant(c, OBJ_VAL(fn), line, col);
+
+    /* Add the function name as a local variable in the parent scope */
+    add_local(c, node->fn_def.name, false);
+}
+
 /* ---------- Call compilation ---------- */
 
 static bool is_bark_call(ASTNode* node) {
@@ -595,10 +673,13 @@ static void emit_call(Compiler* c, ASTNode* node) {
         return;
     }
 
-    /* General function call (future) */
-    c->had_error = true;
-    fprintf(stderr, "error: general function calls not yet supported at line %d\n",
-            node->line);
+    /* General function call: compile callee (pushes function value),
+     * compile each argument, emit OP_CALL with arg count */
+    emit_node(c, node->call.callee);
+    for (int i = 0; i < node->call.arg_count; i++) {
+        emit_node(c, node->call.args[i]);
+    }
+    emit_bytes(c, OP_CALL, (uint8_t)node->call.arg_count, node->line, node->column);
 }
 
 /* ---------- Statement compilation ---------- */
@@ -612,7 +693,9 @@ static void emit_expr_stmt(Compiler* c, ASTNode* node) {
         return;
     }
 
-    /* Discard the expression result to prevent stack growth */
+    /* Discard the expression result to prevent stack growth.
+     * This handles general function calls too -- OP_RETURN pushes
+     * the return value (or void sentinel) which needs to be popped. */
     emit_byte(c, OP_POP, node->line, node->column);
 }
 
@@ -677,9 +760,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
             emit_fetch(c, node);
             break;
 
-        /* Definitions (function bodies compiled in Plan 02) */
+        /* Definitions */
         case NODE_FN_DEF:
-            /* Skip function definitions for now -- Plan 02 handles compilation */
+            emit_fn_def(c, node);
             break;
 
         /* Program root */
@@ -711,22 +794,10 @@ static void emit_node(Compiler* c, ASTNode* node) {
 
 CompileResult compile(ASTNode* program, const char* source) {
     Compiler compiler;
-    memset(&compiler, 0, sizeof(Compiler));
+    init_compiler(&compiler, NULL, source);
 
     ObjFunction* fn = new_function();
-
-    compiler.enclosing = NULL;
     compiler.function = fn;
-    compiler.source = source;
-    compiler.had_error = false;
-    compiler.local_count = 0;
-    compiler.scope_depth = 0;
-    compiler.innermost_loop_start = -1;
-    compiler.innermost_loop_continue = -1;
-    compiler.innermost_loop_scope = -1;
-    compiler.break_count = 0;
-    compiler.continue_jump_count = 0;
-    compiler.is_range_loop = false;
 
     emit_node(&compiler, program);
 

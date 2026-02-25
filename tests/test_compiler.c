@@ -788,6 +788,121 @@ void test_compile_fetch_void(void) {
     TEST_ASSERT_FALSE(r.had_error);
 }
 
+/* ========== Phase 5 Plan 02 Task 1: Function definition compilation ========== */
+
+void test_compile_fn_def_creates_obj_function(void) {
+    /* Simple void function definition */
+    TestCompileResult r = compile_source("fn greet():\n    bark(1)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_NOT_NULL(r.function);
+
+    /* The script chunk should contain OP_CONSTANT (the function) + local declaration */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
+    uint8_t idx = r.chunk->code[1];
+    Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
+    TEST_ASSERT_TRUE(IS_FUNCTION(fn_val));
+
+    ObjFunction* fn = AS_FUNCTION(fn_val);
+    TEST_ASSERT_EQUAL_INT(0, fn->arity);
+    TEST_ASSERT_NOT_NULL(fn->name);
+    TEST_ASSERT_EQUAL_STRING("greet", fn->name->chars);
+}
+
+void test_compile_fn_def_with_params(void) {
+    /* Function with parameters */
+    TestCompileResult r = compile_source("fn add(a: int, b: int): int:\n    fetch a + b\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Find the ObjFunction in the script's constants */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
+    uint8_t idx = r.chunk->code[1];
+    Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
+    TEST_ASSERT_TRUE(IS_FUNCTION(fn_val));
+
+    ObjFunction* fn = AS_FUNCTION(fn_val);
+    TEST_ASSERT_EQUAL_INT(2, fn->arity);
+    TEST_ASSERT_EQUAL_STRING("add", fn->name->chars);
+
+    /* Check function body: params start at slot 1 (slot 0 = fn itself)
+     * Body should contain: OP_GET_LOCAL(1) [a], OP_GET_LOCAL(2) [b], OP_ADD, OP_RETURN */
+    Chunk* fn_chunk = &fn->chunk;
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, fn_chunk->code[0]);
+    TEST_ASSERT_EQUAL_UINT8(1, fn_chunk->code[1]);  /* a is slot 1 */
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, fn_chunk->code[2]);
+    TEST_ASSERT_EQUAL_UINT8(2, fn_chunk->code[3]);  /* b is slot 2 */
+    TEST_ASSERT_EQUAL_UINT8(OP_ADD, fn_chunk->code[4]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, fn_chunk->code[5]);
+}
+
+void test_compile_fn_call_general(void) {
+    /* Function call emits: resolve callee (OP_GET_LOCAL), push args, OP_CALL */
+    TestCompileResult r = compile_source(
+        "fn add(a: int, b: int): int:\n    fetch a + b\nbark(add(3, 4))\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Find OP_CALL in the script chunk */
+    bool has_call = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_CALL) {
+            TEST_ASSERT_EQUAL_UINT8(2, r.chunk->code[i + 1]);  /* arg_count = 2 */
+            has_call = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_call);
+}
+
+void test_compile_fn_void_implicit_return(void) {
+    /* Void function should end with OP_FALSE + OP_RETURN */
+    TestCompileResult r = compile_source("fn greet():\n    bark(1)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Get the function's chunk */
+    uint8_t idx = r.chunk->code[1];
+    Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
+    ObjFunction* fn = AS_FUNCTION(fn_val);
+    Chunk* fn_chunk = &fn->chunk;
+
+    /* Last two bytes should be OP_FALSE + OP_RETURN */
+    int count = fn_chunk->count;
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, fn_chunk->code[count - 2]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, fn_chunk->code[count - 1]);
+}
+
+void test_compile_fn_explicit_return(void) {
+    /* Function with explicit return */
+    TestCompileResult r = compile_source("fn id(x: int): int:\n    fetch x\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    uint8_t idx = r.chunk->code[1];
+    Value fn_val = ARRAY_GET(r.chunk->constants, Value, idx);
+    ObjFunction* fn = AS_FUNCTION(fn_val);
+    Chunk* fn_chunk = &fn->chunk;
+
+    /* Should contain OP_GET_LOCAL(1) [x], OP_RETURN somewhere in the body */
+    TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, fn_chunk->code[0]);
+    TEST_ASSERT_EQUAL_UINT8(1, fn_chunk->code[1]);  /* x is slot 1 */
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, fn_chunk->code[2]);
+}
+
+void test_compile_bark_still_uses_op_bark(void) {
+    /* bark() should still emit OP_BARK, not OP_CALL */
+    TestCompileResult r = compile_source("bark(42)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* No OP_CALL should appear */
+    bool has_call = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_CALL) {
+            has_call = true;
+            break;
+        }
+    }
+    TEST_ASSERT_FALSE(has_call);
+    TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[2]);
+}
+
 /* ========== Phase 5 Task 2: Nested loops with break ========== */
 
 void test_compile_nested_loop_break(void) {
@@ -905,6 +1020,14 @@ int main(void) {
 
     /* Phase 5 Task 2: Nested loops */
     RUN_TEST(test_compile_nested_loop_break);
+
+    /* Phase 5 Plan 02 Task 1: Function definition compilation */
+    RUN_TEST(test_compile_fn_def_creates_obj_function);
+    RUN_TEST(test_compile_fn_def_with_params);
+    RUN_TEST(test_compile_fn_call_general);
+    RUN_TEST(test_compile_fn_void_implicit_return);
+    RUN_TEST(test_compile_fn_explicit_return);
+    RUN_TEST(test_compile_bark_still_uses_op_bark);
 
     return UNITY_END();
 }
