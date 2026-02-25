@@ -97,12 +97,11 @@ Plans:
   3. User can define functions with `fn`, typed parameters, and return type annotations, call them with compile-time validation of argument count and types, and use `fetch` for early return
   4. Recursive functions work correctly with stack overflow protection (clear error on deep recursion)
   5. The FizzBuzz example program from PROJECT.md compiles and produces correct output
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 05-01: TBD
-- [ ] 05-02: TBD
-- [ ] 05-03: TBD
+- [ ] 05-01-PLAN.md -- ObjFunction, compiler restructure, checker loop_depth, control flow bytecode emission (conditionals, loops, break/continue, return)
+- [ ] 05-02-PLAN.md -- Function definition compilation, VM call/return dispatch, stack overflow protection, FizzBuzz integration
 
 ### Phase 6: Collections, Closures & Breed
 **Goal**: Users can work with arrays, rich string operations, first-class functions with closures, and user-defined data types -- the language supports real programs beyond toy examples
