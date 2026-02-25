@@ -11,6 +11,7 @@ add_library(pepper_lib STATIC
     compiler/chunk.c
     vm/value.c
     vm/object.c
+    compiler/compiler.c
     debug/debug.c
 )
 
