@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define FRAMES_MAX 1024
+#define FRAMES_MAX 256
 #define STACK_MAX 16384
 
 /* A single call frame in the VM's call stack. */
