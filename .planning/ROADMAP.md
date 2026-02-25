@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Parser & AST** - Recursive descent parser producing a complete AST from all Pepper syntax constructs
 - [x] **Phase 3: Type Checker** - Static type checking with error recovery, symbol table, and clear compile-time error messages (completed 2026-02-25)
 - [x] **Phase 4: Bytecode Compiler & VM** - Bytecode generation and stack-based VM executing the first end-to-end Pepper programs
-- [ ] **Phase 5: Control Flow & Functions** - Conditionals, loops, function definitions/calls, recursion, and early return
+- [x] **Phase 5: Control Flow & Functions** - Conditionals, loops, function definitions/calls, recursion, and early return (completed 2026-02-25)
 - [ ] **Phase 6: Collections, Closures & Breed** - Arrays, string operations, closures with upvalue capture, and breed (struct) with methods
 - [ ] **Phase 7: Modules, Standard Library & Polish** - Module system, standard library, REPL, stdin input, and Elm/Rust-quality error messages
 
@@ -148,6 +148,6 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | 2. Parser & AST | 3/3 | Complete | 2026-02-25 |
 | 3. Type Checker | 1/2 | Complete    | 2026-02-25 |
 | 4. Bytecode Compiler & VM | 0/4 | Planned | - |
-| 5. Control Flow & Functions | 0/0 | Not started | - |
+| 5. Control Flow & Functions | 0/0 | Complete    | 2026-02-25 |
 | 6. Collections, Closures & Breed | 0/0 | Not started | - |
 | 7. Modules, Standard Library & Polish | 0/0 | Not started | - |
