@@ -8,9 +8,10 @@
 #include <stdint.h>
 #include <inttypes.h>
 
-/* Forward declaration for string method dispatch. */
+/* Forward declarations for method dispatch. */
 static void runtime_error(VM* vm, const char* format, ...);
 static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 
 /* --- Stack operations --- */
 
@@ -242,13 +243,138 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
-    /* split(delim) -- not yet available (needs ObjArray from Plan 02) */
+    /* split(delim) -> [str] */
     if (method_name->length == 5 && memcmp(method_name->chars, "split", 5) == 0) {
-        runtime_error(vm, "split() not yet available, pup! (coming in Plan 02 with arrays)");
-        return INTERPRET_RUNTIME_ERROR;
+        if (arg_count != 1) {
+            runtime_error(vm, "split() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value arg = peek(vm, 0);
+        if (!IS_STRING(arg)) {
+            runtime_error(vm, "split() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* delim = AS_STRING(arg);
+
+        /* Create result array of strings */
+        ObjArray* arr = new_array(ELEM_STR);
+
+        if (delim->length == 0) {
+            /* Empty delimiter: split into individual characters */
+            int cp_count = utf8_codepoint_count(str->chars, str->length);
+            for (int i = 0; i < cp_count; i++) {
+                ObjString* ch = utf8_codepoint_at(str->chars, str->length, i);
+                ARRAY_PUSH(arr->elements, Value, OBJ_VAL(ch));
+            }
+        } else {
+            /* Split by delimiter */
+            const char* start_ptr = str->chars;
+            const char* end_ptr = str->chars + str->length;
+            const char* found;
+            while ((found = strstr(start_ptr, delim->chars)) != NULL && start_ptr <= end_ptr) {
+                int part_len = (int)(found - start_ptr);
+                ObjString* part = copy_string(start_ptr, part_len);
+                ARRAY_PUSH(arr->elements, Value, OBJ_VAL(part));
+                start_ptr = found + delim->length;
+            }
+            /* Add remainder */
+            int remainder_len = (int)(end_ptr - start_ptr);
+            ObjString* part = copy_string(start_ptr, remainder_len);
+            ARRAY_PUSH(arr->elements, Value, OBJ_VAL(part));
+        }
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
     }
 
     runtime_error(vm, "String has no method '%.*s', pup!",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
+/* --- Array method dispatch --- */
+
+static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjArray* arr = AS_ARRAY(receiver);
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "length() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int count = arr->elements.count;
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(count));
+        return INTERPRET_OK;
+    }
+
+    /* push(val) -> void (returns the array for stack consistency) */
+    if (method_name->length == 4 && memcmp(method_name->chars, "push", 4) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "push() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value val = peek(vm, 0);
+        ARRAY_PUSH(arr->elements, Value, val);
+        vm->stack_top -= arg_count + 1;
+        /* Push the array back (result will be OP_POP'd by expression statement) */
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    /* pop() -> element */
+    if (method_name->length == 3 && memcmp(method_name->chars, "pop", 3) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "pop() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (arr->elements.count == 0) {
+            runtime_error(vm, "Ruh-roh! Cannot pop from an empty array, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value val = ARRAY_GET(arr->elements, Value, arr->elements.count - 1);
+        arr->elements.count--;
+        vm->stack_top -= arg_count + 1;
+        push(vm, val);
+        return INTERPRET_OK;
+    }
+
+    /* join(delim) -> str */
+    if (method_name->length == 4 && memcmp(method_name->chars, "join", 4) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "join() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value delim_val = peek(vm, 0);
+        if (!IS_STRING(delim_val)) {
+            runtime_error(vm, "join() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* delim = AS_STRING(delim_val);
+
+        /* Build joined string */
+        StringBuffer buf;
+        string_buffer_init(&buf);
+        for (int i = 0; i < arr->elements.count; i++) {
+            if (i > 0) {
+                string_buffer_append(&buf, delim->chars, delim->length);
+            }
+            Value elem = ARRAY_GET(arr->elements, Value, i);
+            value_to_string(elem, &buf);
+        }
+        const char* cstr = string_buffer_to_cstr(&buf);
+        ObjString* result = copy_string(cstr, buf.count);
+        string_buffer_free(&buf);
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Array has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -627,6 +753,11 @@ static InterpretResult run(VM* vm) {
                     if (result != INTERPRET_OK) return result;
                     break;
                 }
+                if (IS_ARRAY(receiver)) {
+                    InterpretResult result = invoke_array_method(vm, method_name, arg_count);
+                    if (result != INTERPRET_OK) return result;
+                    break;
+                }
 
                 runtime_error(vm, "Type has no methods, pup!");
                 return INTERPRET_RUNTIME_ERROR;
@@ -652,8 +783,84 @@ static InterpretResult run(VM* vm) {
                     break;
                 }
 
+                if (IS_ARRAY(object) && IS_INT(index_val)) {
+                    ObjArray* arr = AS_ARRAY(object);
+                    int64_t idx = AS_INT(index_val);
+
+                    if (idx < 0 || idx >= arr->elements.count) {
+                        runtime_error(vm, "Ruh-roh! Array index %" PRId64 " out of bounds (length %d), pup!",
+                                      idx, arr->elements.count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    Value elem = ARRAY_GET(arr->elements, Value, (int)idx);
+                    if (!push(vm, elem)) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
                 runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
                 return INTERPRET_RUNTIME_ERROR;
+            }
+
+            case OP_INDEX_SET: {
+                Value val = pop(vm);
+                Value index_val = pop(vm);
+                Value object = pop(vm);
+
+                if (!IS_ARRAY(object)) {
+                    runtime_error(vm, "Ruh-roh! Can't set index on that type, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                if (!IS_INT(index_val)) {
+                    runtime_error(vm, "Ruh-roh! Array index must be an integer, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjArray* arr = AS_ARRAY(object);
+                int64_t idx = AS_INT(index_val);
+
+                if (idx < 0 || idx >= arr->elements.count) {
+                    runtime_error(vm, "Ruh-roh! Array index %" PRId64 " out of bounds (length %d), pup!",
+                                  idx, arr->elements.count);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                /* Set the element */
+                Value* elem_ptr = (Value*)dynarray_get(&arr->elements, (int)idx);
+                *elem_ptr = val;
+
+                /* Push value back (assignment expression result) */
+                if (!push(vm, val)) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_ARRAY_NEW: {
+                uint8_t count = READ_BYTE();
+
+                /* Determine element type from first element (or default to ELEM_INT for empty) */
+                ElemTypeKind elem_type = ELEM_INT;
+                if (count > 0) {
+                    Value first = peek(vm, count - 1);
+                    if (IS_INT(first)) elem_type = ELEM_INT;
+                    else if (IS_FLOAT(first)) elem_type = ELEM_FLOAT;
+                    else if (IS_BOOL(first)) elem_type = ELEM_BOOL;
+                    else if (IS_STRING(first)) elem_type = ELEM_STR;
+                }
+
+                ObjArray* arr = new_array(elem_type);
+
+                /* Pop elements in reverse order and add to array */
+                /* Stack has: [elem0, elem1, ..., elemN-1] with elemN-1 on top */
+                /* We need to add them in order: elem0 first */
+                for (int i = count - 1; i >= 0; i--) {
+                    Value val = peek(vm, i);
+                    ARRAY_PUSH(arr->elements, Value, val);
+                }
+                /* Pop all elements from stack */
+                vm->stack_top -= count;
+
+                if (!push(vm, OBJ_VAL(arr))) return INTERPRET_RUNTIME_ERROR;
+                break;
             }
 
             default: {

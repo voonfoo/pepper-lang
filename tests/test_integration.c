@@ -765,6 +765,72 @@ void test_string_concat_vars(void) {
     TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
 }
 
+/* ========== DATA-01: Arrays ========== */
+
+void test_array_creation(void) {
+    InterpretResult r = run_program("let nums: [int] = [1, 2, 3]\nbark(nums)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[1, 2, 3]\n", captured_output);
+}
+
+void test_array_index(void) {
+    InterpretResult r = run_program("let nums: [int] = [10, 20, 30]\nbark(nums[1])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+}
+
+void test_array_push(void) {
+    InterpretResult r = run_program("mut nums: [int] = [1, 2]\nnums.push(3)\nbark(nums)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[1, 2, 3]\n", captured_output);
+}
+
+void test_array_pop(void) {
+    InterpretResult r = run_program("mut nums: [int] = [1, 2, 3]\nlet last: int = nums.pop()\nbark(last)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_array_length(void) {
+    InterpretResult r = run_program("let nums: [int] = [1, 2, 3]\nbark(nums.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_array_empty(void) {
+    InterpretResult r = run_program("let nums: [int] = []\nbark(nums.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+void test_array_index_out_of_bounds(void) {
+    InterpretResult r = run_program("let nums: [int] = [1]\nbark(nums[5])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_array_type_error(void) {
+    /* Checker should catch mixed types */
+    InterpretResult r = run_program("let nums: [int] = [1, \"hello\"]\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_array_index_negative(void) {
+    InterpretResult r = run_program("let nums: [int] = [1]\nbark(nums[-1])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_string_split(void) {
+    InterpretResult r = run_program("let s: str = \"a,b,c\"\nlet parts: [str] = s.split(\",\")\nbark(parts.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_array_join(void) {
+    InterpretResult r = run_program("let parts: [str] = [\"hello\", \"world\"]\nbark(parts.join(\" \"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -889,6 +955,19 @@ int main(void) {
     RUN_TEST(test_string_slice);
     RUN_TEST(test_string_slice_middle);
     RUN_TEST(test_string_concat_vars);
+
+    /* DATA-01: Arrays */
+    RUN_TEST(test_array_creation);
+    RUN_TEST(test_array_index);
+    RUN_TEST(test_array_push);
+    RUN_TEST(test_array_pop);
+    RUN_TEST(test_array_length);
+    RUN_TEST(test_array_empty);
+    RUN_TEST(test_array_index_out_of_bounds);
+    RUN_TEST(test_array_type_error);
+    RUN_TEST(test_array_index_negative);
+    RUN_TEST(test_string_split);
+    RUN_TEST(test_array_join);
 
     return UNITY_END();
 }

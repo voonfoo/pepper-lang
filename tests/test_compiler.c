@@ -1087,6 +1087,90 @@ void test_checker_string_index_wrong_type(void) {
     ));
 }
 
+/* ========== Phase 6 Plan 02: Array compilation tests ========== */
+
+void test_compile_array_literal(void) {
+    /* [1, 2, 3] -> 3 constants + OP_ARRAY_NEW(3) */
+    TestCompileResult r = compile_source("let nums: [int] = [1, 2, 3]\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should contain OP_ARRAY_NEW */
+    bool has_array_new = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_ARRAY_NEW) {
+            TEST_ASSERT_EQUAL_UINT8(3, r.chunk->code[i + 1]);  /* count = 3 */
+            has_array_new = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_array_new);
+}
+
+void test_compile_array_index(void) {
+    /* nums[0] -> OP_GET_LOCAL + constant 0 + OP_INDEX_GET */
+    TestCompileResult r = compile_source("let nums: [int] = [1, 2, 3]\nnums[0]\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    bool has_index_get = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_INDEX_GET) {
+            has_index_get = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_index_get);
+}
+
+void test_compile_array_method(void) {
+    /* nums.push(4) -> OP_GET_LOCAL + constant 4 + OP_INVOKE(push, 1) */
+    TestCompileResult r = compile_source("mut nums: [int] = [1, 2]\nnums.push(3)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    bool has_invoke = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_INVOKE) {
+            TEST_ASSERT_EQUAL_UINT8(1, r.chunk->code[i + 2]);  /* arg_count = 1 */
+            has_invoke = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_invoke);
+}
+
+/* ========== Phase 6 Plan 02: Array checker validation tests ========== */
+
+void test_checker_array_type_mismatch(void) {
+    /* Mixed types in array literal should fail */
+    TEST_ASSERT_TRUE(checker_has_error(
+        "let nums: [int] = [1, \"hello\"]\n",
+        "array elements must all be the same type"
+    ));
+}
+
+void test_checker_array_method_push_valid(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "mut nums: [int] = [1, 2]\nnums.push(3)\n"
+    ));
+}
+
+void test_checker_array_method_length_valid(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let nums: [int] = [1, 2, 3]\nbark(nums.length())\n"
+    ));
+}
+
+void test_checker_array_index_valid(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let nums: [int] = [1, 2, 3]\nbark(nums[0])\n"
+    ));
+}
+
+void test_checker_empty_array_with_annotation(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let nums: [int] = []\n"
+    ));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1211,6 +1295,18 @@ int main(void) {
     RUN_TEST(test_checker_string_method_unknown);
     RUN_TEST(test_checker_string_index_valid);
     RUN_TEST(test_checker_string_index_wrong_type);
+
+    /* Phase 6 Plan 02: Array compilation */
+    RUN_TEST(test_compile_array_literal);
+    RUN_TEST(test_compile_array_index);
+    RUN_TEST(test_compile_array_method);
+
+    /* Phase 6 Plan 02: Array checker validation */
+    RUN_TEST(test_checker_array_type_mismatch);
+    RUN_TEST(test_checker_array_method_push_valid);
+    RUN_TEST(test_checker_array_method_length_valid);
+    RUN_TEST(test_checker_array_index_valid);
+    RUN_TEST(test_checker_empty_array_with_annotation);
 
     return UNITY_END();
 }

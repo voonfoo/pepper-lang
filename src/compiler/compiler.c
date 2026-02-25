@@ -227,6 +227,25 @@ static void emit_var_decl(Compiler* c, ASTNode* node) {
 }
 
 static void emit_assign(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Index assignment: arr[i] = val */
+    if (node->assign.target != NULL &&
+        node->assign.target->type == NODE_INDEX) {
+        /* Emit the array */
+        emit_node(c, node->assign.target->index_expr.object);
+        /* Emit the index */
+        emit_node(c, node->assign.target->index_expr.index);
+        /* Emit the value */
+        emit_node(c, node->assign.value);
+        /* Emit OP_INDEX_SET */
+        emit_byte(c, OP_INDEX_SET, line, col);
+        /* Pop the result (assignment is a statement) */
+        emit_byte(c, OP_POP, line, col);
+        return;
+    }
+
     /* Compile the value expression */
     emit_node(c, node->assign.value);
 
@@ -237,14 +256,14 @@ static void emit_assign(Compiler* c, ASTNode* node) {
     if (slot == -1) {
         c->had_error = true;
         fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
-                name.length, name.start, node->line);
+                name.length, name.start, line);
         return;
     }
-    emit_bytes(c, OP_SET_LOCAL, (uint8_t)slot, node->line, node->column);
+    emit_bytes(c, OP_SET_LOCAL, (uint8_t)slot, line, col);
 
     /* NODE_ASSIGN is always a statement in Pepper (parser returns it unwrapped,
      * not inside NODE_EXPRESSION_STMT), so pop the result to prevent stack growth. */
-    emit_byte(c, OP_POP, node->line, node->column);
+    emit_byte(c, OP_POP, line, col);
 }
 
 /* ---------- Scope management ---------- */
@@ -719,6 +738,22 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     emit_byte(c, (uint8_t)node->call.arg_count, line, col);
 }
 
+/* ---------- Array literal compilation ---------- */
+
+static void emit_array_literal(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+    int count = node->array_literal.element_count;
+
+    /* Emit each element expression */
+    for (int i = 0; i < count; i++) {
+        emit_node(c, node->array_literal.elements[i]);
+    }
+
+    /* Emit OP_ARRAY_NEW with element count */
+    emit_bytes(c, OP_ARRAY_NEW, (uint8_t)count, line, col);
+}
+
 /* ---------- Index expression compilation ---------- */
 
 static void emit_index(Compiler* c, ASTNode* node) {
@@ -815,6 +850,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_INDEX:
             emit_index(c, node);
+            break;
+        case NODE_ARRAY_LITERAL:
+            emit_array_literal(c, node);
             break;
 
         /* Statements */
