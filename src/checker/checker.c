@@ -33,6 +33,19 @@ typedef struct {
     int decl_column;
 } Symbol;
 
+/* ---------- Internal: FunctionSignature ---------- */
+
+typedef struct {
+    const char* name;
+    int name_len;
+    PepperType* param_types;   /* Arena-allocated array */
+    int param_count;
+    PepperType return_type;
+    bool accepts_any;          /* For bark() built-in */
+    int decl_line;
+    int decl_column;
+} FunctionSignature;
+
 /* ---------- Internal: SymbolTable (scope stack) ---------- */
 
 typedef struct {
@@ -161,9 +174,101 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
     return TYPE_ERROR_VAL;
 }
 
+/* ---------- Function Signature registry ---------- */
+
+static void register_function_signature(Checker* c, ASTNode* fn_def) {
+    Token name = fn_def->fn_def.name;
+
+    /* Resolve return type */
+    PepperType return_type = resolve_type(c, fn_def->fn_def.return_type);
+
+    /* Resolve parameter types */
+    int param_count = fn_def->fn_def.param_count;
+    PepperType* param_types = NULL;
+    if (param_count > 0) {
+        param_types = arena_new(c->arena, PepperType, param_count);
+        for (int i = 0; i < param_count; i++) {
+            ASTNode* param = fn_def->fn_def.params[i];
+            param_types[i] = resolve_type(c, param->param.type_ann);
+        }
+    }
+
+    /* Create and store signature */
+    FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+    sig->name = name.start;
+    sig->name_len = name.length;
+    sig->param_types = param_types;
+    sig->param_count = param_count;
+    sig->return_type = return_type;
+    sig->accepts_any = false;
+    sig->decl_line = fn_def->line;
+    sig->decl_column = fn_def->column;
+
+    table_set(&c->functions, name.start, name.length, sig);
+}
+
+static void register_builtin_bark(Checker* c) {
+    FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+    sig->name = "bark";
+    sig->name_len = 4;
+    sig->param_types = NULL;
+    sig->param_count = 1;
+    sig->return_type = TYPE_VOID_VAL;
+    sig->accepts_any = true;
+    sig->decl_line = 0;
+    sig->decl_column = 0;
+
+    table_set(&c->functions, "bark", 4, sig);
+}
+
+static FunctionSignature* lookup_function(Checker* c, const char* name,
+                                          int name_len) {
+    void* val = table_get(&c->functions, name, name_len);
+    return (FunctionSignature*)val;
+}
+
 /* ---------- Forward declarations for check functions ---------- */
 
 static PepperType check_node(Checker* c, ASTNode* node);
+
+/* ---------- all_paths_return analysis ---------- */
+
+static bool all_paths_return(ASTNode* node) {
+    if (node == NULL) return false;
+
+    switch (node->type) {
+        case NODE_RETURN:
+            return true;
+
+        case NODE_BLOCK: {
+            /* A block returns if its last statement returns */
+            if (node->block.stmt_count == 0) return false;
+            return all_paths_return(
+                node->block.stmts[node->block.stmt_count - 1]);
+        }
+
+        case NODE_IF: {
+            /* An if/esniff/else returns ONLY if:
+             * 1. There IS an else branch
+             * 2. The then branch returns
+             * 3. ALL esniff branches return
+             * 4. The else branch returns */
+            if (node->if_stmt.else_block == NULL) return false;
+            if (!all_paths_return(node->if_stmt.then_block)) return false;
+            for (int i = 0; i < node->if_stmt.esniff_count; i++) {
+                if (!all_paths_return(node->if_stmt.esniff_blocks[i]))
+                    return false;
+            }
+            return all_paths_return(node->if_stmt.else_block);
+        }
+
+        case NODE_EXPRESSION_STMT:
+            return all_paths_return(node->expr_stmt.expr);
+
+        default:
+            return false;
+    }
+}
 
 /* ---------- Literal type checking ---------- */
 
@@ -406,24 +511,330 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
-/* ---------- Block type checking ---------- */
+/* ---------- Block type checking (no scope push -- callers manage scope) ---------- */
+
+static PepperType check_block_stmts(Checker* c, ASTNode* node) {
+    for (int i = 0; i < node->block.stmt_count; i++) {
+        check_node(c, node->block.stmts[i]);
+    }
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Block type checking (with scope push/pop) ---------- */
 
 static PepperType check_block(Checker* c, ASTNode* node) {
     symtable_push_scope(&c->symbols);
-    for (int i = 0; i < node->block.stmt_count; i++) {
-        check_node(c, node->block.stmts[i]);
+    check_block_stmts(c, node);
+    symtable_pop_scope(&c->symbols);
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Function call type checking ---------- */
+
+static PepperType check_call(Checker* c, ASTNode* node) {
+    /* Get callee -- must be NODE_IDENTIFIER for Phase 3 */
+    ASTNode* callee = node->call.callee;
+    if (callee == NULL) {
+        type_error(c, node, "expression is not callable");
+        return TYPE_ERROR_VAL;
+    }
+
+    const char* fn_name = NULL;
+    int fn_name_len = 0;
+
+    if (callee->type == NODE_IDENTIFIER) {
+        fn_name = callee->identifier.name.start;
+        fn_name_len = callee->identifier.name.length;
+    } else {
+        type_error(c, node, "expression is not callable");
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Look up function in registry */
+    FunctionSignature* sig = lookup_function(c, fn_name, fn_name_len);
+    if (sig == NULL) {
+        type_error(c, node, "undefined function '%.*s'", fn_name_len, fn_name);
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Check argument count */
+    if (node->call.arg_count != sig->param_count) {
+        type_error(c, node, "'%.*s' expects %d argument(s), got %d",
+                   fn_name_len, fn_name,
+                   sig->param_count, node->call.arg_count);
+        return TYPE_ERROR_VAL;
+    }
+
+    /* For bark (accepts_any): type-check arguments for internal errors
+     * but accept any type */
+    if (sig->accepts_any) {
+        for (int i = 0; i < node->call.arg_count; i++) {
+            check_node(c, node->call.args[i]);
+        }
+        return sig->return_type;
+    }
+
+    /* For regular functions: check each argument type */
+    for (int i = 0; i < node->call.arg_count; i++) {
+        PepperType arg_type = check_node(c, node->call.args[i]);
+        if (arg_type.kind == TYPE_ERROR) {
+            continue;  /* Poison propagation -- skip arg type check */
+        }
+        if (sig->param_types[i].kind != TYPE_ERROR &&
+            arg_type.kind != sig->param_types[i].kind) {
+            type_error(c, node->call.args[i],
+                       "argument %d of '%.*s': expected %s, got %s",
+                       i + 1, fn_name_len, fn_name,
+                       type_name(sig->param_types[i].kind),
+                       type_name(arg_type.kind));
+        }
+    }
+
+    return sig->return_type;
+}
+
+/* ---------- Function definition type checking (Pass 2) ---------- */
+
+static PepperType check_fn_def(Checker* c, ASTNode* node) {
+    /* Save current state */
+    PepperType saved_return = c->current_fn_return;
+    bool saved_in_function = c->in_function;
+
+    /* Resolve return type */
+    PepperType return_type = resolve_type(c, node->fn_def.return_type);
+
+    /* Set function context */
+    c->in_function = true;
+    c->current_fn_return = return_type;
+
+    /* Push new scope for function body */
+    symtable_push_scope(&c->symbols);
+
+    /* Define each parameter as immutable variable in scope */
+    for (int i = 0; i < node->fn_def.param_count; i++) {
+        ASTNode* param = node->fn_def.params[i];
+        Token param_name = param->param.name;
+        PepperType param_type = resolve_type(c, param->param.type_ann);
+
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
+        sym->type = param_type;
+        sym->is_mutable = false;  /* Function parameters are immutable */
+        sym->decl_line = param->line;
+        sym->decl_column = param->column;
+        symtable_define(&c->symbols, param_name.start, param_name.length, sym);
+    }
+
+    /* Check function body (body is a NODE_BLOCK -- check stmts without
+     * extra scope push since we already pushed one) */
+    if (node->fn_def.body != NULL) {
+        check_block_stmts(c, node->fn_def.body);
+    }
+
+    /* Check all-paths-return for non-void functions */
+    if (return_type.kind != TYPE_VOID && return_type.kind != TYPE_ERROR) {
+        if (node->fn_def.body == NULL || !all_paths_return(node->fn_def.body)) {
+            type_error(c, node,
+                       "function '%.*s' must return a value on all code paths",
+                       node->fn_def.name.length, node->fn_def.name.start);
+        }
+    }
+
+    /* Pop function scope */
+    symtable_pop_scope(&c->symbols);
+
+    /* Restore previous state */
+    c->current_fn_return = saved_return;
+    c->in_function = saved_in_function;
+
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- If statement type checking ---------- */
+
+static PepperType check_if(Checker* c, ASTNode* node) {
+    /* Check condition -- must be bool */
+    PepperType cond_type = check_node(c, node->if_stmt.condition);
+    if (cond_type.kind != TYPE_BOOL && cond_type.kind != TYPE_ERROR) {
+        type_error(c, node->if_stmt.condition,
+                   "condition must be a bool expression, got %s",
+                   type_name(cond_type.kind));
+    }
+
+    /* Check then block */
+    if (node->if_stmt.then_block != NULL) {
+        symtable_push_scope(&c->symbols);
+        check_block_stmts(c, node->if_stmt.then_block);
+        symtable_pop_scope(&c->symbols);
+    }
+
+    /* Check each esniff */
+    for (int i = 0; i < node->if_stmt.esniff_count; i++) {
+        PepperType esniff_cond = check_node(c, node->if_stmt.esniff_conditions[i]);
+        if (esniff_cond.kind != TYPE_BOOL && esniff_cond.kind != TYPE_ERROR) {
+            type_error(c, node->if_stmt.esniff_conditions[i],
+                       "condition must be a bool expression, got %s",
+                       type_name(esniff_cond.kind));
+        }
+        if (node->if_stmt.esniff_blocks[i] != NULL) {
+            symtable_push_scope(&c->symbols);
+            check_block_stmts(c, node->if_stmt.esniff_blocks[i]);
+            symtable_pop_scope(&c->symbols);
+        }
+    }
+
+    /* Check else block */
+    if (node->if_stmt.else_block != NULL) {
+        symtable_push_scope(&c->symbols);
+        check_block_stmts(c, node->if_stmt.else_block);
+        symtable_pop_scope(&c->symbols);
+    }
+
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Loop range type checking ---------- */
+
+static PepperType check_loop_range(Checker* c, ASTNode* node) {
+    /* Check start and end expressions -- both must be int */
+    PepperType start_type = check_node(c, node->loop_range.start);
+    PepperType end_type = check_node(c, node->loop_range.end);
+
+    if (start_type.kind != TYPE_INT && start_type.kind != TYPE_ERROR) {
+        type_error(c, node->loop_range.start,
+                   "loop range start must be int, got %s",
+                   type_name(start_type.kind));
+    }
+    if (end_type.kind != TYPE_INT && end_type.kind != TYPE_ERROR) {
+        type_error(c, node->loop_range.end,
+                   "loop range end must be int, got %s",
+                   type_name(end_type.kind));
+    }
+
+    /* Push scope for loop body */
+    symtable_push_scope(&c->symbols);
+
+    /* Define loop variable as immutable int */
+    Token var = node->loop_range.var;
+    Symbol* sym = arena_new(c->arena, Symbol, 1);
+    sym->type = TYPE_INT_VAL;
+    sym->is_mutable = false;  /* Loop variable is NOT mutable */
+    sym->decl_line = node->line;
+    sym->decl_column = node->column;
+    symtable_define(&c->symbols, var.start, var.length, sym);
+
+    /* Check loop body (body is a NODE_BLOCK -- stmts without extra scope) */
+    if (node->loop_range.body != NULL) {
+        check_block_stmts(c, node->loop_range.body);
+    }
+
+    /* Pop loop scope */
+    symtable_pop_scope(&c->symbols);
+
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Loop while type checking ---------- */
+
+static PepperType check_loop_while(Checker* c, ASTNode* node) {
+    /* Check condition -- must be bool */
+    PepperType cond_type = check_node(c, node->loop_while.condition);
+    if (cond_type.kind != TYPE_BOOL && cond_type.kind != TYPE_ERROR) {
+        type_error(c, node->loop_while.condition,
+                   "condition must be a bool expression, got %s",
+                   type_name(cond_type.kind));
+    }
+
+    /* Check body */
+    if (node->loop_while.body != NULL) {
+        symtable_push_scope(&c->symbols);
+        check_block_stmts(c, node->loop_while.body);
+        symtable_pop_scope(&c->symbols);
+    }
+
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Return (fetch) type checking ---------- */
+
+static PepperType check_return(Checker* c, ASTNode* node) {
+    /* fetch outside a function is an error */
+    if (!c->in_function) {
+        type_error(c, node, "cannot use 'fetch' outside of a function");
+        return TYPE_VOID_VAL;
+    }
+
+    if (node->return_stmt.value == NULL) {
+        /* Bare fetch (no value) */
+        if (c->current_fn_return.kind != TYPE_VOID &&
+            c->current_fn_return.kind != TYPE_ERROR) {
+            type_error(c, node,
+                       "function expects return type %s, but 'fetch' has no value",
+                       type_name(c->current_fn_return.kind));
+        }
+    } else {
+        /* fetch with value */
+        PepperType value_type = check_node(c, node->return_stmt.value);
+        if (c->current_fn_return.kind == TYPE_VOID) {
+            type_error(c, node, "'fetch' with a value in a void function");
+        } else if (value_type.kind != TYPE_ERROR &&
+                   c->current_fn_return.kind != TYPE_ERROR &&
+                   value_type.kind != c->current_fn_return.kind) {
+            type_error(c, node, "type error: expected %s, got %s",
+                       type_name(c->current_fn_return.kind),
+                       type_name(value_type.kind));
+        }
+    }
+
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- F-string type checking ---------- */
+
+static PepperType check_fstring(Checker* c, ASTNode* node) {
+    /* Type-check all parts. Literal parts are fine.
+     * Expression parts: check each one (any type is valid in interpolation,
+     * but the expression itself must be type-valid). */
+    for (int i = 0; i < node->fstring.part_count; i++) {
+        ASTNode* part = node->fstring.parts[i];
+        if (part != NULL) {
+            check_node(c, part);
+        }
+    }
+    return TYPE_STR_VAL;
+}
+
+/* ---------- Breed definition type checking (minimal for Phase 3) ---------- */
+
+static PepperType check_breed_def(Checker* c, ASTNode* node) {
+    symtable_push_scope(&c->symbols);
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        check_node(c, node->breed_def.members[i]);
     }
     symtable_pop_scope(&c->symbols);
     return TYPE_VOID_VAL;
 }
 
-/* ---------- Program type checking (simple, Plan 01 -- no two-pass) ---------- */
+/* ---------- Program type checking (two-pass) ---------- */
 
 static PepperType check_program(Checker* c, ASTNode* node) {
     symtable_push_scope(&c->symbols);
+
+    /* Pass 1: Collect all function signatures */
+    for (int i = 0; i < node->program.stmt_count; i++) {
+        ASTNode* stmt = node->program.stmts[i];
+        if (stmt != NULL && stmt->type == NODE_FN_DEF) {
+            register_function_signature(c, stmt);
+        }
+    }
+
+    /* Register built-in: bark() accepts any type, returns void */
+    register_builtin_bark(c);
+
+    /* Pass 2: Type-check all statements (including function bodies) */
     for (int i = 0; i < node->program.stmt_count; i++) {
         check_node(c, node->program.stmts[i]);
     }
+
     symtable_pop_scope(&c->symbols);
     return TYPE_VOID_VAL;
 }
@@ -451,18 +862,21 @@ static PepperType check_node(Checker* c, ASTNode* node) {
         case NODE_MUT_DECL:        return check_var_decl(c, node);
         case NODE_ASSIGN:          return check_assign(c, node);
         case NODE_BLOCK:           return check_block(c, node);
+        case NODE_CALL:            return check_call(c, node);
+        case NODE_FN_DEF:          return check_fn_def(c, node);
+        case NODE_IF:              return check_if(c, node);
+        case NODE_LOOP_RANGE:      return check_loop_range(c, node);
+        case NODE_LOOP_WHILE:      return check_loop_while(c, node);
+        case NODE_RETURN:          return check_return(c, node);
+        case NODE_FSTRING:         return check_fstring(c, node);
+        case NODE_BREED_DEF:       return check_breed_def(c, node);
 
-        /* Stubs for nodes handled in Plan 02 */
-        case NODE_IF:
-        case NODE_LOOP_RANGE:
-        case NODE_LOOP_WHILE:
+        /* Nodes that are valid but produce no type */
         case NODE_BREAK:
         case NODE_CONTINUE:
-        case NODE_RETURN:
-        case NODE_FN_DEF:
-        case NODE_BREED_DEF:
-        case NODE_CALL:
-        case NODE_FSTRING:
+            return TYPE_VOID_VAL;
+
+        /* Nodes not yet type-checked (Phase 6+) */
         case NODE_INDEX:
         case NODE_MEMBER:
         case NODE_ARRAY_LITERAL:
