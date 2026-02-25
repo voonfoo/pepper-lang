@@ -1,205 +1,296 @@
 # Project Research Summary
 
-**Project:** Pepper
-**Domain:** Compiled programming language with custom bytecode VM, bootstrapped from C
-**Researched:** 2026-02-24
+**Project:** Pepper v1.1 — Language Completeness
+**Domain:** Custom bytecode compiler + stack-based VM in C17
+**Researched:** 2026-02-26
 **Confidence:** HIGH
 
 ## Executive Summary
 
-Pepper is a statically-typed, indentation-based programming language with dog-themed keywords that compiles to custom bytecode running on a stack-based VM, with the initial compiler and VM bootstrapped from C. This is a well-understood domain with decades of prior art. The recommended approach follows the proven compilation pipeline pattern: Lexer (with INDENT/DEDENT token injection for indentation) -> Recursive Descent Parser (with Pratt parsing for expressions) -> AST -> Type Checker -> Bytecode Compiler -> Stack-Based VM. The entire system should be built in pure C17 with zero external runtime dependencies, using CMake for cross-platform builds, and the Unity framework for testing. Every data structure (hash tables, dynamic arrays, arena allocators, string interning) should be hand-written and purpose-built for compiler workloads.
+Pepper v1.1 adds seven features to an already-working compiler pipeline (lexer -> parser -> type checker -> compiler -> VM): dictionaries, sets, tuples, matrices, default parameters, pattern matching, and single inheritance with virtual dispatch. All four researchers agree that the architecture is sound and the build order is driven by hard infrastructure dependencies, not preference. The single most load-bearing decision is creating a new `ValueTable` with `Value`-keyed hashing before touching dictionaries or sets — the existing `Table` (string-keyed, used by 6+ internal subsystems) must not be modified.
 
-Pepper's genuine differentiators are the combination of Python-like indentation syntax with static typing (only Nim does this well, and Nim compiles to C rather than bytecode) and the dog-themed keyword personality that makes the language memorable and shareable. The multi-pass compilation pipeline (as opposed to clox's single-pass approach) is mandatory because static typing requires a separate type-checking pass with forward reference resolution. Reference counting is the right memory management choice for v1, deferring tracing GC complexity to v2.
+The recommended approach is incremental, dependency-driven delivery: build foundational infrastructure first (`value_hash` + `ValueTable`), then default parameters (isolated, high value), then the four collection types in order (dict -> set -> tuple -> matrix), then breed inheritance, and finally pattern matching last because it benefits from all other features being stable. Each feature touches 4-6 pipeline stages in predictable ways. All three implementation-focused researchers (STACK, ARCHITECTURE, FEATURES) independently converged on the same build order.
 
-The primary risks are: (1) the indentation-based lexer, which is the single hardest parsing challenge and must handle dozens of edge cases before any parser work begins; (2) memory ownership in C, which requires an explicit ownership model (arenas for compiler phases, reference counting for VM runtime objects) decided before the first malloc; and (3) the type checker, which must be designed from the start with error recovery (an "error/poison type" that absorbs cascading errors) to avoid the "one error at a time" anti-pattern that kills developer experience. All three risks are well-documented with known solutions -- they require discipline, not invention.
+The key risks are memory management and type system complexity. Reference counting without cycle detection will leak memory for cross-referencing containers — this is an accepted limitation that must be documented. The type system's `type_name_full` function uses a 256-byte static buffer that will overflow for nested compound types like `{str: [(int, float)]}` and must be fixed before any new compound type is added. Every new `ObjType` added requires updating at minimum three switch statements (`value_print`, `value_to_string`, `obj_free`); compiling with `-Wswitch-enum` enforces this at build time.
+
+---
 
 ## Key Findings
 
-### Recommended Stack
+### From STACK.md: Internal Components and Design Decisions
 
-Pure C17 with zero external runtime dependencies is the correct choice. C17 is supported by all three target compilers (GCC 15, Clang 22, MSVC 2022+), and C23 is too new for cross-platform use. CMake 4.x with Ninja as the build executor provides the best cross-platform build story. Unity (ThrowTheSwitch) v2.6.1 is the right test framework -- it is pure ANSI C, single-file, zero-dependency, and cross-platform (unlike Check which requires fork/POSIX).
+No external dependencies are added in v1.1. All changes are to Pepper's own source. The existing toolchain (C17, CMake, Ninja, Unity, ASan/UBSan) is unchanged and sufficient. The architectural additions are: a new `ValueTable` module (`src/common/value_table.{h,c}`), four new `ObjType` variants (OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX) in `src/vm/object.{h,c}`, nine new opcodes, eight new tokens, and extensions to the type checker's `PepperType` union. The copy-down inheritance pattern from Crafting Interpreters (clox) applies directly to Pepper's existing `ObjClass` design.
 
-**Core technologies:**
-- **C17**: Implementation language -- maximum portability, all compilers support it, zero dependency bootstrap
-- **CMake 4.x + Ninja**: Build system -- de facto standard for cross-platform C, generates native builds for all targets
-- **Unity 2.6.1**: Testing -- pure C, single file, cross-platform, rich assertion macros
-- **clang-format + clang-tidy**: Code quality -- enforce style consistency and catch bugs at source level
-- **ASan + UBSan**: Memory and UB detection -- built into all three compilers, non-negotiable for a C project
-- **No external libraries**: All data structures hand-written (hash tables, dynamic arrays, arenas, string interning) -- this is a compiler, not a web app
+**Core new components:**
+- `value_hash()` in `value.c` — hashes any `Value` for dict/set keys; splitmix64 for int, memcpy-bit-cast for float, cached hash for strings
+- `ValueTable` in `value_table.{h,c}` (new file) — `Value`-keyed open-addressing hash table, parallel to the existing string-keyed `Table`
+- `ObjDict` — wraps `ValueTable`; stores key+value `ElemTypeKind` tags at runtime for defense-in-depth error messages
+- `ObjSet` — wraps `ValueTable` with keys-only storage (sentinel values); shares `value_hash` with dict
+- `ObjTuple` — flat `Value*` array sealed after `OP_TUPLE_NEW`; no DynArray overhead; immutable by construction
+- `ObjMatrix` — flat `double*` row-major array; never `Value*` (halves memory, enables SIMD future)
+- Copy-down inheritance via `OP_INHERIT` — copies parent method TABLE entries (pointers to closures, not closures themselves) into child at class declaration time; zero runtime dispatch overhead
 
-**Critical version requirements:** CMake minimum 3.20 (C17 standard support). GCC 13+ for solid sanitizer support. MSVC requires VS 2019 16.8+ for `/std:c17`.
+**New opcodes (9 total):** `OP_DICT_NEW`, `OP_SET_NEW`, `OP_TUPLE_NEW`, `OP_MATRIX_NEW`, `OP_INHERIT`, `OP_GET_SUPER`, `OP_SUPER_INVOKE`, `OP_IS`, `OP_UNPACK`
 
-### Expected Features
+**Component dependency order (from STACK.md):**
+1. `value_hash()` + `ValueTable` — no deps; foundational
+2. Default parameters — no deps; isolated ObjFunction + VM change
+3. ObjTuple + `OP_TUPLE_NEW` — no deps; simplest new Obj type
+4. ObjDict + `OP_DICT_NEW` — depends on ValueTable
+5. ObjSet + `OP_SET_NEW` — depends on ValueTable; nearly identical to dict
+6. ObjMatrix + `OP_MATRIX_NEW` — no deps; isolated
+7. Pattern matching — benefits from tuple unpack; depends on `OP_IS`
+8. Breed inheritance — most complex; touches most subsystems
 
-**Must have (table stakes -- the language does not work without these):**
-- Full compilation pipeline: lexer, parser, type checker, bytecode compiler, VM
-- Primitive types: `int`, `float`, `bool` (`good`/`bad`), `str`, `none`
-- Variables: `let` (immutable) and `mut` (mutable) bindings with type annotations
-- Control flow: `sniff`/`esniff`/`else` conditionals, `loop` with ranges, `sit` (break), `stay` (continue)
-- Functions: `fn` definitions with typed parameters, `fetch` (return), recursion
-- Output: `bark()` for printing to stdout
-- Basic error messages with line numbers for compile-time and runtime errors
-- Script execution mode: `pepper run file.pepper`
+### From FEATURES.md: What Users Expect
 
-**Should have (differentiators -- what makes someone choose Pepper):**
-- Dog-themed keywords with personality (already designed, zero extra implementation cost)
-- Python-like indentation + static typing (rare combination, genuine differentiator)
-- Excellent error messages with dog personality ("Ruh-roh! Expected int but got str")
-- Arrays/lists with typed syntax (`[int]`)
-- String interpolation (f-string style)
-- Closures / first-class functions
-- `breed` (struct/class) with methods
-- REPL with interactive exploration
-- Type inference for locals (`let x = 5` without annotation)
+All seven features are table stakes for "language completeness." Matrices are the only candidate to defer (P2 vs P1 for everything else).
 
-**Defer (v2+):**
-- Dictionaries/maps, pattern matching, inheritance, generics, interfaces/traits
-- Concurrency/async, macros/metaprogramming, operator overloading
-- Full tracing GC, self-hosting compiler, package manager, IDE plugins
+**Must have (table stakes):**
+- Dict literal `{k: v}`, `d[k]` access, `d[k]=v` mutation, `.has()`, `.remove()`, `.keys()`, `.values()`, `.length()` — dicts are the biggest gap in v1.0
+- Set literal `{v, v}`, `.add()`, `.remove()`, `.has()`, `.length()`, `.union()`, `.intersect()`, `.diff()` — share hash infrastructure with dicts
+- Tuple literal `(a, b, c)`, index access `t[0]`, destructuring `let (x, y) = t`, immutability enforced at both compiler and VM
+- Default trailing parameters `fn f(a: int, b: int = 5)` with compile-time constant defaults for v1.1
+- Pattern matching via extended `sniff` with `case` arms: value patterns, type patterns (`is int`), wildcard `_`, variable binding, guard clauses
+- Breed inheritance `breed Dog extends Animal`, field+method inheritance, method override, `super.method()`, subtype assignment (`let a: Animal = Dog(...)`)
 
-### Architecture Approach
+**Should have (differentiators):**
+- `matrix` built-in type — rare for a small language; dense `double` storage, arithmetic ops, `transpose()`, `rows()`, `cols()`
+- Structural equality for tuples and dicts (`(1, "a") == (1, "a")` is `good`)
+- `value_print` / `value_to_string` for all new types (required for `bark` and f-strings to work)
 
-The architecture follows the standard compiled-language-to-bytecode pipeline used by Java, Python, Lua, and Ruby. Each stage is a pure transformation consuming one IR and producing the next. The project should use a flat `src/` directory (~20 files), with one `.h/.c` pair per major component, enforcing component boundaries at the C include level. The build order follows six layers: Foundation (common types, memory, errors) -> Lexer -> Parser/AST -> Type Checker/Symbol Table -> Bytecode Compiler/Chunks -> VM/Objects/Built-ins.
+**Defer to v2+:**
+- Dict comprehensions, ordered dicts, frozen dicts, user-defined hash protocol for breed instances
+- Nested/structural destructuring patterns (e.g., `case {key: (x, y)}`)
+- Multiple inheritance, abstract methods, exhaustiveness checking in pattern match
+- Sparse matrices, matrix slicing (`m[0:2, 1:3]`)
 
-**Major components:**
-1. **Lexer** -- tokenizes source with INDENT/DEDENT injection for indentation-based scoping; uses Python's offside rule algorithm
-2. **Parser** -- recursive descent with Pratt parsing for expressions; produces AST
-3. **Type Checker** -- two-pass: collect declarations, then check usages; builds hierarchical symbol table with scope chain
-4. **Bytecode Compiler** -- walks annotated AST, emits instructions into Chunk structures; manages constant pool and local variable slot assignments
-5. **Virtual Machine** -- stack-based execution with separate value stack and call frame stack; tagged union value representation; switch-dispatch loop
-6. **Error Reporter** -- shared across all phases; accumulates errors for batch reporting with source context
+### From ARCHITECTURE.md: Module-by-Module Changes
 
-### Critical Pitfalls
+Every v1.1 feature touches 4-6 pipeline stages. The integration is symmetric: dict/set/tuple/pattern-matching touch all five stages; matrices skip the lexer; default params and breed inheritance modify existing stages rather than adding new ones. The `value_hash` function is the single critical shared dependency.
 
-1. **Indentation lexer edge cases** -- The lexer must handle blank lines, comment-only lines, EOF-triggered DEDENT, continuation lines inside brackets, mixed tabs/spaces (reject them), and files without trailing newlines. Study Python's lexical analysis spec. Build 30+ edge case tests before writing the parser. This is the single most likely source of cascading failures.
+**Integration map (X = new code, M = modification):**
 
-2. **Memory ownership chaos in C** -- Every heap allocation needs a clear owner. Use arena allocation for compiler phases (allocate during phase, free entire arena at phase end) and reference counting for VM runtime objects. Decide the ownership model before the first malloc. Run ASan and Valgrind in CI from day one.
+```
+                   Lexer  Parser  Checker  Compiler  VM/Objects
+Dictionaries         X       X       X        X         X
+Sets                 X       X       X        X         X
+Tuples               X       X       X        X         X
+Matrices             -       X       X        X         X
+Default Params       -       M       M        M         M
+Pattern Matching     X       X       X        X         X
+Breed Inheritance    X       M       M        M         M
+```
 
-3. **Type checker that stops at first error** -- Design an "error/poison type" from the start that propagates without generating further errors. Record all errors, report all at once. Limit cascading by not re-reporting errors for previously-unresolved identifiers. This is core usability, not polish.
+**Key architectural decisions:**
+- `OP_INVOKE` must be refactored from an if/else chain to a `switch (OBJ_TYPE(receiver))` — the current 3-way dispatch grows to 7+ types
+- `types_assignable(target, source)` is a new function distinct from `types_equal` — handles breed subtyping (Dog is assignable to Animal)
+- Pattern match compilation uses sequential cascading jumps (same as existing `sniff`/`esniff`), not decision trees
+- Default params fill at call site (compiler emits defaults); `OP_CALL` arg_count always equals function arity
 
-4. **Conflating data stack and call stack in VM** -- Use two separate stacks from the start: a value/operand stack and a call frame stack. Native/intrinsic functions must never call back into the VM interpreter loop. Retrofitting separate stacks is effectively a VM rewrite.
+**Five architecture anti-patterns to explicitly avoid:**
+1. Reusing existing `Table` for user dict (string-key-only; breaks non-string keys)
+2. Implementing sets as dicts with dummy values (conflates API, wastes memory per entry)
+3. VM-side default parameter filling (breaks simple call convention; use call-site filling instead)
+4. Deep-copying closures in `OP_INHERIT` (breaks upvalue sharing; copy TABLE entries, not closures)
+5. Matrix as array-of-arrays (pointer chasing, cache-hostile; use flat `double*`)
 
-5. **Fixed-size VM stack without overflow checking** -- Check bounds on every push and every call frame allocation. Emit a clear runtime error ("stack overflow at line X") instead of silently corrupting memory. Initialize stack memory to sentinel values in debug mode.
+### From PITFALLS.md: Critical Risks
+
+**Critical pitfalls (cause rewrites or memory corruption if missed):**
+
+1. **Reusing existing `Table` for user dict** — `Table` only accepts `const char*` keys. Using it for dicts requires serializing int/float/bool keys to strings, which breaks equality semantics. Build a separate `ValueTable` before any dict opcode work. This is the most common mistake in clox-derived dict implementations.
+
+2. **Missing retain/release inside container operations** — Every insert must `obj_retain`, every remove must `obj_release`, every overwrite must release old + retain new. The existing `ObjArray` has this bug too (no retain on element push). Must write `value_retain`/`value_release` helpers and fix `ObjArray` as part of v1.1.
+
+3. **Reference counting cycles** — Accepted limitation. When freeing `ObjDict`, iterate entries and `obj_release` each contained Obj. Non-cyclic nesting (the common case) frees correctly. Cycles leak. Document it.
+
+4. **`type_name_full` 256-byte buffer overflow** — Nested types like `{str: [(int, float)]}` overflow the static buffer. Fix with a dynamically growing `StringBuffer` before adding any new `PepperTypeKind`.
+
+5. **`OP_METHOD` emitted before `OP_INHERIT`** — If subclass methods are compiled before `OP_INHERIT` copies parent methods, the inherited methods overwrite the overrides. Emit `OP_INHERIT` first, then `OP_METHOD`.
+
+**Moderate pitfalls (cause bugs, recoverable):**
+
+- `values_equal` not updated for new container types — tuples and dicts require structural equality, not pointer equality
+- `value_print` / `value_to_string` / `obj_free` switch statements missing new ObjType cases — compile with `-Wswitch-enum` to catch at build time
+- Tuple immutability enforced at only one layer — must reject mutation at BOTH type checker (compile error) and VM (`OP_INDEX_SET` runtime error)
+- Hash function quality for int/float keys — FNV-1a on raw integer bytes clusters on sequential keys; use splitmix64 for ints
+- `super` keyword requires upvalue trick — store superclass as synthetic local variable captured by method closures; without this, `super.method()` resolves the wrong class
+- Global `breed_registry` in compiler is a linked list — replace with a `Table` for O(1) lookup and proper cleanup
+- Existing `Obj*` linked list uses O(n) removal — add `Obj* prev` for doubly-linked O(1) removal before adding many small container objects
+
+---
+
+## Infrastructure Needed
+
+Shared infrastructure that multiple features depend on — build before the features that need them:
+
+| Infrastructure | Needed By | Location |
+|----------------|-----------|----------|
+| `value_hash(Value)` | Dict, Set, Tuple-as-dict-key | `src/vm/value.{h,c}` |
+| `ValueTable` (Value-keyed hash table) | Dict, Set | `src/common/value_table.{h,c}` (new) |
+| `value_retain` / `value_release` helpers | All containers, ObjArray fix | `src/vm/value.{h,c}` |
+| `type_name_full` dynamic buffer fix | All new compound types in checker | `src/checker/checker.c` |
+| `types_assignable()` (subtype check) | Inheritance, Pattern Matching type arms | `src/checker/checker.c` |
+| `OP_INVOKE` refactor to switch-on-ObjType | Dict, Set, Tuple, Matrix methods | `src/vm/vm.c` |
+| `ElemTypeKind` extension (ELEM_DICT, ELEM_SET, ELEM_TUPLE, ELEM_MATRIX) | Arrays containing new types | `src/vm/object.h` |
+| `-Wswitch-enum` compiler flag | All new ObjType additions | `CMakeLists.txt` |
+| `ObjClass.parent` pointer | Inheritance, Pattern Matching type arms | `src/vm/object.h` |
+| `ObjArray` retain/release fix | Arrays of new types (latent bug today) | `src/vm/object.c` |
+
+---
+
+## Build Order Consensus
+
+All four researchers agree on this dependency-driven order:
+
+1. **`value_hash` + `ValueTable` infrastructure** — blocking dependency for dict and set; must come first
+2. **Default parameters** — fully independent, high user value, easiest win; do in parallel with infrastructure
+3. **Dictionaries** — highest-demand feature; requires ValueTable
+4. **Sets** — share dict's hash infrastructure; nearly free once dict is done
+5. **Tuples** — independent of hash infra; moderate checker complexity for per-position types
+6. **Matrices** — most self-contained; no downstream dependencies; P2 (deferrable)
+7. **Breed inheritance** — before pattern matching so type-based `case Dog:` arms are available
+8. **Pattern matching** — last; benefits from all other features being stable; highest interference risk
+
+---
+
+## Critical Decisions
+
+Decisions that must be made during planning before implementation begins:
+
+| Decision | Options | Recommendation |
+|----------|---------|---------------|
+| Default param filling location | (A) Call-site: compiler emits defaults | (A) Call-site — keeps OP_CALL arg_count always == arity; simpler VM |
+| | (B) VM-side: ObjFunction stores defaults, VM fills at call time | ARCHITECTURE.md explicitly lists (B) as an anti-pattern |
+| Dict/set literal disambiguation | `{}` = empty dict; `{1, 2}` = set; `{"a": 1}` = dict | Agreed across all files; empty set requires `set[T]()` syntax |
+| Pattern match arm syntax | `case x:` (colon, consistent with Pepper blocks) | ARCHITECTURE.md recommends `:` for block consistency |
+| | `case x =>` (arrow, distinct from assignment) | STACK.md shows `=>` in examples — pick ONE before Phase 6 |
+| Matrix indexing | `m[r, c]` (requires parser change for comma-in-index) | Start with `m.get(r, c)` method; add dedicated syntax only if profiling demands |
+| | `m.get(r, c)` method dispatch (reuses OP_INVOKE) | |
+| Tuple hashability | Tuples are hashable if all elements hashable (enables tuple as dict key) | Yes — both STACK.md and ARCHITECTURE.md agree |
+| Breed instance equality | Pointer identity (two Dog instances with same fields are not equal) | Yes — structural equality for instances is explicitly out of scope |
+| Copy-down vs MRO | Copy-down (clox pattern) | Unanimous; MRO only if multiple inheritance added (explicitly out of scope) |
+
+---
+
+## Risk Areas
+
+| Risk | Severity | Phase | Mitigation |
+|------|----------|-------|------------|
+| Reusing `Table` for dict keys | CRITICAL | Dict | New `ValueTable` before any dict opcodes |
+| Missing retain/release in containers | CRITICAL | All containers | `value_retain`/`value_release` helpers; ObjArray audit |
+| `type_name_full` buffer overflow | CRITICAL | Any new compound type | Fix to dynamic buffer before Phase 2 |
+| `OP_METHOD` before `OP_INHERIT` ordering | CRITICAL | Inheritance | Emit `OP_INHERIT` first in breed compilation |
+| Ref counting cycles (accepted) | HIGH | All containers | Document; ensure non-cyclic frees correctly |
+| `values_equal` not updated for new types | HIGH | Each container | Update immediately when adding each ObjType |
+| Pattern match code size explosion | HIGH | Pattern matching | Sequential jumps only; no decision trees in v1.1 |
+| `super` upvalue trick missed | HIGH | Inheritance | Synthetic local `"super"` captured by method closures |
+| Hash clustering for sequential int keys | MEDIUM | Dict/Set | Use splitmix64 for ints, not raw FNV-1a on bytes |
+| `OP_INVOKE` dispatch chain becomes unwieldy | MEDIUM | Dict (first container) | Refactor to switch-on-ObjType when adding first new container |
+| `value_print`/`obj_free` switch missing cases | MEDIUM | Each new ObjType | `-Wswitch-enum` flag; treat "can be printed" as done-condition |
+| Matrices: row-major vs column-major mismatch | LOW | Matrix | Document `data[row * cols + col]` invariant; bound-check all access |
+
+---
 
 ## Implications for Roadmap
 
-Based on combined research, the project has a clear dependency chain that dictates phase ordering. The compilation pipeline is strictly sequential, and each phase depends on the previous one working correctly.
+Based on research, suggested phase structure:
 
-### Phase 1: Project Foundation and Lexer
+### Phase 1: Foundation Infrastructure + Default Parameters
+**Rationale:** `value_hash` and `ValueTable` are blocking dependencies for dict and set. The type system buffer fix and retain/release helpers unblock all compound types. Default parameters are fully independent and high value — no reason to delay while building infrastructure.
+**Delivers:** `value_hash()`, `ValueTable`, `value_retain`/`value_release` helpers, `type_name_full` dynamic buffer, `ObjArray` element retain/release fix, `breed_registry` Table replacement, `-Wswitch-enum` in CMake, full default parameter support (parser, checker, compiler, VM).
+**Avoids:** Pitfall 1 (Table reuse), Pitfall 2 (missing retain/release), Pitfall 4 (type_name_full overflow).
 
-**Rationale:** Nothing works without the build system and the lexer. The indentation-based lexer is the single hardest front-end challenge and must be rock-solid before parser work begins. Memory model and error infrastructure must be established from the start because retrofitting either is extremely painful.
-**Delivers:** Cross-platform build system (CMake + Ninja), test infrastructure (Unity + CTest), core data structures (dynamic arrays, hash tables, arena allocator), string interning, error reporting framework, and a fully-tested lexer with INDENT/DEDENT token injection handling all edge cases.
-**Addresses features:** Build system setup, dog-themed token recognition, indentation handling
-**Avoids pitfalls:** Indentation lexer edge cases (Pitfall 1), memory ownership chaos (Pitfall 6), no test suite from the start
+### Phase 2: Dictionaries and Sets
+**Rationale:** Dicts are the highest-priority missing feature in v1.0. Sets share the same hash infrastructure and are nearly free once dicts are done. Both should land together.
+**Delivers:** Full dict and set types with literal syntax, indexing, all methods, type checker support, new opcodes, `OP_INVOKE` refactored to switch, structural equality, print support.
+**Uses:** `ValueTable` and `value_hash` from Phase 1.
+**Avoids:** Pitfall 10 (`values_equal` for new types), Pitfall 11 (`value_print` for new types), Pitfall 13 (`OP_INVOKE` dispatch refactor).
 
-### Phase 2: Parser and Type Checker
+### Phase 3: Tuples
+**Rationale:** Independent of dict/set hash infrastructure. Simpler to implement (flat `Value*` array, no hash table). Must precede pattern matching because `OP_UNPACK` is used in tuple destructuring match arms.
+**Delivers:** Immutable tuple type with literal syntax, index access, destructuring assignment `let (x, y) = t`, structural equality, `OP_TUPLE_NEW`, `OP_UNPACK`, per-position type representation in checker.
+**Avoids:** Pitfall 12 (immutability at both checker and VM layers).
 
-**Rationale:** The parser consumes lexer output and produces the AST, which the type checker annotates. These two components form the entire front-end. The type checker is mandatory for Pepper (unlike dynamically-typed Lox) because static types require a separate pass with forward reference resolution. The type checker must have error recovery designed in from the start.
-**Delivers:** Recursive descent parser with Pratt parsing for expressions, AST node definitions, type representation, hierarchical symbol table with scope chain, two-pass type checker (collect declarations, then check usages) with error/poison type for recovery.
-**Addresses features:** All grammar constructs (variables, functions, control flow, expressions), static type checking, type annotations, type errors at compile time
-**Avoids pitfalls:** Type checker stops at first error (Pitfall 4), mixing indentation logic into parser (anti-pattern 2), skipping AST / single-pass compilation (anti-pattern 1)
+### Phase 4: Matrices
+**Rationale:** Most self-contained feature. No downstream dependencies. Deferrable (P2 feature) if schedule pressure hits — it is the cleanest cut point in the roadmap.
+**Delivers:** `matrix` type with flat `double*` row-major storage, literal construction, `m.get(r, c)` / `m.set(r, c, v)`, arithmetic operators (`+`, `-`, `*` element-wise and matrix multiply), `transpose()`, `rows()`, `cols()`.
+**Avoids:** Pitfall 9 (row-major consistency, no `float**`, use `double` not `float32`).
 
-### Phase 3: Bytecode Compiler
+### Phase 5: Breed Inheritance
+**Rationale:** Before pattern matching so type-based `case Dog:` arms work. Touches the most existing subsystems but patterns are well-documented (clox). Deserves its own phase because it modifies subtyping logic in ways that interact with pattern matching.
+**Delivers:** `extends` syntax, copy-down method inheritance, field inheritance (parent fields first), method override, `super.method()` via upvalue trick, `types_assignable()` subtype checking, `OP_INHERIT`, `OP_GET_SUPER`, `OP_SUPER_INVOKE`.
+**Avoids:** Pitfall 5 (`OP_METHOD` before `OP_INHERIT`), Pitfall 17 (`super` upvalue trick), Pitfall 6 (vtable — intentionally deferred).
 
-**Rationale:** With a typed AST in hand, the compiler can emit bytecode. The bytecode format must include versioning, a constant pool, and source line mapping from the start. Consider a simple linearized IR between AST and bytecode to keep the emitter maintainable and enable future optimization passes.
-**Delivers:** Opcode definition, bytecode chunk format (with version header, constant pool, line number table), bytecode compiler that walks annotated AST and emits instructions, bytecode disassembler for debugging.
-**Addresses features:** Bytecode generation for all language constructs, constant pool management, local variable slot assignment
-**Avoids pitfalls:** No bytecode versioning/debug info (Pitfall 7), no IR between AST and bytecode (Pitfall 2), constant pool overflow (plan for OP_CONSTANT_LONG)
-
-### Phase 4: Virtual Machine and Core Runtime
-
-**Rationale:** The VM is the execution engine. It must have separate value and call frame stacks from the start, overflow checking on every operation, and a tagged union value representation. This phase produces the first end-to-end "hello world" -- connecting the entire pipeline from source to execution.
-**Delivers:** Stack-based VM with fetch-decode-execute loop, separate value stack and call frame stack, tagged union values for primitives, heap-allocated objects (strings), reference counting for memory management, `bark()` built-in, script execution mode (`pepper run file.pepper`).
-**Addresses features:** VM execution, primitive types (int, float, bool, str), variables (let, mut), `bark()` output, script execution, basic runtime error messages with stack traces
-**Avoids pitfalls:** Conflated data/call stacks (Pitfall 3), fixed-size stack without overflow checking (Pitfall 5), memory management without ownership model (Pitfall 6)
-
-### Phase 5: Control Flow, Functions, and Language Completeness
-
-**Rationale:** With the basic pipeline proven end-to-end, this phase adds all remaining P1 (table-stakes) language features. Control flow requires jump instructions in bytecode. Functions require call frames, parameter passing, and return values. This phase delivers a language that can compile the FizzBuzz example from PROJECT.md.
-**Delivers:** Conditionals (`sniff`/`esniff`/`else`), loops (`loop` with ranges, `sit`, `stay`), functions (`fn` with typed parameters, `fetch`), recursion, compound expressions.
-**Addresses features:** All P1 control flow, all P1 function features, the FizzBuzz benchmark program
-**Avoids pitfalls:** Zero-argument function handling, variable shadowing in nested scopes, temporary value cleanup on stack
-
-### Phase 6: Collections, Closures, and Breed
-
-**Rationale:** These are the P2 features that make the language usable for real programs beyond toy examples. Arrays require the reference counting system to be solid. Closures require upvalue tracking (well-documented in Crafting Interpreters ch. 25). `breed` requires hash tables for field storage. These all depend on the core pipeline being stable.
-**Delivers:** Arrays/lists with typed syntax, string operations and interpolation, closures with upvalue capture, `breed` (struct) with fields and methods, type inference for locals.
-**Addresses features:** Arrays, string interpolation, closures, breed, type inference for locals
-**Avoids pitfalls:** Reference cycle leaks (known limitation for v1, document it), string concatenation performance (use builder pattern)
-
-### Phase 7: Module System, Standard Library, and Polish
-
-**Rationale:** The module system (`retrieve`) requires file I/O in the compiler and separate compilation per module. The standard library requires the module system. REPL requires the entire pipeline working. Quality error messages are a cross-cutting improvement best done after all features exist. This is the launch-readiness phase.
-**Delivers:** Module system (`retrieve` for importing Pepper files), standard library modules (`math`, `str`, `io`), REPL, Elm/Rust-quality error messages with dog personality, "did you mean?" suggestions, input from stdin, basic file I/O.
-**Addresses features:** Module system, standard library, REPL, quality error messages, input, file I/O, default parameter values
-**Avoids pitfalls:** Circular import resolution, inconsistent behavior between REPL and file execution, dog-themed keyword confusion in error messages
+### Phase 6: Pattern Matching
+**Rationale:** Last because it benefits from all other features being stable: tuple destructuring in arms, type-based arms using the breed hierarchy, value patterns using equality infrastructure. Modifying the core conditional compilation path carries the highest interference risk.
+**Delivers:** Extended `sniff` with `case` arms; value patterns, type patterns (`is int`, `is Dog`), wildcard `_`, variable binding, guard clauses; `OP_IS`, cascading jump compilation strategy.
+**Avoids:** Pitfall 7 (sequential jump chains, not decision trees; no nested destructuring in v1.1).
 
 ### Phase Ordering Rationale
 
-- **Phases 1-4 form the critical path** to a working "hello world" and must be sequential -- each layer depends on the previous.
-- **Phase 5 is separated from Phase 4** because the VM and core runtime should be proven working with simple expressions before adding the complexity of jumps, calls, and frames.
-- **Phase 6 groups features by shared infrastructure** -- arrays, closures, and breeds all depend on solid reference counting and hash tables.
-- **Phase 7 is last because modules, stdlib, and REPL all require the entire pipeline** to be feature-complete.
-- **Error message quality is invested incrementally** -- basic errors from Phase 1, improving through every phase, with a dedicated polish pass in Phase 7.
+- **Infrastructure first** — `value_hash` is a hard dependency for dict/set; type system fixes unblock all compound types.
+- **Default params in Phase 1** — fully isolated, high value, no reason to delay.
+- **Dicts before sets** — sets reuse dict hash infrastructure and are nearly free in sequence.
+- **Tuples before pattern matching** — `OP_UNPACK` is used in tuple destructuring match arms.
+- **Inheritance before pattern matching** — `case Dog:` type patterns require the breed hierarchy.
+- **Pattern matching last** — highest interference risk; benefits from all other features being stable.
+- **Matrices as the deferral point** — only P2 feature; cleanest cut if schedule pressure appears.
 
 ### Research Flags
 
-Phases likely needing deeper research during planning:
-- **Phase 1 (Lexer):** The indentation lexer has known complexity. Study Python's lexical analysis spec in detail. Plan for 30+ edge case tests. Consider the CPython tokenizer source as reference.
-- **Phase 2 (Type Checker):** Type checking with error recovery and forward references is non-trivial. Research how Elm and Rust handle error propagation in their type checkers. The two-pass approach (collect then check) needs careful design.
-- **Phase 3 (Bytecode Compiler):** The IR design decision (whether to insert a linearized IR between AST and bytecode) needs evaluation. Starting without IR is acceptable if the emitter stays under 500 lines; plan the boundary for when complexity grows.
-- **Phase 6 (Closures):** Upvalue tracking is well-documented but subtle. Crafting Interpreters ch. 25 is the authoritative reference.
+Phases with well-documented patterns (skip deeper research):
+- **Phase 1 (Foundation + Default Params):** All design decisions fully specified across all four research files. `ValueTable` mirrors existing `Table` design exactly. Default param strategy is resolved (call-site filling).
+- **Phase 2 (Dict/Set):** ObjDict and ObjSet structs, opcodes, and method APIs are fully specified in STACK.md and ARCHITECTURE.md.
+- **Phase 3 (Tuples):** Design is straightforward and fully specified. `OP_UNPACK` VM handler has sample code in STACK.md.
+- **Phase 4 (Matrices):** Most self-contained. Row-major `double*` design fully specified.
+- **Phase 5 (Inheritance):** Copy-down pattern from Crafting Interpreters applies directly. `OP_INHERIT` VM handler has sample code in STACK.md.
 
-Phases with standard patterns (skip deeper research):
-- **Phase 4 (VM):** Stack-based bytecode VMs are thoroughly documented. Crafting Interpreters provides a near-complete reference implementation. Follow the pattern.
-- **Phase 5 (Control Flow / Functions):** Jump instructions and call frames are standard compiler patterns with no ambiguity in implementation.
+Phases likely needing targeted research during planning:
+- **Phase 6 (Pattern Matching):** The disambiguation between existing `sniff` (if-statement) and new pattern-match `sniff` (case arms) is the trickiest parser design problem. Syntax for arms (`case x:` vs `case x =>`) must be decided. Interaction between type patterns and multi-level breed inheritance needs validation. The parser look-ahead strategy for disambiguation needs a concrete design.
+
+---
 
 ## Confidence Assessment
 
 | Area | Confidence | Notes |
 |------|------------|-------|
-| Stack | HIGH | All tools verified with current versions. C17 + CMake + Unity is a proven combination. Zero ambiguity in technology choices. |
-| Features | HIGH | Well-established domain with decades of prior art (Lox, Lua, Nim, Wren). Feature priorities are clear. MVP definition is concrete (FizzBuzz example). |
-| Architecture | HIGH | The pipeline pattern (Lexer -> Parser -> Type Checker -> Compiler -> VM) is the industry standard. Source material includes Crafting Interpreters, CPython internals, and academic papers. |
-| Pitfalls | HIGH | Every pitfall identified has been encountered and documented by multiple compiler projects. Prevention strategies are proven. The "Every VM tutorial" gist and Crafting Interpreters cover the critical ones. |
+| Stack | HIGH | All design decisions verified against Pepper source code directly. No external libraries. Implementation strategies fully specified with sample C code. |
+| Features | HIGH | Well-established domain with strong prior art (Python, Nim, clox). Feature APIs fully defined. Only open question is matrix indexing syntax (start with methods). |
+| Architecture | HIGH | Pepper source was directly analyzed by all researchers. Module-by-module change lists are specific. Build order cross-validated across all four files. |
+| Pitfalls | HIGH | Pitfalls are specific to Pepper's architecture. PITFALLS.md identifies exact function names and line numbers in Pepper's source where each issue lives. |
 
 **Overall confidence:** HIGH
 
-This is a well-trodden domain. The fundamental patterns are proven across hundreds of language implementations. The risk is not in choosing the wrong approach -- it is in execution discipline: following through on the ownership model, writing tests from day one, handling edge cases in the lexer, and designing error recovery into the type checker.
-
 ### Gaps to Address
 
-- **IR design between AST and bytecode:** Research recommends it but the exact format is not specified. Decision can be deferred to Phase 3 planning -- start without IR if the emitter stays simple, introduce it when complexity demands.
-- **Reference counting cycle handling:** Known limitation for v1 (cycles will leak). Document which language constructs can create cycles (closures capturing each other, circular breed references) and whether to warn users or defer entirely.
-- **Exact bytecode instruction set:** The opcode set needs detailed design during Phase 3. Start with the clox instruction set as a baseline and extend for static types, ranges, and indentation-related constructs.
-- **Module compilation model:** Whether modules compile independently or as part of a single compilation unit affects architecture. Decide during Phase 7 planning.
-- **REPL compilation strategy:** Compiling expressions on-the-fly in a bytecode-compiled language requires wrapping each input in a compilation unit. The exact approach (re-compile global scope vs incremental) needs design during Phase 7.
+- **Pattern match arm syntax:** ARCHITECTURE.md recommends `:` (block consistency), STACK.md shows `=>` in examples. Must pick one before Phase 6 planning.
+- **Default param disagreement:** STACK.md recommends VM-side filling; ARCHITECTURE.md explicitly lists it as an anti-pattern. Call-site filling is the correct choice — it keeps `OP_CALL arg_count == arity` invariant intact.
+- **Matrix indexing syntax:** `m[r, c]` vs `m.get(r, c)`. Both researchers recommend starting with methods. Validate this is acceptable to users before Phase 4.
+- **ObjArray retain/release:** Latent bug in v1.0 that v1.1 makes critical. Must be audited and fixed in Phase 1 before adding new container types that can be stored in arrays.
+- **Ref counting cycles:** Accepted limitation. Must be documented in user-facing docs and in code comments on all container `obj_free` implementations before v1.1 ships.
+
+---
 
 ## Sources
 
 ### Primary (HIGH confidence)
-- [Crafting Interpreters](https://craftinginterpreters.com/) -- bytecode VM architecture, Pratt parsing, closures, garbage collection
-- [Python 3 Lexical Analysis Specification](https://docs.python.org/3/reference/lexical_analysis.html) -- authoritative reference for indentation-based lexing
-- [Every VM tutorial you ever studied is wrong (GitHub Gist)](https://gist.github.com/o11c/6b08643335388bbab0228db763f99219) -- VM design pitfalls, stack separation
-- [CMake Official Documentation](https://cmake.org/download/) -- CMake 4.2.3 verified as latest stable
-- [ThrowTheSwitch Unity v2.6.1](https://github.com/ThrowTheSwitch/Unity/releases) -- test framework verified
-- [GCC 15 Release Series](https://gcc.gnu.org/gcc-15/) -- compiler version verified
-- [Clang/LLVM 22.1.0](https://github.com/llvm/llvm-project/releases) -- compiler version verified
-- [MSVC C17 Support Documentation](https://learn.microsoft.com/en-us/cpp/overview/install-c17-support) -- Windows compiler constraints verified
-- [Elm - Compiler Errors for Humans](https://elm-lang.org/news/compiler-errors-for-humans) -- error message quality standard
+- Pepper v1.0 source code — direct analysis of all pipeline stages; all design decisions verified against actual code
+- [Crafting Interpreters — Hash Tables](https://craftinginterpreters.com/hash-tables.html) — open addressing, FNV-1a, load factor, tombstone handling
+- [Crafting Interpreters — Superclasses](https://craftinginterpreters.com/superclasses.html) — copy-down inheritance, OP_INHERIT, super variable as upvalue
+- [Crafting Interpreters — Inheritance](https://craftinginterpreters.com/inheritance.html) — breed declaration syntax and method resolution
+- [CPython dict implementation](https://github.com/python/cpython/blob/main/Objects/dictobject.c) — Value-keyed hash table design
+- [CPython Garbage Collector Design](https://devguide.python.org/garbage_collector/) — reference counting + cycle detection for containers
+- [Maranget 2008 — Compiling pattern matching to good decision trees](https://www.cs.tufts.edu/~nr/cs257/archive/luc-maranget/jun08.pdf) — code size tradeoffs for sequential vs decision tree compilation
 
 ### Secondary (MEDIUM confidence)
-- [Register-Based vs Stack-Based VMs (Simek 2025)](https://onlinelibrary.wiley.com/doi/full/10.1002/spe.70014) -- stack-based VMs execute ~47% more instructions but are dramatically simpler to compile to
-- [Principled Parsing for Indentation-Sensitive Languages](https://michaeldadams.org/papers/layout_parsing/) -- academic treatment of offside rule
-- [CPython Compiler Architecture](https://tenthousandmeters.com/blog/python-behind-the-scenes-2-how-the-cpython-compiler-works/) -- multi-pass compilation with symbol table
-- [Pratt Parsers: Expression Parsing Made Easy (Bob Nystrom)](https://journal.stuffwithstuff.com/2011/03/19/pratt-parsers-expression-parsing-made-easy/) -- Pratt parsing reference
-- [Bytecode Patterns - Game Programming Patterns](https://gameprogrammingpatterns.com/bytecode.html) -- practical bytecode design
-- [Automatic Syntax Error Recovery (Laurence Tratt)](https://tratt.net/laurie/blog/2020/automatic_syntax_error_recovery.html) -- parser error recovery
-
-### Tertiary (LOW confidence)
-- [awesome-compilers on GitHub](https://github.com/aalhour/awesome-compilers) -- ecosystem survey, curated list
-- [Programming Language Platform Growth (SlideShare)](https://www.slideshare.net/EdBurns6/programming-language-platform-growth-table-stakes-or-deal-makes-123500038) -- feature criticality framework
+- [Virtual method table — Wikipedia](https://en.wikipedia.org/wiki/Virtual_method_table) — vtable vs copy-down tradeoffs
+- [Row-Major vs Column-Major Performance (Modular)](https://www.modular.com/blog/row-major-vs-column-major-matrices-a-performance-analysis-in-mojo-and-numpy) — matrix layout performance
+- [PEP 671 — Late-bound function argument defaults](https://peps.python.org/pep-0671/) — call-time vs define-time default evaluation
+- [DockYard — Pattern matching at the bytecode level](https://dockyard.com/blog/2018/02/27/what-efficient-pattern-matching-looks-like-at-the-bytecode-level) — BEAM VM compilation strategy reference
 
 ---
-*Research completed: 2026-02-24*
+
+*Research completed: 2026-02-26*
 *Ready for roadmap: yes*

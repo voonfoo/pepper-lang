@@ -1,339 +1,516 @@
-# Pitfalls Research
+# Domain Pitfalls
 
-**Domain:** Compiled programming language with custom bytecode VM, bootstrapped from C
-**Project:** Pepper -- statically-typed, indentation-based, dog-themed keywords
-**Researched:** 2026-02-24
-**Confidence:** HIGH (well-documented domain with decades of compiler engineering literature)
+**Domain:** Adding compound data structures, pattern matching, default parameters, and breed inheritance to an existing C bytecode compiler and VM
+**Project:** Pepper v1.1 -- Language Completeness milestone
+**Researched:** 2026-02-26
+**Confidence:** HIGH (Pepper codebase fully inspected; pitfalls verified against Crafting Interpreters, Maranget's pattern matching research, CPython GC design docs, and interpreter implementation guides)
+
+**Context:** Pepper v1.0 ships with a working pipeline (lexer -> parser -> type checker -> compiler -> VM) in ~21k lines of C. The existing architecture uses: tagged union Values (`VAL_BOOL`, `VAL_INT`, `VAL_FLOAT`, `VAL_OBJ`), reference counting for heap objects via `Obj` base struct, FNV-1a hashed `Table` with string keys and `void*` values, `ObjClass`/`ObjInstance` with `Table`-based method and field storage, and an AST-walking bytecode compiler with no IR. All pitfalls below are specific to adding v1.1 features to THIS existing architecture.
 
 ---
 
 ## Critical Pitfalls
 
-These are mistakes that cause rewrites, architectural dead ends, or project abandonment. Each one has ended real language projects.
+Mistakes that cause rewrites, memory corruption, or architectural dead ends when adding these features.
 
 ---
 
-### Pitfall 1: Indentation Lexer That Cannot Handle Edge Cases
+### Pitfall 1: Reusing the Existing Table for Dictionary Without Generalizing Key Types
 
 **What goes wrong:**
-The lexer emits INDENT/DEDENT tokens correctly for simple cases but fails on mixed tabs/spaces, blank lines within blocks, continuation lines, comments at various indentation levels, or files that do not end with a newline. These edge cases cause cascading parse errors that make the language unusable for real programs.
+Pepper's `Table` (in `src/common/table.h`) only supports `const char*` keys. Attempting to build user-facing dictionaries on top of this table means dictionaries can only have string keys, or the developer must hack around the limitation by serializing non-string keys to strings (e.g., converting `int` keys to their string representation before hashing). This serialization approach is fragile, slow, and breaks equality semantics: `{1: "a"}` would require converting `1` to `"1"` internally, and two integers that are equal might produce different serializations.
 
 **Why it happens:**
-Indentation-based lexing is not context-free -- it requires maintaining a stack of indentation levels. Developers prototype with simple "count leading spaces" logic and never formalize the algorithm. Python's own lexer spec is deceptively complex: before the first line, a zero is pushed on the stack; blank lines are ignored for indentation purposes; continuation lines (explicit via backslash, implicit inside brackets) bypass indentation entirely. Most toy implementations miss half of these rules.
+The existing Table was designed for internal interpreter use (globals, methods, fields, interning) where keys are always `ObjString*` or `const char*`. Developers reuse it because "it already works" rather than designing a proper Value-keyed hash table. This is the single most common mistake in clox-derived language implementations when adding dictionaries.
 
-**How to avoid:**
-- Study Python's lexical analysis specification (https://docs.python.org/3/reference/lexical_analysis.html) as the reference implementation for indentation-based lexing
-- Implement the indentation stack algorithm faithfully: push on increase, pop (emitting DEDENT for each level) on decrease, error on mismatch
-- Decide early: tabs only, spaces only, or reject mixed (Python 3 rejects mixed -- follow this precedent)
-- Handle these edge cases from day one: blank lines, comment-only lines, EOF requiring final DEDENT emissions, lines inside parentheses/brackets ignoring indentation
-- Build a dedicated test suite of 30+ edge cases before writing the parser
+**Consequences:**
+- Dictionaries limited to string keys only (unacceptable for a general-purpose language)
+- Or: serialization-based hacks that break `values_equal()` semantics and cost O(n) per lookup on key conversion
+- Or: a complete rewrite of the Table mid-project when the limitation becomes clear
 
-**Warning signs:**
-- Parser errors on programs that "look correct"
-- Inconsistent behavior between files with trailing newlines and those without
-- Users reporting "it works if I add a blank line at the end"
-- DEDENT tokens not being emitted at EOF
+**Prevention:**
+Build a new `ValueTable` (or `DictTable`) that stores `Value` keys and `Value` values directly. This requires:
+1. A `value_hash(Value v)` function that produces `uint32_t` for all hashable Value types (int, float, bool, string). Leverage `ObjString.hash` for strings; for ints, use a mixing function on the 64-bit integer; for bools, use 0/1; for floats, hash the bit pattern (with special handling for -0.0 == +0.0 and NaN).
+2. Entries that store `Value key` and `Value value` instead of `const char* key` and `void* value`.
+3. A clear definition of which types are hashable. Mutable containers (arrays, dicts, sets, instances) should NOT be hashable -- this matches Python's semantics and avoids the "mutate a key after insertion" pitfall.
+4. Keep the existing `Table` for internal use (it is optimized for interned strings). The new `ValueTable` is for user-facing dictionaries and sets only.
+
+**Detection:**
+- If you find yourself calling `value_to_string()` before inserting into a Table, you have this pitfall
+- If dictionary key lookup performance degrades with non-string keys, you have this pitfall
 
 **Phase to address:**
-Phase 1 (Lexer). This must be rock-solid before any parser work begins. A buggy INDENT/DEDENT stream makes every subsequent phase unreliable.
+Dictionaries phase. Design and implement `ValueTable` BEFORE starting dictionary opcodes.
 
 ---
 
-### Pitfall 2: No Intermediate Representation Between AST and Bytecode
+### Pitfall 2: Reference Counting Cycles in Nested Containers
 
 **What goes wrong:**
-Compiling directly from AST to bytecode creates a monolithic code generator that is impossible to optimize, debug, or extend. Adding any new language feature requires modifying the bytecode emitter, and optimization passes cannot be inserted because there is no clean intermediate form to transform.
+Pepper uses reference counting (`obj_retain`/`obj_release` in `src/vm/object.c`) with no cycle detection. Dictionaries, sets, and arrays that contain other dictionaries, sets, or arrays create potential reference cycles. Even with Pepper's static typing (which prevents the `a = {}; a["self"] = a` pattern in many cases), cycles can still form through breed instances: an instance field holds a dictionary that holds a reference to the instance.
 
 **Why it happens:**
-For a "simple" language, developers think they can skip IR and go straight from AST to bytecode. This works for the first 5 features. By feature 20, the code generator is 3000+ lines of tangled switch statements where every case interacts with every other case. The authoritative gist "Every VM tutorial you ever studied is wrong" specifically calls out that missing intermediate artifacts prevent modular builds and cross-module optimization.
+v1.0's ref counting works because the object graph was simple: strings are immutable/interned, arrays hold only primitives or strings, instances hold primitives via the `Table`. Once dictionaries and sets can hold `Value` objects that are themselves containers, the object graph can form cycles. The `obj_release` function walks the linked list to remove objects, but never detects cycles -- objects in a cycle have ref_count > 0 forever.
 
-**How to avoid:**
-- Design at minimum a simple three-address code or SSA-like IR between the AST and bytecode
-- Even a simple linearized IR (list of typed instructions with virtual registers) is vastly better than direct AST-to-bytecode
-- The IR does not need to be sophisticated -- it needs to exist as a clean boundary
-- Structure the pipeline as: Source -> Tokens -> AST -> (Type-checked AST) -> IR -> Bytecode
+**Consequences:**
+- Memory leaks proportional to the number of cross-referencing containers created during program execution
+- For long-running Pepper programs, memory usage grows without bound
+- No way to detect the leak from within Pepper (no gc module, no weak references)
 
-**Warning signs:**
-- Code generator function exceeds 500 lines
-- Adding a new expression type requires changes in 5+ places in the emitter
-- Cannot add constant folding or dead code elimination without rewriting the emitter
-- Bytecode output changes unexpectedly when unrelated features are added
+**Prevention:**
+Accept this limitation for v1.1 and document it explicitly. The PROJECT.md already says "Tracing garbage collector -- ref counting sufficient; manual free where needed" in Out of Scope. Specific mitigations:
+1. **Document the limitation**: "Circular references between containers will leak memory. Avoid storing containers that reference each other."
+2. **Design container obj_free correctly**: When freeing an `ObjDict`, iterate its entries and `obj_release` each Value that is an Obj. Same for `ObjSet` and `ObjTuple`. This ensures non-cyclic container trees are freed correctly.
+3. **Test non-cyclic nesting explicitly**: `{1: [1, 2, 3]}` must free the inner array when the dict is freed.
+4. **Make tuples immutable at the VM level**: Since tuples cannot be mutated after creation, a tuple containing only immutable types (int, float, bool, str, other tuples) can never participate in a cycle. Enforce this in the compiler.
+5. **Reserve space for future cycle detection**: Add a `gc_flags` field to the `Obj` base struct now (even if unused) so a future cycle collector can mark/sweep without changing every Obj subtype.
+
+**Detection:**
+- ASan reports "still reachable" memory at exit when programs create cross-referencing containers
+- Run test programs that create nested containers and verify memory is fully freed
 
 **Phase to address:**
-Phase 3 (Bytecode Compiler design). Define the IR format before writing the first bytecode emission. Even if IR is initially a pass-through, having the boundary lets you insert optimization later.
+Must be addressed when implementing the FIRST container type (dictionaries). The `obj_free` cascade logic must be correct from day one.
 
 ---
 
-### Pitfall 3: Conflating the Data Stack and the Call Stack in the VM
+### Pitfall 3: Forgetting to Retain/Release Values Inside Container Operations
 
 **What goes wrong:**
-Using a single stack for both operand values and return addresses creates security vulnerabilities (stack smashing), makes debugging nearly impossible, and prevents implementing closures or exceptions correctly. The "Every VM tutorial" reference states explicitly: "A VM should NOT read the return location from the VM data stack. Use a separate stack just for call/return."
+Every container operation that stores, replaces, or removes a Value must properly adjust reference counts. Inserting a string into a dictionary must `obj_retain` it. Overwriting a key's value must `obj_release` the old value and `obj_retain` the new one. Removing an entry must `obj_release` both the key and the value. Missing any single retain/release causes either use-after-free (crash) or memory leaks.
 
 **Why it happens:**
-Tutorials (including parts of Crafting Interpreters) use a single stack for simplicity. It works for trivial programs. Once you add nested function calls, error handling, or closures, the single-stack model becomes a liability. Return addresses on the data stack can be corrupted by buggy programs, and unwinding becomes a nightmare.
+The current `Table` stores `void*` values and does NOT manage reference counts -- it is the caller's responsibility. This is fine for internal tables where the VM manages lifetimes explicitly (e.g., method closures are kept alive by the class object). But user-facing containers receive arbitrary Values from Pepper programs, and the container must own references to everything it stores. The existing `ObjArray` has the same problem -- `ARRAY_PUSH` stores a `Value` but does not retain it.
 
-**How to avoid:**
-- Maintain two separate stacks from the start: a value/operand stack and a call frame stack
-- The call frame stack stores: return address, base pointer into value stack, function metadata
-- Intrinsic/native functions should NEVER call back into the VM interpreter loop -- this creates re-entrancy bugs
-- Design the call convention before implementing function calls
+**Consequences:**
+- Use-after-free: A string stored in a dict gets freed because its external ref count drops to 0, but the dict still holds a dangling pointer
+- Double-free: Container frees a value that was already freed by another path
+- Leaks: Container never releases values it holds, so they persist forever
 
-**Warning signs:**
-- Stack corruption when functions return incorrect numbers of values
-- Mysterious crashes in nested function calls
-- Cannot implement try/catch or error recovery
-- Debugging the VM requires manually counting stack offsets
+**Prevention:**
+1. Establish a clear ownership rule: **Containers own their contents.** Inserting a Value into a container calls `obj_retain` on it (if it is an Obj). Removing a Value calls `obj_release`.
+2. For `ObjDict`: retain key and value on insert; release old value on overwrite; release key and value on delete; release all keys and values in `obj_free`.
+3. For `ObjSet`: retain element on insert; release element on delete; release all elements in `obj_free`.
+4. For `ObjTuple`: retain all elements at creation; release all elements in `obj_free`. No mutation means no insert/delete/overwrite paths.
+5. For `ObjArray` (existing): audit the current code -- it likely does NOT retain elements. If arrays can hold strings or instances, this is already a latent bug. Fix it as part of v1.1.
+6. For `ObjMatrix`: elements are `float` (primitive) -- no retain/release needed. This makes matrices the easiest container to implement correctly.
+
+**Detection:**
+- Run test suite under ASan with programs that insert, overwrite, and delete container entries containing strings and instances
+- Add a debug mode that prints retain/release operations to stderr
 
 **Phase to address:**
-Phase 4 (VM implementation). The VM's stack architecture must be decided before the first opcode is executed. Retrofitting separate stacks onto a single-stack VM is effectively a rewrite.
+Must be designed before implementing ANY container. Write a `value_retain(Value v)` / `value_release(Value v)` helper that checks `IS_OBJ(v)` and calls `obj_retain`/`obj_release`, and use it consistently in all container operations.
 
 ---
 
-### Pitfall 4: Type Checker That Stops at First Error
+### Pitfall 4: Type System Complexity Explosion With Compound Types
 
 **What goes wrong:**
-The type checker finds one type error and halts compilation. Users must fix errors one at a time, recompiling after each fix. This makes the edit-compile cycle painfully slow and creates a terrible developer experience -- the single most common complaint about new language tooling.
+The current `PepperType` union in `src/checker/checker.h` has cases for `TYPE_ARRAY` (with one `element_type`) and `TYPE_BREED` (with a name). Adding dict, set, tuple, and matrix requires new type kinds with varying numbers of inner types: `{str: int}` has two type parameters, `(int, str, bool)` has N type parameters, `[[float]]` is a specialized type. The `types_equal` function, `type_name_full` display function, and every place that switches on `PepperTypeKind` must be updated -- and the combinatorial explosion of compound types (`{str: [int]}`, `({str: int}, bool)`, `[{str: (int, float)}]`) makes testing exponentially harder.
 
 **Why it happens:**
-Type checking is naturally recursive, and the simplest implementation throws an exception on the first error. Building error recovery into a type checker is significantly harder than building the happy path. Developers defer it as "polish" but it is actually core usability.
+The type system was designed for simple types (int, float, bool, str) plus one compound type (arrays). Each new compound type adds a branch to every type-handling function, and compound types containing other compound types create recursive complexity. The `PepperType` union already uses named inner structs (`array`, `breed`, `function`) -- adding `dict`, `set`, `tuple`, and `matrix` fields bloats this union and increases the risk of accessing the wrong union member.
 
-**How to avoid:**
-- Design the type checker to use an "error type" (sometimes called "poison" or "unknown" type) that propagates without generating further errors
-- When a type error is found: record the error, assign the error type to the expression, continue checking
-- The error type is compatible with all other types (it absorbs further errors rather than cascading them)
-- Collect all errors into a list, report them all at the end
-- Limit cascading: if an identifier is unresolved, do not report errors for every usage of that identifier
+**Consequences:**
+- Crashes when `types_equal` recurses into a dict's value type that is itself a tuple containing arrays
+- Incorrect type error messages: `type_name_full` uses a 256-byte static buffer that overflows for deeply nested compound types
+- Combinatorial explosion of test cases needed to verify type checking
+- Memory leaks in arena-allocated compound types if `clone_type` does not handle new variants
 
-**Warning signs:**
-- Users complain about "one error at a time" workflow
-- Error messages refer to types that are themselves error artifacts
-- "Fix one error, get 20 new ones" syndrome
+**Prevention:**
+1. **Add type kinds incrementally**: `TYPE_DICT` (key_type + value_type), `TYPE_SET` (element_type), `TYPE_TUPLE` (element_types array + count), `TYPE_MATRIX` (no inner type -- always float).
+2. **Fix `type_name_full` first**: Replace the 256-byte static buffer with a `StringBuffer` that grows dynamically. This prevents buffer overflow for nested types like `{str: [(int, float)]}`.
+3. **Make `types_equal` recursive correctly**: It already recurses for arrays. Extend the same pattern for dict (compare key_type AND value_type), set (compare element_type), tuple (compare each element type AND count).
+4. **Test compound-in-compound types explicitly**: `[{str: int}]` (array of dicts), `{str: (int, bool)}` (dict with tuple values), `({str: int}, [float])` (tuple containing dict and array).
+5. **Add `clone_type` support for each new kind**: The arena-based type cloning must deep-copy inner types. Missing this causes use-after-free when the arena is freed.
+
+**Detection:**
+- Compile programs with nested compound types and verify no crashes in the checker
+- Run `type_name_full` on every possible type combination and verify no buffer overflow (ASan will catch this)
 
 **Phase to address:**
-Phase 2 (Parser + Type Checker). Build the error type into the type system from the start. It is vastly harder to retrofit error recovery into an existing type checker than to design it in.
+Must be designed BEFORE implementing any new collection. Extend `PepperTypeKind` and update `types_equal`, `type_name_full`, and `clone_type` as the first step of each container feature.
 
 ---
 
-### Pitfall 5: Fixed-Size VM Stack Without Overflow Checking
+### Pitfall 5: Copy-Down Inheritance Without Considering Future Implications
 
 **What goes wrong:**
-The VM allocates a fixed-size stack (e.g., 256 slots). Deep recursion or large expressions overflow the stack with no error -- the VM writes past the end of the array, causing memory corruption, segfaults, or silent data corruption. Since the VM is written in C, this is undefined behavior that may appear to "work" in testing but crash in production.
+Crafting Interpreters' clox uses "copy-down inheritance" -- when a subclass is declared, all parent methods are copied into the subclass's method table. Pepper's `ObjClass` already has a `Table methods` field perfect for this approach. The pitfall is implementing copy-down without understanding its constraints: it assumes classes are CLOSED after declaration (no runtime monkey-patching), and it requires careful ordering (copy parent methods BEFORE declaring subclass methods, so overrides naturally overwrite).
 
 **Why it happens:**
-A fixed stack is the simplest implementation. Developers plan to "add overflow checking later" but never do, or they add it inconsistently (checking on PUSH but not on function call frame allocation). C gives no safety net -- there are no bounds checks.
+Copy-down is the simplest inheritance strategy and works perfectly for single inheritance with closed classes. Developers implement it and then later want to add features that break the assumption: runtime method addition, mixins, or interfaces. Since Pepper explicitly excludes multiple inheritance, copy-down is actually the RIGHT choice -- the pitfall is implementing it INCORRECTLY, not choosing it.
 
-**How to avoid:**
-- Check stack bounds on EVERY push operation and EVERY call frame allocation
-- Either grow the stack dynamically (realloc) or emit a clear runtime error: "stack overflow at line X"
-- Set a configurable maximum stack depth (e.g., 1024 frames) to prevent runaway recursion
-- In debug mode, initialize stack memory to a sentinel value (0xDEADBEEF) to detect corruption early
+**Consequences of incorrect implementation:**
+- If subclass methods are compiled before `OP_INHERIT` copies parent methods, overrides get overwritten by parent methods
+- If `OP_INHERIT` does not deeply copy closures (retain them), parent class deallocation frees methods still referenced by the subclass
+- If self-inheritance (`breed Dog inherits Dog`) is not detected, it wastes time copying methods to the same table
 
-**Warning signs:**
-- Tests pass with simple programs but segfault on recursive ones
-- Valgrind/ASan reports out-of-bounds writes
-- Programs produce different results on different platforms (undefined behavior manifesting differently)
+**Prevention:**
+1. Emit `OP_INHERIT` BEFORE emitting `OP_METHOD` for any subclass methods. The bytecode sequence must be: create subclass -> push superclass -> OP_INHERIT (copies methods) -> compile and bind subclass methods (overwriting inherited ones as needed).
+2. `OP_INHERIT` must iterate the superclass's method table and `table_set` each method into the subclass's table, AND `obj_retain` each closure being copied. The subclass now co-owns those closures.
+3. Add a compile-time check: if the superclass name equals the subclass name, emit an error.
+4. Store a `superclass` pointer in `ObjClass` for use by `super` dispatch (even though methods are copied down, `super` calls need to know which class to start looking from).
+
+**Detection:**
+- Test: override a parent method, call it on a subclass instance, verify subclass version runs
+- Test: call an inherited (non-overridden) method on a subclass instance
+- Test: free a parent class reference, verify subclass still works (retained methods)
 
 **Phase to address:**
-Phase 4 (VM implementation). Overflow checking must be present from the first version. Do not defer it.
+Breed inheritance phase. This must be the LAST v1.1 feature implemented because it depends on the existing breed system being stable.
 
 ---
 
-### Pitfall 6: Memory Management Without a Clear Ownership Model
+### Pitfall 6: Virtual Dispatch Performance Regression From Name-Based Lookup
 
 **What goes wrong:**
-In a C codebase, every heap allocation (AST nodes, strings, tokens, bytecode chunks, VM objects) needs an owner responsible for freeing it. Without a clear model, the project accumulates memory leaks, use-after-free bugs, and double-free crashes. Since Pepper's PROJECT.md specifies "manual memory or simple reference counting for v1," this is an immediate concern.
+Pepper's existing method invocation (`OP_INVOKE` in `src/vm/vm.c`) does a `table_get` by method name string on every call. This is already O(1) amortized due to hashing, but the constant factor is significant: hash the method name, probe the table, compare strings. For hot loops calling methods on instances, this string-based dispatch becomes a bottleneck. Adding inheritance makes this worse because the table is larger (inherited methods are copied in).
 
 **Why it happens:**
-C has no destructors, no RAII, no garbage collector. Developers allocate freely during prototyping and plan to "clean up memory management later." But by the time the project is complex enough to need cleanup, ownership is tangled across 50 files and no one knows who frees what. String interning makes this worse: is the interned string owned by the intern table or by the token that references it?
+The current design stores methods in a `Table` (string-keyed hash map). This is the clox pattern and is simple and correct. But Crafting Interpreters explicitly notes that `OP_INVOKE` provides a 7.6x speedup over the naive approach, and even with `OP_INVOKE`, every dispatch still hashes and probes. Languages like Java use integer-indexed vtables for O(1) dispatch with a single array access -- no hashing.
 
-**How to avoid:**
-- Decide on one ownership model and document it before writing code:
-  - **Arena allocation** for compiler phases (allocate everything during a phase, free the entire arena when the phase completes). This is the recommended approach for the compiler.
-  - **Reference counting** for VM runtime objects (strings, arrays, structs). Accept that cycles will leak in v1 -- document this limitation.
-- For string handling specifically: intern all strings into a single table. The intern table owns the memory. Everyone else holds pointers. Free the intern table when the compiler/VM exits.
-- Use AddressSanitizer (ASan) and Valgrind in CI from day one -- they catch use-after-free and leaks automatically
+**Consequences:**
+- Method calls are ~10-50x slower than regular function calls due to hash table lookup overhead
+- Programs with tight inner loops calling instance methods (e.g., matrix operations using a Matrix breed) hit this hard
+- Performance degrades as more methods are added to a class (larger table, more probing)
 
-**Warning signs:**
-- Valgrind reports increasing leaks as test suite grows
-- Intermittent crashes that cannot be reproduced
-- Functions that take `char*` parameters where it is unclear if they own the string
-- Multiple `free()` calls on the same pointer
+**Prevention:**
+For v1.1, keep the name-based dispatch but design for a future vtable optimization:
+1. **Accept current performance for v1.1**: The name-based lookup is correct and simple. Do not attempt vtables in v1.1 -- the complexity is not justified until profiling shows method dispatch is a bottleneck.
+2. **Prepare for future vtable**: Assign each method a `method_index` at compile time (0, 1, 2, ...). Store this in the bytecode alongside the name constant. The VM can use the index for a direct array lookup if/when vtables are added, falling back to name lookup as a safety check.
+3. **Cache the lookup**: Consider an inline cache (monomorphic -- most call sites always see the same class). Store the last-seen class pointer and method pointer at the call site. If the class matches, skip the lookup. This is a simpler optimization than full vtables.
+4. **Do NOT use string name comparison for `values_equal` on instances**: The current `values_equal` uses pointer equality for objects. Keep this -- do not add structural equality for instances, which would require recursively comparing all fields.
+
+**Detection:**
+- Profile a method-heavy benchmark (e.g., 1M calls to `instance.method()`)
+- Compare to 1M direct function calls to see the overhead ratio
 
 **Phase to address:**
-Phase 1 (project scaffolding / first compiler code). The memory model must be decided before the first `malloc`. Retrofitting arena allocation into an existing codebase is painful but possible; fixing tangled ownership is a near-rewrite.
+Breed inheritance phase (awareness only). Full vtable optimization is out of scope for v1.1 per PROJECT.md.
 
 ---
 
-### Pitfall 7: Bytecode Format Without Versioning or Debug Info
+### Pitfall 7: Pattern Matching Code Size Explosion
 
 **What goes wrong:**
-The bytecode format is designed for "just getting it working" with no version number, no source location mapping, and no debug metadata. When the format inevitably changes (new opcodes, changed operand widths), old .pepper bytecode files crash the VM silently. When runtime errors occur, the VM can only report "error at bytecode offset 0x3F" instead of "error at fizzbuzz.pepper:7:12."
+Compiling pattern matching to bytecode can cause exponential code size blowup if the compiler generates pure decision trees. For each branch in a nested pattern match, the failure case may duplicate code for subsequent patterns. Maranget's research (2008) documents cases where naive decision tree compilation produces exponentially large bytecode.
 
 **Why it happens:**
-Bytecode format design feels like an internal detail. Developers assume they will always recompile from source. But even during development, stale bytecode files in test directories cause hours of debugging. And without source maps, every runtime error requires manually correlating bytecode back to source -- a massive productivity drain.
+Pattern matching in Pepper extends `sniff` (if) for value and type matching. A naive implementation tests each pattern sequentially: try pattern 1, if it fails try pattern 2, etc. This is correct but slow for large match statements. The "better" approach (decision trees) tests each discriminant once but can duplicate right-hand-side code for shared failure paths.
 
-**How to avoid:**
-- Include a magic number and version in every bytecode file header (e.g., `PEPR\x01\x00`)
-- Store a source line number table: a parallel array mapping bytecode offsets to source line numbers. This is cheap (a few KB) and invaluable for error messages.
-- When the VM loads bytecode, check the version. If mismatched, emit a clear error: "bytecode version 1 not compatible with VM version 2, please recompile"
-- Consider storing the source file path in the bytecode for error messages
+**Consequences:**
+- Bytecode size grows exponentially with pattern nesting depth
+- Compilation time becomes unacceptable for complex match statements
+- The constant pool (`Chunk.constants`) may overflow its index limit (uint8/uint16)
 
-**Warning signs:**
-- "It was working yesterday" -- stale bytecode from a previous format
-- Runtime errors give bytecode offsets instead of line numbers
-- Test failures after adding new opcodes that turn out to be stale .pepper.bc files
+**Prevention:**
+For v1.1, use simple sequential testing -- NOT decision trees:
+1. **Sequential approach**: Compile each pattern arm as a `JUMP_IF_FALSE` chain. Test pattern 1 -> jump to pattern 2 on failure -> test pattern 2 -> jump to pattern 3 on failure -> ... -> else branch. This is the same compilation strategy as `sniff`/`esniff` chains, just with match-specific tests.
+2. **Emit dedicated opcodes**: `OP_MATCH_INT` (compare top of stack to constant), `OP_MATCH_TYPE` (check Value type tag), `OP_MATCH_BIND` (bind matched value to a local). These keep the bytecode compact.
+3. **Limit nesting**: For v1.1, support flat patterns only (matching on a single value, not destructuring nested containers). This avoids the exponential blowup entirely.
+4. **Defer destructuring**: Destructuring patterns like `(x, y, z) = tuple` and `{key: value} = dict` are v2 features. They require the decision tree approach.
+
+**Detection:**
+- If bytecode size more than doubles with additional pattern arms, you have duplication
+- Disassemble pattern match output and verify no duplicated right-hand-side code
 
 **Phase to address:**
-Phase 3 (Bytecode Compiler). Design the bytecode format with a header before emitting the first instruction. The line number table should be part of the initial design, not added later.
+Pattern matching phase. Start with sequential testing; upgrade to decision trees only if performance profiling demands it (unlikely for v1.1 use cases).
 
 ---
 
-## Technical Debt Patterns
+## Moderate Pitfalls
 
-Shortcuts that seem reasonable but create long-term problems.
-
-| Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
-|----------|-------------------|----------------|-----------------|
-| Global mutable state for compiler context | Simpler function signatures | Cannot parallelize, cannot run multiple compilations, hard to test | Never -- pass a context struct from day one |
-| String comparison instead of interning | No need for intern table | O(n) comparisons everywhere, duplicate strings consume memory | Only in the first week of prototyping |
-| Hardcoded opcode numbers | Faster to write | Adding/removing opcodes breaks everything, no room for expansion | Never -- use an enum and a dispatch table |
-| printf-based error reporting | Quick debugging | No structured errors, cannot test error output, no error codes | Only for the first prototype; replace by Phase 2 |
-| No test suite | Ship features faster | Regressions pile up, refactoring becomes terrifying | Never -- write tests alongside every component |
-| Single-pass compilation (no IR) | Fewer compiler phases | Cannot optimize, cannot add features without rewriting emitter | MVP only -- introduce IR by Phase 3 |
+Issues that cause significant bugs or rework but are recoverable.
 
 ---
 
-## Performance Traps
+### Pitfall 8: Default Parameter Evaluation Timing (Define-Time vs Call-Time)
 
-Patterns that work at small scale but fail as programs grow.
+**What goes wrong:**
+Python's most famous gotcha: mutable default arguments are evaluated once at function definition time, not on each call. If Pepper follows Python's semantics, `fn foo(x: [int] = []):` creates ONE array at define time, shared across all calls -- mutations persist. If Pepper follows Ruby/Kotlin semantics (call-time evaluation), each call gets a fresh default -- but this requires storing the default expression's bytecode and re-executing it on each call.
 
-| Trap | Symptoms | Prevention | When It Breaks |
-|------|----------|------------|----------------|
-| Linear symbol table lookup | Slow compilation on files with many declarations | Use hash tables for symbol tables, not linked lists | 100+ symbols in scope |
-| Naive string concatenation in VM | Quadratic time for repeated string appends | Use a rope/builder pattern or mutable string buffer type | Loops that build strings (any real program) |
-| Unoptimized bytecode dispatch (switch in a loop) | VM runs 2-5x slower than necessary | Use computed goto (GCC extension) or threaded dispatch | Programs with tight inner loops |
-| Copying entire stack frames on function call | Function call overhead dominates runtime | Use base pointer offset into shared stack, not frame copying | Recursive algorithms, deep call chains |
-| Re-parsing source for every error message | Compilation slows as errors accumulate | Store source lines in memory or use source map | Files with many errors |
+**Prevention:**
+Choose call-time evaluation. Since Pepper is statically typed and the v1.1 defaults are likely limited to literals and simple expressions, this is straightforward:
+1. Store default values as constants in the function's constant pool (for literal defaults: `fn foo(x: int = 42):`)
+2. At call time, if an argument is not provided, push the default constant onto the stack before setting up the call frame
+3. For v1.1, restrict defaults to compile-time constants (literals, `good`/`bad`, string literals). This avoids the need to re-execute arbitrary expressions.
+4. In the compiler, track which parameters have defaults and emit `OP_CONSTANT` + `OP_SET_LOCAL` at the start of the function body for each missing argument.
+5. Enforce that defaulted parameters come after non-defaulted ones (standard convention, simplifies the calling convention).
 
----
+**Detection:**
+- Test: call `fn foo(x: [int] = [1, 2]):` twice without arguments, verify both calls see `[1, 2]` (not `[1, 2, ...]` from mutation)
+- Test: call `fn foo(x: int = 0, y: int):` and verify compile error (default before non-default)
 
-## Security Considerations
-
-For a language runtime, security means sandboxing and preventing malicious or buggy programs from crashing the VM or accessing host resources unexpectedly.
-
-| Mistake | Risk | Prevention |
-|---------|------|------------|
-| No bytecode verification before execution | Malformed bytecode can crash the VM or corrupt memory | Validate bytecode on load: check opcode ranges, operand bounds, stack effect consistency |
-| Unbounded allocation in VM | A Pepper program can OOM the host by allocating infinite strings/arrays | Set configurable memory limits; track total VM allocation |
-| Stack overflow via infinite recursion | Crashes the host process (C stack overflow = segfault) | Track call depth; limit to configurable maximum (default 1000 frames) |
-| Buffer overflow in string operations (C side) | Classic C vulnerability in the VM implementation | Use bounded string functions (snprintf, not sprintf); fuzz the VM with random bytecode |
+**Phase to address:**
+Default parameters phase. This should be implemented BEFORE collections so that collection defaults can be tested.
 
 ---
 
-## Developer Experience Pitfalls
+### Pitfall 9: Matrix Memory Layout Mismatch With Operations
 
-Common UX mistakes that make the language painful to use, separate from correctness issues.
+**What goes wrong:**
+Choosing row-major storage but implementing column-major algorithms (or vice versa) causes cache-unfriendly access patterns that make matrix operations 10-100x slower than expected. This is invisible in correctness tests but devastating for performance.
 
-| Pitfall | User Impact | Better Approach |
-|---------|-------------|-----------------|
-| Error messages that say "unexpected token" with no context | Users cannot figure out what is wrong; they abandon the language | Show the line, point to the error location with a caret, suggest what was expected |
-| No REPL or interactive mode | Users cannot experiment; learning curve is steep | Build a minimal REPL early (even before all features work) |
-| Dog-themed keywords in error messages without explanation | "Expected BARK statement" is confusing for new users | Error messages should include both the Pepper keyword and its meaning: "expected 'bark' (print) statement" |
-| Inconsistent behavior between REPL and file execution | Users lose trust in the language | Use the same compilation pipeline for both; REPL wraps each line in a compilation unit |
-| No way to see generated bytecode | Users and developers cannot debug compilation | Add a --disassemble flag from Phase 3 onward |
+**Prevention:**
+1. Use row-major layout (C convention): element `[i][j]` is at offset `i * cols + j`. This matches C's native array layout and is cache-friendly for row-wise iteration.
+2. Implement `ObjMatrix` as a flat `float*` (or `double*`) array with `rows` and `cols` fields. Do NOT use an array of arrays (`float**`) -- the extra indirection kills cache performance and complicates memory management.
+3. All matrix operations (add, multiply, transpose) must iterate in row-major order. For matrix multiplication `C = A * B`, iterate over A's rows and B's columns -- the B access is inherently column-wise and cache-unfriendly. For v1.1, accept this; optimized BLAS-style tiling is out of scope.
+4. Bounds-check every index access: `OP_MATRIX_GET` must verify `0 <= i < rows` and `0 <= j < cols`. Matrix out-of-bounds is a runtime error, not undefined behavior.
+5. Use `double` (matching Pepper's `float` type which is 64-bit IEEE 754), not `float`. Mixing 32-bit and 64-bit floats causes precision loss and conversion overhead.
 
----
+**Detection:**
+- Test: create a 100x100 matrix, read elements in row order vs column order, verify same results (correctness)
+- Benchmark: matrix multiply 100x100, compare to expected O(n^3) timing
+- Test: out-of-bounds access produces a runtime error, not a segfault
 
-## "Looks Done But Isn't" Checklist
-
-Things that appear complete but are missing critical pieces.
-
-- [ ] **Lexer:** Often missing EOF-triggered DEDENT emission -- verify that `fn foo():\n    bark("hi")` without trailing newline still parses
-- [ ] **Parser:** Often missing operator precedence for all combinations -- verify that `1 + 2 * 3` produces `1 + (2 * 3)`, not `(1 + 2) * 3`
-- [ ] **Type Checker:** Often missing type checking inside loop bodies and conditional branches -- verify that `sniff good:\n    let x: int = "hello"` is caught
-- [ ] **Bytecode Compiler:** Often missing proper cleanup of temporary values -- verify that `bark(1 + 2)` does not leave `3` on the stack after the call
-- [ ] **VM:** Often missing stack cleanup on error -- verify that after a runtime error, the REPL can continue executing
-- [ ] **Cross-platform:** Often missing Windows line endings (\r\n) -- verify that files saved on Windows compile on all platforms
-- [ ] **String handling:** Often missing escape sequences beyond \n -- verify \t, \\, \", and eventually \uXXXX
-- [ ] **Functions:** Often missing handling of zero-argument functions -- verify that `fn greet():\n    bark("hello")` and `greet()` both work
-- [ ] **Scope:** Often missing variable shadowing in nested scopes -- verify that `let x: int = 1` inside a block does not clobber outer `x`
+**Phase to address:**
+Matrix phase. This is the most self-contained feature with the fewest integration points.
 
 ---
 
-## Recovery Strategies
+### Pitfall 10: `values_equal` Not Updated for New Container Types
 
-When pitfalls occur despite prevention, how to recover.
+**What goes wrong:**
+The current `values_equal` in `src/vm/value.c` uses pointer equality for objects (`AS_OBJ(a) == AS_OBJ(b)`). This works for interned strings (same content = same pointer). But for dictionaries, sets, and tuples, pointer equality is wrong: two tuples with the same contents should be equal, two dictionaries with the same key-value pairs should be equal. Forgetting to add structural equality for new types means `==` gives wrong results.
 
-| Pitfall | Recovery Cost | Recovery Steps |
-|---------|---------------|----------------|
-| Indentation lexer edge cases | LOW | Add failing test case; fix lexer state machine; run full test suite |
-| No IR (direct AST to bytecode) | HIGH | Design IR format; write IR emitter from AST; rewrite bytecode emitter to consume IR; update all tests |
-| Single-stack VM | HIGH | Design call frame struct; split stack into value stack + frame stack; update all opcodes that touch frames; re-test everything |
-| Type checker stops at first error | MEDIUM | Add error type to type system; modify each check to catch/record/continue; add test for multi-error reporting |
-| No bytecode versioning | LOW | Add header to format; update emitter and loader; invalidate all existing bytecode files |
-| Memory leaks / ownership chaos | HIGH | Profile with Valgrind; identify ownership for each allocation type; introduce arenas or explicit free points; likely a multi-week effort |
-| Poor error messages | MEDIUM | Add source location tracking to AST nodes and IR; propagate through to runtime; redesign error formatting |
+**Prevention:**
+1. Define equality semantics for each new type:
+   - **Dict**: structural equality (same keys with same values)
+   - **Set**: structural equality (same elements)
+   - **Tuple**: structural equality (same elements in same order)
+   - **Matrix**: structural equality (same dimensions and elements, with float epsilon comparison)
+   - **Instances**: keep pointer equality (identity) -- structural equality for instances is a separate design decision
+2. Add an `obj_equals(Obj* a, Obj* b)` function that dispatches on `ObjType` for structural comparison
+3. Update `values_equal` to call `obj_equals` when both values are `VAL_OBJ` and not the same pointer
+4. For dict/set equality: iterate all entries of one and look up each in the other. O(n) but correct.
+5. For hashing: immutable types (tuples, strings, ints, floats, bools) can be hashed. Mutable types (dicts, sets, arrays, matrices, instances) cannot be dict/set keys.
 
----
+**Detection:**
+- Test: `(1, 2, 3) == (1, 2, 3)` must be `good` (true)
+- Test: `{1: "a"} == {1: "a"}` must be `good` (true)
+- Test: two different instances of the same breed with same field values must still be `bad` (false) -- identity, not structural
 
-## Pitfall-to-Phase Mapping
-
-How roadmap phases should address these pitfalls.
-
-| Pitfall | Prevention Phase | Verification |
-|---------|------------------|--------------|
-| Indentation lexer edge cases | Phase 1: Lexer | Test suite of 30+ edge cases all passing; fuzz testing with random indentation |
-| No IR between AST and bytecode | Phase 3: Bytecode Compiler | IR can be printed/inspected independently; adding constant folding requires zero changes to parser or VM |
-| Single-stack VM | Phase 4: VM | Call frame stack is a separate data structure; recursive fibonacci runs to depth 100+ without corruption |
-| Type checker stops at first error | Phase 2: Parser + Type Checker | A file with 5 type errors reports all 5 in a single compilation |
-| Fixed-size stack without overflow checking | Phase 4: VM | Deliberate infinite recursion produces clean "stack overflow" error, not segfault |
-| Memory management chaos | Phase 1: Project scaffolding | ASan enabled in CI; Valgrind reports zero leaks on test suite |
-| No bytecode versioning/debug info | Phase 3: Bytecode Compiler | Runtime errors show source file and line number; changing bytecode format version triggers clear recompile message |
-| Poor error messages | Phase 2: Parser + Type Checker | Every error message includes source location, context line, and caret pointing to the problem |
-| Cross-platform build issues | Phase 1: Build system | CI runs on Windows, Linux, and macOS; all tests pass on all three |
-| Dog-themed keyword confusion | Phase 2: Parser errors | Error messages include both Pepper keyword and English meaning |
-| No test suite from the start | Phase 1: Scaffolding | Test framework chosen and first test written before first feature |
-| String/scope edge cases | Phase 2-3 | Test coverage includes: shadowing, escape sequences, empty strings, nested scopes |
+**Phase to address:**
+Must be addressed alongside EACH container implementation. Update `values_equal` immediately when adding each new Obj type.
 
 ---
 
-## Bonus: Pepper-Specific Pitfalls
+### Pitfall 11: `value_print` and `value_to_string` Not Updated for New Types
 
-These apply specifically to Pepper's unique design decisions.
+**What goes wrong:**
+The `value_print` and `value_to_string` functions in `src/vm/value.c` switch on `OBJ_TYPE`. Adding `OBJ_DICT`, `OBJ_SET`, `OBJ_TUPLE`, `OBJ_MATRIX` without adding cases here means `bark(my_dict)` prints nothing or crashes. This is trivially fixable but easy to forget because the code compiles fine (the `switch` has no `default` that warns).
 
-### Dog-Themed Keyword Collisions
+**Prevention:**
+1. Add a `default:` case to all `switch (obj->type)` statements that calls `fprintf(stderr, "Unknown object type %d\n", obj->type)` and aborts. This turns silent bugs into loud failures.
+2. When adding any new `ObjType` enum value, grep for ALL switch statements on `ObjType` and update them. There are at least 3: `value_print`, `value_to_string`, `obj_free`.
+3. Use a compiler warning flag (`-Wswitch-enum` for GCC/Clang) to get compile-time warnings for unhandled enum cases.
 
-**What goes wrong:** Keywords like `fetch` collide with common programming concepts (JavaScript's fetch API, general "fetch data" naming). Users instinctively try to name variables or functions `fetch`, `bark`, `sit` and get confusing errors.
+**Detection:**
+- Compile with `-Wswitch-enum` and fix all warnings after adding new ObjType values
+- Test: `bark` every new container type and verify output
 
-**How to avoid:** Ensure error messages for keyword-as-identifier are clear: "Cannot use 'fetch' as a variable name (it is a keyword meaning 'return'). Try 'fetch_data' instead." Consider whether the keyword set is final before building the parser -- changing keywords later requires updating every test and every example.
+**Phase to address:**
+Must be addressed alongside EACH container implementation. Treat "can be printed" as a definition-of-done requirement for every new Obj type.
 
-### Indentation + Dog Keywords = Doubled Learning Curve
+---
 
-**What goes wrong:** Users must learn both a non-standard keyword set AND indentation-based syntax simultaneously. This compounds confusion for beginners.
+### Pitfall 12: Tuple Immutability Enforcement at Wrong Layer
 
-**How to avoid:** Provide a cheat sheet / quick reference that maps Pepper keywords to their conventional equivalents. Consider a "translation mode" in error messages that always shows the conventional equivalent. Build extensive examples and a tutorial before launch.
+**What goes wrong:**
+Tuples must be immutable. If immutability is only enforced in the type checker but the VM allows `OP_INDEX_SET` on tuples, a malformed program (or REPL that skips the checker) can mutate a tuple. Conversely, if immutability is only enforced in the VM, the type checker cannot give helpful error messages.
 
-### `let` vs `mut` Semantics With Static Types
+**Prevention:**
+1. Enforce at BOTH layers:
+   - **Type checker**: reject `my_tuple[0] = 5` at compile time with error "tuples are immutable"
+   - **VM**: `OP_INDEX_SET` checks if the target is an `ObjTuple` and produces a runtime error if so
+2. Do NOT add an `OP_TUPLE_SET` opcode. Tuples have `OP_TUPLE_NEW` and `OP_INDEX_GET` only.
+3. For construction: tuples are created via `OP_TUPLE_NEW` which pops N values from the stack and creates an immutable `ObjTuple`. The tuple's element array is `Value*` allocated once and never resized.
+4. Consider making `ObjTuple` elements a flexible array member (`Value elements[]`) at the end of the struct for cache locality. This is a C99 feature (`struct { Obj obj; int count; Value elements[]; }`) that allocates the tuple and its elements in a single `malloc`.
 
-**What goes wrong:** The interaction between immutability (`let`), mutability (`mut`), and static types creates corner cases: Can you reassign a `let` binding? Can you mutate the contents of a `let` struct? What does `mut` mean for compound types?
+**Detection:**
+- Test: `my_tuple[0] = 5` produces a compile error
+- Test: even in the REPL (which skips the checker), `OP_INDEX_SET` on a tuple produces a runtime error
 
-**How to avoid:** Define the semantics precisely before implementing: `let` = immutable binding (cannot reassign), `mut` = mutable binding (can reassign). For v1, keep it simple -- no interior mutability, no const-correctness for struct fields. Document the exact rules.
+**Phase to address:**
+Tuple phase. Must implement both layers simultaneously.
+
+---
+
+### Pitfall 13: `OP_INVOKE` Dispatch Chain Becomes Unwieldy
+
+**What goes wrong:**
+The current `OP_INVOKE` handler in `src/vm/vm.c` (line 826) already has a three-way dispatch: check for string -> check for array -> check for instance -> error. Adding dictionaries, sets, tuples, and matrices means this grows to 7+ type checks in sequence. Each new container with methods adds another `if (IS_DICT(receiver))` branch.
+
+**Prevention:**
+1. Refactor `OP_INVOKE` to use a dispatch table or a single switch on `OBJ_TYPE(receiver)`:
+   ```c
+   switch (AS_OBJ(receiver)->type) {
+       case OBJ_STRING:   return invoke_string_method(vm, method_name, arg_count);
+       case OBJ_ARRAY:    return invoke_array_method(vm, method_name, arg_count);
+       case OBJ_DICT:     return invoke_dict_method(vm, method_name, arg_count);
+       case OBJ_SET:      return invoke_set_method(vm, method_name, arg_count);
+       case OBJ_INSTANCE: /* method table lookup */
+       default: runtime_error(vm, "Type has no methods");
+   }
+   ```
+2. This is cleaner than a chain of `if/else if` and scales to any number of types.
+3. For container methods (dict.keys(), set.add(), etc.), implement them as `invoke_X_method` functions following the same pattern as `invoke_string_method` and `invoke_array_method`.
+4. Tuples and matrices may have no methods (only indexing), which simplifies things.
+
+**Detection:**
+- If `OP_INVOKE` handler exceeds 100 lines, refactor
+- If adding a new type requires reading through 50+ lines of dispatch code, refactor
+
+**Phase to address:**
+Refactor as part of the FIRST new container implementation (dictionaries).
+
+---
+
+## Minor Pitfalls
+
+Issues that waste time but are easily fixed.
+
+---
+
+### Pitfall 14: Constant Pool Index Overflow With New Opcodes
+
+**What goes wrong:**
+Many opcodes use a single `uint8_t` for constant pool indices (max 255). Pattern matching, dictionaries, and breed definitions can push many constants (pattern values, key constants, method names, field names). A single function with a large match statement or many dictionary literals can exceed 255 constants.
+
+**Prevention:**
+The `OP_CONSTANT_LONG` opcode already exists for 16-bit indices. Ensure that ALL new opcodes that reference the constant pool also have long variants, or use 16-bit indices by default for new opcodes. Specifically:
+- `OP_DICT_NEW`, `OP_SET_NEW`, `OP_TUPLE_NEW` should take a count operand, not constant indices for each element (elements come from the stack)
+- `OP_MATCH_*` opcodes should use the stack-based approach: push the match value, emit pattern check opcodes
+
+**Phase to address:**
+Any phase that adds new opcodes. Check constant pool usage in tests with large programs.
+
+---
+
+### Pitfall 15: Hash Function Quality for Integer and Float Keys
+
+**What goes wrong:**
+Using `fnv1a_hash` (designed for byte strings) directly on the bytes of an `int64_t` or `double` produces poor distribution. Integer keys 0, 1, 2, 3, ... hash to similar values because most of their bytes are zero. This causes clustering in the hash table and degrades dict/set performance to O(n).
+
+**Prevention:**
+1. For `int64_t`: use a proper integer hash function like splitmix64 or a multiply-shift hash. Example: `hash = (uint32_t)((value * 2654435769ULL) >> 32)` (Knuth's multiplicative hash).
+2. For `double`: normalize -0.0 to +0.0, handle NaN (all NaNs should hash the same or be rejected as keys), then hash the bit pattern.
+3. For `bool`: use `0` for false, `1` for true.
+4. For `ObjString*`: use the already-cached `string->hash`.
+5. Test hash distribution with sequential integer keys 0-10000 and verify roughly uniform bucket distribution.
+
+**Phase to address:**
+Dictionary/set phase, when implementing `value_hash()`.
+
+---
+
+### Pitfall 16: Set Operations Missing or Inconsistent
+
+**What goes wrong:**
+Implementing a set without union, intersection, and difference operations makes it a "dictionary without values" that provides no value over using a dictionary. Users expect set algebra operations.
+
+**Prevention:**
+1. Implement `ObjSet` as a thin wrapper around the `ValueTable` (dict with dummy values), but expose set-specific methods: `add(elem)`, `remove(elem)`, `contains(elem)`, `union(other)`, `intersection(other)`, `difference(other)`.
+2. For `union`/`intersection`/`difference`: these return NEW sets. Do not mutate in place (follow Pepper's general preference for clarity over mutation).
+3. Type check: `set.union(other)` requires `other` to be the same set type. `{int}.union({str})` is a type error.
+
+**Phase to address:**
+Set phase, alongside dictionary implementation.
+
+---
+
+### Pitfall 17: `super` Keyword Access Requires Upvalue Trick
+
+**What goes wrong:**
+In clox, `super` is implemented by storing the superclass reference in a synthetic local variable that is captured as an upvalue by method closures. Missing this trick means `super.method()` cannot resolve which class to start looking from, or (worse) it looks at the instance's runtime class instead of the statically known superclass of the enclosing method.
+
+**Prevention:**
+1. When compiling a subclass with a superclass, open a new scope and declare a synthetic local named `"super"` holding the superclass object.
+2. Compile all methods within this scope so they can capture `"super"` as an upvalue.
+3. `super.method()` compiles to: get the `super` upvalue (the superclass), look up the method in the superclass's method table, and call it with the current instance as the receiver.
+4. Since Pepper uses copy-down inheritance, `super.method()` needs the ORIGINAL superclass reference, not the subclass's method table (which contains the overridden version). The synthetic local ensures the correct class is referenced.
+
+**Detection:**
+- Test: subclass overrides method, calls `super.method()`, verify parent version runs
+- Test: `super` used outside a subclass produces a compile error
+
+**Phase to address:**
+Breed inheritance phase, after basic inheritance works.
+
+---
+
+## Phase-Specific Warnings
+
+| Phase Topic | Likely Pitfall | Mitigation |
+|-------------|---------------|------------|
+| Default Parameters | Choosing define-time evaluation for mutable defaults (Python bug) | Use call-time evaluation; restrict to compile-time constant defaults for v1.1 |
+| Dictionaries | Reusing existing `Table` which only supports string keys | Build new `ValueTable` with `Value` keys; keep old `Table` for internals |
+| Dictionaries | Missing retain/release on stored keys and values | Implement `value_retain`/`value_release` helpers; use in all insert/delete/overwrite paths |
+| Sets | Implementing as standalone hash table instead of reusing `ValueTable` | Build sets on top of `ValueTable` (keys only, dummy values) |
+| Tuples | Enforcing immutability only at type checker level | Enforce at BOTH type checker (compile error) and VM (runtime error on `OP_INDEX_SET`) |
+| Tuples | Making tuples mutable "for now" with plan to lock down later | Immutability from day one; it is much harder to remove mutation than to never add it |
+| Matrices | Using `float**` (array of row pointers) instead of flat array | Use flat `double*` with `i * cols + j` indexing for cache locality |
+| Matrices | Using 32-bit float when Pepper's `float` type is 64-bit double | Use `double` consistently to match `VAL_FLOAT` |
+| Pattern Matching | Decision tree compilation causing code size explosion | Use sequential testing (like sniff/esniff chains) for v1.1 |
+| Pattern Matching | Not handling exhaustiveness checking | For v1.1, require an `else` branch (default case); exhaustiveness checking is a v2 feature |
+| Breed Inheritance | Emitting `OP_METHOD` before `OP_INHERIT` (overrides get clobbered) | Emit `OP_INHERIT` first, then `OP_METHOD` for subclass methods |
+| Breed Inheritance | Not retaining closures when copying methods from parent to child | `obj_retain` each closure during `OP_INHERIT` method copy |
+| Type System | `type_name_full` buffer overflow with nested compound types | Replace static `char buf[256]` with dynamically sized `StringBuffer` |
+| Type System | `clone_type` not handling new TYPE_DICT/TYPE_SET/TYPE_TUPLE variants | Update `clone_type` immediately when adding each new `PepperTypeKind` |
+| All Containers | `value_print`/`value_to_string`/`obj_free` missing cases for new ObjType | Compile with `-Wswitch-enum`; grep for all `switch (obj->type)` when adding a new type |
+| All Containers | Ref counting cycles between containers holding references to each other | Document limitation; ensure non-cyclic nesting frees correctly; add `gc_flags` to Obj for future cycle detection |
+
+---
+
+## Integration Pitfalls Specific to Pepper's Architecture
+
+These pitfalls arise from the specific way Pepper's existing code is structured.
+
+### Global Object List Becomes a Performance Problem
+
+The `static Obj* objects` linked list in `src/vm/object.c` is walked linearly by `obj_release` to remove freed objects. With many small container objects (dict entries, set entries, tuple elements), this list grows long and `obj_release` becomes O(n) per free. For a program creating 10,000 dictionary entries, freeing any single entry walks up to 10,000 nodes.
+
+**Mitigation:** Change `obj_release` to use a doubly-linked list (add `Obj* prev` to the `Obj` struct) so removal is O(1). This is a small structural change that should be done BEFORE adding containers.
+
+### Existing `ObjArray` Has No Retain/Release on Elements
+
+The current `ObjArray` in `src/vm/object.c` stores `Value` elements in a `DynArray` but does NOT call `obj_retain` on insertion or `obj_release` on removal/free. This means arrays of strings or instances have dangling pointer risk today. Adding new container types that CAN be stored in arrays (e.g., `[[int]]` -- array of arrays) makes this bug worse.
+
+**Mitigation:** Fix `ObjArray` element retain/release as part of the v1.1 container work. In `obj_free` for `OBJ_ARRAY`, iterate elements and `value_release` each one. In `OP_ARRAY_NEW`, `obj_retain` each element pushed. In array `.push()` method, retain the new element.
+
+### Breed Field Registry is a Global Linked List
+
+The `breed_registry` in `src/compiler/compiler.c` (line 82) is a global linked list that leaks memory (never freed). Adding inheritance means the compiler needs to look up parent breed fields during subclass compilation, which requires walking this list. With many breeds, this is O(n) per lookup.
+
+**Mitigation:** Replace `breed_registry` with a `Table` keyed by breed name. This gives O(1) lookup and is consistent with the checker's `BreedInfo` table. Free it at compiler cleanup.
+
+### REPL Skips Type Checker
+
+The PROJECT.md notes "REPL skips type checker (no cross-input state tracking for globals)." This means all new type-level guarantees (tuple immutability, dict key type restrictions, pattern exhaustiveness) are NOT enforced in the REPL. Users will encounter confusing runtime errors instead of helpful compile-time errors.
+
+**Mitigation:** Ensure all new VM opcodes have runtime type checks as a safety net, even when the type checker would normally catch the error. The REPL user should see "runtime error: tuples are immutable" not a segfault.
 
 ---
 
 ## Sources
 
-- [Every VM tutorial you ever studied is wrong (GitHub Gist)](https://gist.github.com/o11c/6b08643335388bbab0228db763f99219) -- HIGH confidence, comprehensive VM design pitfalls
-- [Crafting Interpreters - A Bytecode Virtual Machine](https://craftinginterpreters.com/a-bytecode-virtual-machine.html) -- HIGH confidence, reference implementation
-- [Crafting Interpreters - Garbage Collection](https://craftinginterpreters.com/garbage-collection.html) -- HIGH confidence, memory management for VMs
-- [Python 3 Lexical Analysis Specification](https://docs.python.org/3/reference/lexical_analysis.html) -- HIGH confidence, authoritative reference for indentation lexing
-- [5 Mistakes in Programming Language Design](https://beza1e1.tuxen.de/articles/proglang_mistakes.html) -- MEDIUM confidence, well-reasoned analysis
-- [Principled Parsing for Indentation-Sensitive Languages](https://michaeldadams.org/papers/layout_parsing/LayoutParsing.pdf) -- HIGH confidence, academic paper on indentation parsing
-- [Automatic Syntax Error Recovery (Laurence Tratt)](https://tratt.net/laurie/blog/2020/automatic_syntax_error_recovery.html) -- MEDIUM confidence, practical parser error recovery
-- [A Survey of Compiler Testing](https://www.software-lab.org/publications/csur2019_compiler_testing.pdf) -- HIGH confidence, comprehensive testing strategies
-- [Bootstrapping (compilers) - Wikipedia](https://en.wikipedia.org/wiki/Bootstrapping_(compilers)) -- MEDIUM confidence, good overview of bootstrap challenges
-- [Bytecode Patterns - Game Programming Patterns](https://gameprogrammingpatterns.com/bytecode.html) -- MEDIUM confidence, practical bytecode design
+- [Crafting Interpreters - Hash Tables](https://craftinginterpreters.com/hash-tables.html) -- HIGH confidence, reference implementation for interpreter hash tables
+- [Crafting Interpreters - Superclasses](https://craftinginterpreters.com/superclasses.html) -- HIGH confidence, copy-down inheritance and super dispatch in bytecode VM
+- [Crafting Interpreters - Methods and Initializers](https://craftinginterpreters.com/methods-and-initializers.html) -- HIGH confidence, OP_INVOKE optimization and field shadowing
+- [Dicts - Writing Interpreters in Rust](https://rust-hosted-langs.github.io/book/chapter-interp-dicts.html) -- HIGH confidence, dictionary implementation in bytecode interpreters
+- [Compiling Pattern Matching to Good Decision Trees (Maranget, 2008)](https://www.cs.tufts.edu/~nr/cs257/archive/luc-maranget/jun08.pdf) -- HIGH confidence, academic paper on pattern matching compilation and code size blowup
+- [How to compile pattern matching (Jacobs, 2021)](https://julesjacobs.com/notes/patternmatching/patternmatching.pdf) -- MEDIUM confidence, practical pattern matching compilation guide
+- [CPython Garbage Collector Design](https://devguide.python.org/garbage_collector/) -- HIGH confidence, reference counting + cycle detection for containers
+- [Python Mutable Default Arguments Gotcha](https://docs.python-guide.org/writing/gotchas/) -- HIGH confidence, define-time vs call-time default evaluation
+- [PEP 671 - Late-bound function argument defaults](https://peps.python.org/pep-0671/) -- MEDIUM confidence, call-time default evaluation design
+- [Row-Major vs Column-Major Performance (Modular)](https://www.modular.com/blog/row-major-vs-column-major-matrices-a-performance-analysis-in-mojo-and-numpy) -- MEDIUM confidence, matrix memory layout performance analysis
+- [Memory Layout of Multi-dimensional Arrays (Bendersky)](https://eli.thegreenplace.net/2015/memory-layout-of-multi-dimensional-arrays) -- HIGH confidence, comprehensive matrix layout explanation
+- [Virtual Method Table - Wikipedia](https://en.wikipedia.org/wiki/Virtual_method_table) -- MEDIUM confidence, vtable mechanics and performance overhead
+- Pepper source code inspection: `src/vm/value.h`, `src/vm/object.h`, `src/vm/object.c`, `src/vm/vm.h`, `src/vm/vm.c`, `src/common/table.h`, `src/common/table.c`, `src/checker/checker.h`, `src/checker/checker.c`, `src/compiler/compiler.h`, `src/compiler/compiler.c`, `src/compiler/opcode.h` -- HIGH confidence, direct codebase analysis
 
 ---
-*Pitfalls research for: Pepper compiled programming language*
-*Researched: 2026-02-24*
+*Pitfalls research for: Pepper v1.1 Language Completeness features*
+*Researched: 2026-02-26*

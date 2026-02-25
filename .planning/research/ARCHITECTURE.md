@@ -1,535 +1,947 @@
-# Architecture Research
+# Architecture Research: v1.1 Feature Integration
 
-**Domain:** Compiled programming language with custom bytecode VM (Pepper)
-**Researched:** 2026-02-24
+**Domain:** Compiled programming language with custom bytecode VM (Pepper v1.1)
+**Researched:** 2026-02-26
 **Confidence:** HIGH
 
-## Standard Architecture
+## Executive Summary
 
-### System Overview
+Pepper v1.1 adds seven features -- dictionaries, sets, tuples, matrices, default parameters, pattern matching, and breed inheritance with virtual dispatch -- to an existing, well-structured compiler pipeline. The architecture is sound: lexer, parser, type checker, bytecode compiler, and stack-based VM all have clean boundaries. Every new feature touches 4-6 of these modules in predictable ways. This document specifies exactly what changes in each module, what new components are needed, and the correct build order.
 
-Pepper follows the classic compiled-language-to-bytecode pipeline. Every mature bytecode language (Java, Python, Lua, Ruby) uses a variant of this architecture. The pipeline is strictly sequential: each stage consumes the output of the previous stage and produces a well-defined intermediate representation for the next.
+The critical architectural insight: **dictionaries are foundational infrastructure**. The existing `Table` (string-keyed hash map used internally) cannot serve as the user-facing dictionary because it only accepts string keys and stores `void*` values. A new `ObjDict` with `Value`-keyed hashing is required, and this same hash infrastructure enables `ObjSet`. Build dictionaries first, then sets reuse the same hash machinery.
 
-```
-                        PEPPER COMPILATION PIPELINE
-
-  Source Code (.pepper)
-        |
-        v
-  +------------------+
-  |      LEXER       |   Converts source text into token stream.
-  |  (Scanner)       |   Handles indentation -> INDENT/DEDENT tokens.
-  +------------------+   Outputs: Token[]
-        |
-        v
-  +------------------+
-  |      PARSER      |   Builds Abstract Syntax Tree from tokens.
-  |  (Recursive      |   Handles operator precedence, nesting,
-  |   Descent)       |   function definitions, control flow.
-  +------------------+   Outputs: AST (tree of nodes)
-        |
-        v
-  +------------------+
-  |   TYPE CHECKER   |   Walks AST, resolves names, checks types.
-  |  (Semantic       |   Builds and queries Symbol Table.
-  |   Analysis)      |   Annotates AST with type information.
-  +------------------+   Outputs: Annotated AST + Symbol Table
-        |
-        v
-  +------------------+
-  |    BYTECODE      |   Walks annotated AST, emits bytecode
-  |    COMPILER      |   instructions into Chunk structures.
-  |  (Code Gen)      |   Resolves variables to stack slots.
-  +------------------+   Outputs: Chunk (bytecode + constants + debug info)
-        |
-        v
-  +------------------+
-  |   PEPPER VM      |   Stack-based virtual machine.
-  |  (Execution      |   Fetch-decode-execute loop over bytecode.
-  |   Engine)        |   Manages call stack, memory, built-ins.
-  +------------------+   Outputs: Program behavior (stdout, side effects)
-```
-
-### Component Responsibilities
-
-| Component | Responsibility | Typical Implementation |
-|-----------|----------------|------------------------|
-| **Lexer** | Tokenize source code; handle indentation-based scoping by emitting INDENT/DEDENT tokens; track line/column for error reporting | Hand-written scanner with state machine; indentation stack for offside rule |
-| **Parser** | Convert flat token stream into hierarchical AST; enforce grammar rules; report syntax errors with recovery | Recursive descent parser (Pratt parser for expressions); hand-written, not generated |
-| **Type Checker** | Name resolution, scope analysis, type verification; build symbol table; annotate AST with resolved types | Two-pass: first collect declarations, then check usages; hierarchical symbol table with scope chain |
-| **Bytecode Compiler** | Walk annotated AST and emit bytecode instructions; manage constant pool; resolve local variables to stack offsets | Single-pass AST walk; emit into Chunk data structure; nested CompilationScope for functions |
-| **Virtual Machine** | Execute bytecode; manage evaluation stack, call frames, global variables; provide runtime services (I/O, memory) | Stack-based VM with switch-dispatch loop; call frame stack; value representation with tagged unions |
-| **Standard Library** | Built-in functions (I/O, math, string ops); native function interface | C functions registered as callable objects in global scope |
-| **Error Reporter** | Collect and display errors from all phases; provide source location, context, and suggestions | Shared error context passed through all phases; accumulates errors for batch reporting |
-
-## Recommended Project Structure
+## System Overview: Integration Map
 
 ```
-pepper/
-├── src/
-│   ├── common.h              # Shared types, macros, config constants
-│   ├── main.c                # Entry point: CLI argument parsing, mode dispatch
-│   │
-│   ├── lexer.h / lexer.c     # Tokenizer with indentation handling
-│   ├── token.h               # Token type enum and Token struct definition
-│   │
-│   ├── parser.h / parser.c   # Recursive descent parser, AST construction
-│   ├── ast.h / ast.c         # AST node type definitions, constructors, free
-│   │
-│   ├── types.h / types.c     # Type representation (int, float, str, bool, fn, breed)
-│   ├── symtable.h / symtable.c  # Symbol table: scoped name -> type+slot mapping
-│   ├── checker.h / checker.c # Type checker: walks AST, queries/updates symtable
-│   │
-│   ├── compiler.h / compiler.c  # Bytecode emitter: AST -> Chunk
-│   ├── chunk.h / chunk.c     # Bytecode container: code array, constant pool, lines
-│   ├── opcode.h              # Bytecode instruction enum (OP_CONST, OP_ADD, etc.)
-│   │
-│   ├── vm.h / vm.c           # Virtual machine: execution loop, stack, frames
-│   ├── value.h / value.c     # Runtime value representation (tagged union)
-│   ├── object.h / object.c   # Heap-allocated objects (strings, functions, breeds)
-│   ├── memory.h / memory.c   # Allocation, reallocation, reference counting
-│   │
-│   ├── builtins.h / builtins.c  # Native functions: bark(), math, string ops
-│   ├── debug.h / debug.c     # Bytecode disassembler, AST printer, diagnostics
-│   └── error.h / error.c     # Error reporting with source context
-│
-├── include/                   # Public headers (if building as library)
-│
-├── stdlib/                    # Pepper standard library modules (.pepper files)
-│   ├── math.pepper
-│   ├── string.pepper
-│   └── io.pepper
-│
-├── tests/                     # Test programs organized by feature
-│   ├── lexer/
-│   ├── parser/
-│   ├── types/
-│   ├── compiler/
-│   ├── vm/
-│   └── integration/           # End-to-end .pepper programs with expected output
-│
-├── tools/
-│   ├── disasm.c               # Standalone disassembler for .pbc files
-│   └── run_tests.sh           # Test runner script
-│
-├── Makefile                   # Cross-platform build (or CMakeLists.txt)
-└── README.md
+                    v1.1 FEATURE INTEGRATION MAP
+
+  Each column shows which pipeline stages a feature touches.
+  X = new code required, M = modification to existing code.
+
+                     Lexer  Parser  Checker  Compiler  VM/Objects
+  ---------------------------------------------------------------
+  Dictionaries        X       X       X        X         X
+  Sets                X       X       X        X         X
+  Tuples              X       X       X        X         X
+  Matrices            -       X       X        X         X
+  Default Params      -       M       M        M         M
+  Pattern Matching    X       X       X        X         X
+  Breed Inheritance   X       M       M        M         M
 ```
 
-### Structure Rationale
+## New Runtime Objects (object.h)
 
-- **Flat `src/` directory:** At ~20 source files, subdirectories add navigation cost without benefit. clox uses the same flat structure successfully. Subdirectories become worthwhile only past ~40 files.
-- **Separate header per concern:** Each component has a clean `.h` interface. This enforces component boundaries at the C level -- you cannot accidentally use VM internals from the parser if you do not include `vm.h`.
-- **`token.h` separate from `lexer.h`:** The Token struct is consumed by both the lexer and parser. Separating it prevents circular includes and makes the boundary explicit.
-- **`ast.h` separate from `parser.h`:** The AST is consumed by the parser (produces), type checker (reads/annotates), and compiler (reads). It is a shared data contract.
-- **`opcode.h` separate from everything:** Opcodes are referenced by the compiler (emits), VM (executes), and debugger (disassembles). Single source of truth.
-- **`tests/` mirroring components:** Each pipeline stage can be tested independently before integration.
+### ObjDict
 
-## Architectural Patterns
-
-### Pattern 1: Pipeline Architecture (Sequential Transformation)
-
-**What:** Each compiler stage is a pure transformation: it takes one IR (intermediate representation) and produces the next. Stages do not reach backwards or skip stages.
-
-**When to use:** Always. This is the foundational pattern for any compiler.
-
-**Trade-offs:**
-- PRO: Each stage is independently testable and replaceable
-- PRO: Clear data contracts between stages
-- PRO: Errors can be caught early and reported with context from the right stage
-- CON: Multiple AST walks may be slower than single-pass compilation
-- CON: Intermediate allocations (AST nodes) have memory cost
-
-**Example:**
 ```c
-// main.c -- the pipeline in code
-TokenList tokens = lex(source);
-if (had_error()) return COMPILE_ERROR;
+/* Add to ObjType enum: */
+OBJ_DICT,
 
-AST* ast = parse(tokens);
-if (had_error()) return COMPILE_ERROR;
-
-SymTable* symbols = check_types(ast);
-if (had_error()) return COMPILE_ERROR;
-
-Chunk* chunk = compile(ast, symbols);
-if (had_error()) return COMPILE_ERROR;
-
-InterpretResult result = vm_run(chunk);
-```
-
-**Pepper-specific note:** Because Pepper has static types (unlike Lox which is dynamic), the type checker is a mandatory separate pass. In dynamically-typed languages you can skip this and go directly from AST to bytecode. Pepper cannot.
-
-### Pattern 2: Indentation as Tokens (Offside Rule in the Lexer)
-
-**What:** The lexer maintains an indentation stack. When indentation increases, it emits an INDENT token. When it decreases, it emits one or more DEDENT tokens. The parser then treats INDENT/DEDENT exactly like opening/closing braces.
-
-**When to use:** Any language with significant whitespace (Python, Haskell, F#, Pepper).
-
-**Trade-offs:**
-- PRO: Parser stays context-free -- it sees INDENT/DEDENT as block delimiters
-- PRO: Clean separation of concerns -- only the lexer knows about whitespace
-- CON: Lexer becomes stateful (must track indentation stack)
-- CON: Mixed tabs/spaces create ambiguity -- must pick one and enforce it
-
-**Example:**
-```c
-// In the lexer -- maintaining indentation state
 typedef struct {
-    int indent_stack[MAX_INDENT_DEPTH];
-    int indent_top;
-    // ... other lexer state
-} Lexer;
+    Obj obj;
+    ElemTypeKind key_type;      /* Type tag for keys */
+    ElemTypeKind value_type;    /* Type tag for values */
+    int count;                  /* Number of live entries */
+    int capacity;               /* Allocated capacity (power of 2) */
+    DictEntry* entries;         /* Open-addressed hash table */
+} ObjDict;
 
-// At the start of each line:
-// 1. Count leading spaces
-// 2. Compare to indent_stack[indent_top]
-// 3. If greater: push new level, emit TOKEN_INDENT
-// 4. If equal: emit nothing (same block)
-// 5. If less: pop levels until match, emit TOKEN_DEDENT for each pop
-// 6. If no match found: indentation error
+typedef struct {
+    Value key;
+    Value value;
+    bool is_occupied;
+    bool is_tombstone;
+} DictEntry;
 ```
 
-**Pepper-specific note:** Pepper should enforce spaces-only (no tabs) to avoid the Python mixed-indentation nightmare. Use 4 spaces as the canonical indent width.
+**Why this design:** The existing `Table` uses `const char*` keys and `void*` values -- it is an internal implementation detail for string interning and symbol tables. User-facing dictionaries need `Value`-keyed hashing. This means a `value_hash(Value)` function that hashes ints, floats, bools, and strings (using the already-cached `ObjString.hash`). The open-addressing with linear probing pattern matches the existing `Table` implementation, keeping the codebase consistent.
 
-### Pattern 3: Stack-Based Bytecode VM
+**Hashing strategy:** Primitives hash directly (int -> FNV-1a of bytes, float -> FNV-1a of bytes, bool -> 0/1). Strings use the cached `ObjString.hash`. Arrays, dicts, and instances are NOT hashable (runtime error if attempted). This follows Python's model: only immutable/value types are hashable.
 
-**What:** The VM uses an evaluation stack (LIFO) for all value operations. Instructions push/pop values. No register allocation needed.
+### ObjSet
 
-**When to use:** Use stack-based for a first implementation. It is dramatically simpler to compile to than register-based.
-
-**Trade-offs:**
-- PRO: Compiler is much simpler -- no register allocation pass needed
-- PRO: Compact bytecode (no register operands in most instructions)
-- PRO: Natural fit for expression evaluation and function calls
-- CON: More instructions executed per operation (push/pop overhead)
-- CON: ~47% more instructions than register-based (per 2025 research by Simek)
-- CON: Harder to optimize later with JIT
-
-**Recommendation for Pepper:** Use stack-based. The compilation simplicity advantage is overwhelming for a v1. Register-based is a future optimization if performance becomes critical. CPython, JVM, Lua 4, Ruby, and CLR all use stack-based VMs.
-
-**Example:**
 ```c
-// Evaluating: 3 + 5 * 2
-//
-// Bytecode:
-//   OP_CONSTANT 0    (value: 3)    -- push 3
-//   OP_CONSTANT 1    (value: 5)    -- push 5
-//   OP_CONSTANT 2    (value: 2)    -- push 2
-//   OP_MULTIPLY                    -- pop 2 and 5, push 10
-//   OP_ADD                         -- pop 10 and 3, push 13
+/* Add to ObjType enum: */
+OBJ_SET,
 
-// VM execution loop core
-for (;;) {
-    uint8_t instruction = READ_BYTE();
-    switch (instruction) {
-        case OP_CONSTANT: {
-            Value constant = READ_CONSTANT();
-            push(constant);
-            break;
-        }
-        case OP_ADD: {
-            Value b = pop();
-            Value a = pop();
-            push(add_values(a, b));  // type-aware addition
-            break;
-        }
-        // ...
-    }
-}
+typedef struct {
+    Obj obj;
+    ElemTypeKind element_type;  /* Type tag for elements */
+    int count;
+    int capacity;
+    SetEntry* entries;
+} ObjSet;
+
+typedef struct {
+    Value value;
+    bool is_occupied;
+    bool is_tombstone;
+} SetEntry;
 ```
 
-### Pattern 4: Tagged Union Value Representation
+**Why this design:** A set is a hash table with keys only, no values. Share the same `value_hash()` function from ObjDict. The SetEntry is simpler than DictEntry -- just a Value and occupancy flags. Same open-addressing, same load factor (0.75), same tombstone strategy.
 
-**What:** Runtime values are represented as a C struct containing a type tag and a union of possible payloads. This avoids heap allocation for primitives.
+### ObjTuple
 
-**When to use:** Always in a C-based VM with multiple value types.
+```c
+/* Add to ObjType enum: */
+OBJ_TUPLE,
 
-**Trade-offs:**
-- PRO: Primitives (int, float, bool) stay on the stack -- no heap allocation
-- PRO: Type checking at runtime is a simple tag comparison
-- CON: Every value is sizeof(tag) + sizeof(largest_union_member), even bools
-- CON: NaN-boxing is more space-efficient but harder to implement
+typedef struct {
+    Obj obj;
+    int length;                 /* Number of elements (fixed at creation) */
+    Value* elements;            /* Heap-allocated array of Values */
+} ObjTuple;
+```
 
-**Example:**
+**Why this design:** Tuples are immutable fixed-size heterogeneous collections. Unlike arrays (homogeneous, resizable), tuples hold a fixed set of values of potentially different types determined at construction. The element array is allocated once and never resized. No `ElemTypeKind` -- tuples are heterogeneous, and the type checker validates element types at compile time.
+
+**Hashability:** Tuples are hashable if all their elements are hashable. This enables tuples as dictionary keys. Hash by combining element hashes with FNV-1a chaining.
+
+### ObjMatrix
+
+```c
+/* Add to ObjType enum: */
+OBJ_MATRIX,
+
+typedef struct {
+    Obj obj;
+    int rows;
+    int cols;
+    double* data;               /* Row-major flat array: data[row * cols + col] */
+} ObjMatrix;
+```
+
+**Why this design:** Matrices are 2D numeric arrays for math operations. Use `double` storage (not `Value`) for performance -- matrices are always numeric. Row-major layout is the C convention and cache-friendly for row iteration. Store as a flat array with `[row * cols + col]` indexing rather than an array of arrays. This avoids pointer chasing and enables future SIMD optimization.
+
+**Element type:** Always `double`. Integer matrices are out of scope (the user can use arrays of arrays for that). This simplifies the implementation enormously. If the user assigns an `int` to a matrix element, it is promoted to `double`.
+
+## New Type System Extensions (checker.h)
+
+### PepperTypeKind Additions
+
+```c
+typedef enum PepperTypeKind {
+    /* ... existing types ... */
+    TYPE_DICT,      /* dict[K, V] -- key_type and value_type */
+    TYPE_SET,       /* set[T] -- element_type */
+    TYPE_TUPLE,     /* tuple[T1, T2, ...] -- element_types array */
+    TYPE_MATRIX,    /* matrix -- always float internally */
+} PepperTypeKind;
+```
+
+### PepperType Union Extensions
+
+```c
+struct PepperType {
+    PepperTypeKind kind;
+    union {
+        struct { PepperType* element_type; } array;
+        struct { const char* name; int name_len; } breed;
+        struct {
+            PepperType* param_types;
+            int param_count;
+            PepperType* return_type;
+        } function;
+        /* NEW: */
+        struct {
+            PepperType* key_type;
+            PepperType* value_type;
+        } dict;
+        struct { PepperType* element_type; } set;
+        struct {
+            PepperType** element_types;  /* Arena-allocated array */
+            int element_count;
+        } tuple;
+        /* matrix has no inner type data -- always float */
+    };
+};
+```
+
+### Type Annotation Syntax
+
+| Type | Annotation | Example |
+|------|-----------|---------|
+| Dict | `dict[K, V]` | `let ages: dict[str, int] = {}` |
+| Set | `set[T]` | `let ids: set[int] = {}` |
+| Tuple | `(T1, T2, ...)` | `let pair: (int, str) = (1, "hello")` |
+| Matrix | `matrix` | `let m: matrix = matrix(3, 3)` |
+
+**Parsing type annotations:** The `resolve_type` function in checker.c currently handles `int`, `float`, `str`, `bool`, `[T]` (array), `fn(...)`, and breed names. Add cases for:
+- `dict` followed by `[K, V]` -- parse two inner types
+- `set` followed by `[T]` -- parse one inner type
+- `(T1, T2, ...)` -- parse parenthesized type list (new syntax in type_ann)
+- `matrix` -- simple keyword, no parameters
+
+### BreedInfo Inheritance Extension
+
+```c
+typedef struct {
+    /* ... existing fields ... */
+    const char* parent_name;     /* NULL if no parent */
+    int parent_name_len;
+    BreedInfo* parent;           /* Resolved pointer (set in pass 1.5) */
+    /* Methods include inherited ones -- override replaces parent entry */
+} BreedInfo;
+```
+
+### types_equal Extension
+
+The `types_equal` function needs new cases:
+- `TYPE_DICT`: both key_type and value_type must match
+- `TYPE_SET`: element_type must match
+- `TYPE_TUPLE`: element count must match AND each element type must match
+- `TYPE_MATRIX`: always equal to another matrix
+
+For breed inheritance, add subtype checking: `types_assignable(target, source)` where a child breed is assignable to a parent breed variable. This is a NEW function -- `types_equal` stays strict.
+
+## New Tokens (token.h)
+
+```c
+/* New keyword tokens: */
+TOKEN_DICT_TYPE,        /* dict */
+TOKEN_SET_TYPE,         /* set */
+TOKEN_MATRIX_TYPE,      /* matrix */
+TOKEN_EXTENDS,          /* extends (breed Parent: extends Child:) */
+TOKEN_SUPER,            /* super (parent method call in overridden tricks) */
+TOKEN_ARROW,            /* => (pattern matching arm) */
+TOKEN_PIPE,             /* | (pattern matching OR-pattern, if needed) */
+TOKEN_UNDERSCORE,       /* _ (wildcard pattern) */
+```
+
+**Design decisions:**
+- `extends` rather than a dog-themed keyword because it is a well-known OOP concept and Pepper uses conventional keywords for non-personality features.
+- `super` for parent method dispatch, following the same logic.
+- `=>` for pattern matching arms -- distinct from `=` (assignment) and `:` (block start).
+- `_` as wildcard pattern -- universal convention across all languages with pattern matching.
+
+## New AST Nodes (ast.h)
+
 ```c
 typedef enum {
-    VAL_BOOL,
-    VAL_INT,
-    VAL_FLOAT,
-    VAL_NIL,
-    VAL_OBJ,    // pointer to heap-allocated object (string, function, breed)
-} ValueType;
+    /* ... existing node types ... */
 
-typedef struct {
-    ValueType type;
-    union {
-        bool boolean;
-        int64_t integer;
-        double floating;
-        Obj* obj;       // heap objects use a separate object system
-    } as;
-} Value;
+    /* New literal/construction nodes: */
+    NODE_DICT_LITERAL,      /* {key: value, key: value, ...} */
+    NODE_SET_LITERAL,       /* {value, value, ...} (disambiguated by context/type) */
+    NODE_TUPLE_LITERAL,     /* (expr, expr, ...) */
+    NODE_MATRIX_LITERAL,    /* matrix(rows, cols) or matrix(rows, cols, init_val) */
 
-// Usage:
-#define IS_INT(value)    ((value).type == VAL_INT)
-#define AS_INT(value)    ((value).as.integer)
-#define INT_VAL(val)     ((Value){VAL_INT, {.integer = val}})
+    /* New pattern matching nodes: */
+    NODE_MATCH,             /* sniff expr: with pattern arms */
+    NODE_MATCH_ARM,         /* pattern => body */
+    NODE_PATTERN_LITERAL,   /* literal value pattern */
+    NODE_PATTERN_WILDCARD,  /* _ pattern */
+    NODE_PATTERN_BINDING,   /* name pattern (binds matched value) */
+    NODE_PATTERN_TYPE,      /* type-check pattern: name: Type */
+
+    /* New type annotation node variant: */
+    NODE_TUPLE_TYPE,        /* (T1, T2, ...) type annotation */
+} NodeType;
 ```
 
-**Pepper-specific note:** Because Pepper is statically typed, the type checker has already verified types at compile time. The runtime tags serve as safety nets and for polymorphic operations (printing values of any type). You may later explore removing runtime tags for statically-proven code paths as an optimization.
+### AST Node Union Members
 
-### Pattern 5: Hierarchical Symbol Table with Scope Chain
-
-**What:** Each lexical scope (function body, loop body, block) gets its own symbol table that points to its enclosing scope. Name lookup walks up the chain.
-
-**When to use:** Any language with nested scopes and static typing.
-
-**Trade-offs:**
-- PRO: Natural representation of lexical scoping
-- PRO: Closures and free variables fall out naturally from the chain walk
-- CON: Hash table per scope has overhead for small scopes
-- CON: Chain walking is O(depth) per lookup
-
-**Example:**
 ```c
-typedef struct SymTable {
-    struct SymTable* enclosing;  // parent scope (NULL for global)
-    HashTable entries;           // name -> Symbol mapping
-    int local_count;             // number of locals in this scope
-} SymTable;
+/* In ASTNode union: */
+struct {
+    ASTNode** keys;         /* Array of key expressions */
+    ASTNode** values;       /* Array of value expressions */
+    int entry_count;
+} dict_literal;
 
-typedef struct {
-    const char* name;
-    Type* type;                  // resolved type
-    int slot;                    // stack slot (for locals) or global index
-    bool is_mutable;             // let vs mut
-    bool is_initialized;
-} Symbol;
+struct {
+    ASTNode** elements;
+    int element_count;
+} set_literal;
 
-// Lookup walks the scope chain
-Symbol* resolve(SymTable* scope, const char* name) {
-    while (scope != NULL) {
-        Symbol* sym = hash_table_get(&scope->entries, name);
-        if (sym != NULL) return sym;
-        scope = scope->enclosing;
+struct {
+    ASTNode** elements;
+    int element_count;
+} tuple_literal;
+
+struct {
+    ASTNode* rows;          /* Integer expression */
+    ASTNode* cols;          /* Integer expression */
+    ASTNode* init_value;    /* Optional initial value expression */
+} matrix_literal;
+
+struct {
+    ASTNode* subject;       /* The expression being matched */
+    ASTNode** arms;         /* Array of NODE_MATCH_ARM */
+    int arm_count;
+} match_stmt;
+
+struct {
+    ASTNode* pattern;       /* The pattern to match */
+    ASTNode* guard;         /* Optional guard expression (NULL if none) */
+    ASTNode* body;          /* Block to execute on match */
+} match_arm;
+
+/* breed_def extension: */
+struct {
+    Token name;
+    Token parent;           /* Parent breed name (zero-initialized if none) */
+    ASTNode** members;
+    int member_count;
+} breed_def;
+
+/* fn_def extension for default parameters: */
+struct {
+    Token name;
+    ASTNode** params;
+    int param_count;
+    ASTNode** defaults;     /* Parallel array: defaults[i] is NULL or default expr for params[i] */
+    ASTNode* return_type;
+    ASTNode* body;
+} fn_def;
+```
+
+## New Opcodes (opcode.h)
+
+### Dictionary Operations
+
+```c
+OP_DICT_NEW,        /* Create dict from stack: [opcode][count] -- pop count*2 values (key,val pairs), push ObjDict */
+OP_DICT_GET,        /* Pop key, pop dict, push value (runtime error if key missing) */
+OP_DICT_SET,        /* Pop value, pop key, peek dict, set entry, push value */
+```
+
+### Set Operations
+
+```c
+OP_SET_NEW,         /* Create set from stack: [opcode][count] -- pop count values, push ObjSet */
+```
+
+### Tuple Operations
+
+```c
+OP_TUPLE_NEW,       /* Create tuple from stack: [opcode][count] -- pop count values, push ObjTuple */
+```
+
+### Matrix Operations
+
+```c
+OP_MATRIX_NEW,      /* Create matrix: [opcode] -- pop cols, pop rows, push ObjMatrix */
+```
+
+### Pattern Matching
+
+```c
+OP_MATCH_VALUE,     /* Compare TOS with subject: [opcode] -- pop pattern, peek subject, push bool */
+OP_MATCH_TYPE,      /* Check type of subject: [opcode][type_tag] -- peek subject, push bool */
+OP_MATCH_BIND,      /* Bind subject to local: [opcode][slot] -- peek subject, store to local */
+```
+
+### Inheritance
+
+```c
+OP_INHERIT,         /* Set up inheritance: [opcode] -- pop child class, pop parent class, copy methods, push child */
+OP_GET_SUPER,       /* Resolve parent method: [opcode][name_constant] -- pop instance, push bound method from parent class */
+```
+
+**Design note:** Reuse existing opcodes where possible:
+- `OP_INDEX_GET` / `OP_INDEX_SET` already exist and can be extended to handle dict `[]` access, tuple indexing, and matrix indexing (with row,col pair). The VM handler just adds new type checks.
+- `OP_INVOKE` already does method dispatch. For inherited methods, the VM walks up the class hierarchy -- no new opcode needed. `OP_GET_SUPER` is only needed for explicit `super.method()` calls.
+- Set operations (add, remove, contains) use `OP_INVOKE` -- they are methods, not special syntax.
+
+## Module-by-Module Integration Details
+
+### 1. Lexer (lexer.c)
+
+**Modifications:**
+- Add keyword recognition for `dict`, `set`, `matrix`, `extends`, `super`
+- Add `=>` two-character token scanning (TOKEN_ARROW)
+- Add `_` as TOKEN_UNDERSCORE when it appears as a standalone identifier (not part of a longer name)
+- No changes to indentation handling
+
+**Complexity:** LOW. The lexer is a straightforward scanner. Adding keywords means adding entries to the keyword table. Adding `=>` means adding a case in the two-character token scanner alongside `==`, `!=`, `<=`, `>=`.
+
+### 2. Parser (parser.c)
+
+**Modifications needed per feature:**
+
+**Dictionaries:**
+- Parse `{key: value, ...}` as NODE_DICT_LITERAL. Disambiguate from sets: if first element is followed by `:`, it is a dict. Empty `{}` requires type annotation context.
+- Parse `dict[K, V]` type annotations in type_ann handler.
+
+**Sets:**
+- Parse `{value, value, ...}` as NODE_SET_LITERAL. If first element is NOT followed by `:`, it is a set.
+- Parse `set[T]` type annotations.
+- Empty `{}` with `set[T]` annotation -> empty set.
+
+**Tuples:**
+- Parse `(expr, expr, ...)` as NODE_TUPLE_LITERAL. Disambiguate from grouping: `(expr)` is grouping, `(expr,)` or `(expr, expr)` is a tuple. The trailing comma disambiguates single-element tuples.
+- Parse `(T1, T2)` tuple type annotations -- extends the type_ann handler.
+
+**Matrices:**
+- Parse `matrix(rows, cols)` as NODE_MATRIX_LITERAL. This looks like a regular function call to `matrix` -- the parser can recognize it as a special constructor, OR it can be a regular call to a built-in function (simpler approach). **Recommendation:** Treat `matrix` as a built-in function, not special syntax. This avoids new parser rules.
+
+**Default parameters:**
+- Extend parameter parsing in `parse_fn_def`: after the type annotation, check for `= expr`. Store defaults in a parallel array. Only trailing parameters may have defaults (enforce in parser or checker).
+
+**Pattern matching:**
+- Extended `sniff` syntax. When `sniff` is followed by an expression and then `:` with pattern arms (not a boolean condition), parse as NODE_MATCH.
+- Each arm: `pattern => body` or `pattern: body` (using `:` to be consistent with Pepper block syntax -- **recommend `:` not `=>`**).
+- Patterns: literal values, `_` wildcard, identifier (binding), `name: Type` (type pattern).
+- The parser must disambiguate between regular `sniff` (if-statement) and pattern match `sniff` based on whether the body contains pattern arms.
+
+**Breed inheritance:**
+- Extend breed_def parsing: after `breed Name`, check for `extends ParentName` before the colon.
+- Parse `super.method()` as a member access on the `super` keyword.
+
+**Complexity:** MEDIUM-HIGH. The parser is the most heavily modified module. Dict/set disambiguation and sniff/pattern-match disambiguation are the trickiest parts.
+
+### 3. Type Checker (checker.c)
+
+**New type checking functions needed:**
+
+```
+check_dict_literal()    -- verify all keys same type, all values same type
+check_set_literal()     -- verify all elements same type, elements are hashable
+check_tuple_literal()   -- record element types, verify against annotation if present
+check_match()           -- verify pattern types compatible with subject type,
+                           check exhaustiveness (optional, can defer)
+check_matrix_literal()  -- verify rows/cols are int expressions
+```
+
+**Modifications to existing functions:**
+
+- `resolve_type()`: Add cases for TYPE_DICT, TYPE_SET, TYPE_TUPLE, TYPE_MATRIX
+- `types_equal()`: Add structural equality for new compound types
+- `check_call()`: Handle default parameters -- allow fewer arguments than param count when defaults fill the gap
+- `check_method_call()`: Walk inheritance chain to find methods
+- `check_identifier()`: Handle `super` keyword (valid only inside methods of breeds with a parent)
+- `register_breed()`: Record parent breed, copy parent fields and method signatures
+- `check_breed_def()`: Verify overriding methods have compatible signatures
+- `check_index_expr()`: Add dict indexing (key type must match dict key type), tuple indexing (index must be int literal for type resolution), matrix indexing
+
+**New function: `types_assignable(target, source)`:**
+- For non-breed types: delegates to `types_equal`
+- For breed types: `source` is assignable to `target` if `source == target` or `source` is a descendant of `target` (walk parent chain)
+- Used in assignment checking, function argument checking, and return type checking
+
+**Inheritance-specific checking:**
+- Pass 1 must register breeds in dependency order (parent before child). If forward references are needed, add a Pass 1.5 that resolves parent pointers after all breeds are registered.
+- Method override checking: overriding method must have same parameter types and return type (invariant). Covariant return types are too complex for v1.1.
+- `super` is valid only inside a breed method whose breed has a parent.
+
+**Complexity:** HIGH. The type checker gets the most conceptual complexity. Inheritance subtyping, pattern match type narrowing, and compound type structural equality are all non-trivial.
+
+### 4. Compiler (compiler.c)
+
+**New emission functions:**
+
+```
+emit_dict_literal()     -- push keys and values interleaved, emit OP_DICT_NEW
+emit_set_literal()      -- push elements, emit OP_SET_NEW
+emit_tuple_literal()    -- push elements, emit OP_TUPLE_NEW
+emit_match()            -- emit subject, then for each arm: emit pattern check,
+                           conditional jump, arm body, jump to end
+emit_default_params()   -- at function entry, check arg count and fill defaults
+```
+
+**Modifications to existing functions:**
+
+- `emit_fn_def()`: Emit preamble code for default parameters. At function entry, check which arguments were not provided and push default values.
+- `emit_breed_def()`: Emit OP_INHERIT after OP_CLASS if breed has parent. Copy parent methods before defining child methods (so overrides replace inherited ones).
+- `emit_call()`: Extend call emission for functions with defaults -- always emit OP_CALL with actual arg count. The callee's bytecode fills in missing defaults.
+- `emit_node()`: Add cases for NODE_DICT_LITERAL, NODE_SET_LITERAL, NODE_TUPLE_LITERAL, NODE_MATCH.
+
+**Pattern matching compilation strategy:**
+```
+// sniff subject:
+//     1: body1
+//     2: body2
+//     _: default_body
+
+// Compiles to:
+emit(subject)                    // push subject value
+emit(OP_CONSTANT, 1)            // push pattern 1
+emit(OP_MATCH_VALUE)            // compare, push bool
+emit(OP_JUMP_IF_FALSE, arm2)   // skip if no match
+emit(OP_POP)                    // pop bool
+emit(body1)
+emit(OP_JUMP, end)
+// arm2:
+emit(OP_POP)                    // pop bool
+emit(OP_CONSTANT, 2)
+emit(OP_MATCH_VALUE)
+emit(OP_JUMP_IF_FALSE, default)
+emit(OP_POP)
+emit(body2)
+emit(OP_JUMP, end)
+// default:
+emit(OP_POP)                    // pop bool
+emit(default_body)
+// end:
+emit(OP_POP)                    // pop subject
+```
+
+**Default parameters compilation strategy:**
+```
+// fn greet(name: str, greeting: str = "Hello"):
+//     bark(f"{greeting}, {name}!")
+
+// Compiles to: (inside function body preamble)
+// Check if arg_count < param_count, fill defaults
+// This is handled at the call site OR at function entry:
+
+// Option A (call-site): Compiler always pushes all arguments.
+//   If caller omits an argument, compiler emits the default value.
+//   Pro: Simple VM. Con: Compiler needs default values at call site.
+
+// Option B (function-entry): Function checks arg_count and fills missing.
+//   Pro: Default values live with the function definition.
+//   Con: Need new opcode or convention for variable arg counts.
+
+// RECOMMENDATION: Option A (call-site filling).
+// The type checker already validates which arguments are missing.
+// The compiler knows the default values from the AST.
+// At each call site, emit the default expression for any missing argument.
+// OP_CALL arg_count is always == param_count (all slots filled).
+```
+
+**Complexity:** MEDIUM. The compiler is mechanical -- once the AST and opcodes are defined, emission follows a consistent pattern. Pattern matching compilation is the most complex part.
+
+### 5. VM (vm.c) and Objects (object.c)
+
+**New in vm.c -- opcode handlers:**
+
+- `OP_DICT_NEW`: Pop count*2 values (alternating key, value), create ObjDict, push.
+- `OP_SET_NEW`: Pop count values, create ObjSet, push.
+- `OP_TUPLE_NEW`: Pop count values, create ObjTuple, push.
+- `OP_MATRIX_NEW`: Pop cols, pop rows, allocate ObjMatrix with zeros, push.
+- `OP_DICT_GET`: Pop key, pop dict, lookup, push value or runtime error.
+- `OP_DICT_SET`: Pop value, pop key, peek dict, set entry, push value.
+- `OP_MATCH_VALUE`: Pop pattern, peek subject, push bool (values_equal comparison).
+- `OP_MATCH_TYPE`: Read type tag byte, peek subject, push bool (type check).
+- `OP_MATCH_BIND`: Read slot byte, peek subject, copy to local slot.
+- `OP_INHERIT`: Pop child class, peek parent class, copy methods table, push child.
+- `OP_GET_SUPER`: Read name constant, resolve method from parent class chain.
+
+**Extend existing OP_INDEX_GET handler:**
+```c
+case OP_INDEX_GET: {
+    Value index_val = pop(vm);
+    Value object = pop(vm);
+
+    /* Existing: string indexing */
+    if (IS_STRING(object) && IS_INT(index_val)) { ... }
+    /* Existing: array indexing */
+    if (IS_ARRAY(object) && IS_INT(index_val)) { ... }
+
+    /* NEW: dict indexing */
+    if (IS_DICT(object)) {
+        ObjDict* dict = AS_DICT(object);
+        /* Use value_hash + value_equal to find entry */
+        ...
     }
-    return NULL;  // undeclared
+    /* NEW: tuple indexing */
+    if (IS_TUPLE(object) && IS_INT(index_val)) {
+        ObjTuple* tuple = AS_TUPLE(object);
+        int64_t idx = AS_INT(index_val);
+        if (idx < 0 || idx >= tuple->length) { runtime_error(...); }
+        push(vm, tuple->elements[idx]);
+        break;
+    }
+    /* NEW: matrix indexing -- requires (row, col) tuple or two indices */
+    ...
 }
 ```
 
-## Data Flow
+**Extend existing OP_INVOKE handler:**
+```c
+case OP_INVOKE: {
+    /* ... existing dispatch ... */
 
-### Compilation Data Flow
+    if (IS_INSTANCE(receiver)) {
+        ObjInstance* instance = AS_INSTANCE(receiver);
+        /* Walk class hierarchy for method resolution */
+        ObjClass* klass = instance->klass;
+        ObjClosure* method = NULL;
+        while (klass != NULL && method == NULL) {
+            method = (ObjClosure*)table_get(&klass->methods, ...);
+            klass = klass->parent;  /* NEW: walk up hierarchy */
+        }
+        /* ... rest of dispatch ... */
+    }
 
-```
-Source Text (const char*)
-    |
-    | lex()
-    v
-Token Stream (Token[])
-    |  Each token: { type, lexeme, line, column }
-    |  Special tokens: TOKEN_INDENT, TOKEN_DEDENT, TOKEN_NEWLINE, TOKEN_EOF
-    |
-    | parse()
-    v
-Abstract Syntax Tree (AST*)
-    |  Tree of nodes: FnDecl, BinaryExpr, IfStmt, LoopStmt, etc.
-    |  Each node stores source location for error reporting
-    |  Types NOT yet resolved (only syntactic structure)
-    |
-    | check_types()
-    v
-Annotated AST + Symbol Table
-    |  AST nodes now carry resolved type information
-    |  Symbol table maps every name to its type, scope depth, and stack slot
-    |  Type errors have been caught and reported
-    |
-    | compile()
-    v
-Chunk (bytecode container)
-    |  code[]: uint8_t array of opcodes and operands
-    |  constants[]: Value array (literals, function objects)
-    |  lines[]: int array (source line per instruction, for errors)
-    |
-    | vm_run()
-    v
-Execution (side effects, return value)
-    VM state: evaluation stack, call frames, global table
-    Output via bark() -> stdout
+    /* NEW: dict method dispatch */
+    if (IS_DICT(receiver)) {
+        return invoke_dict_method(vm, method_name, arg_count);
+    }
+    /* NEW: set method dispatch */
+    if (IS_SET(receiver)) {
+        return invoke_set_method(vm, method_name, arg_count);
+    }
+    /* NEW: tuple method dispatch (length only) */
+    if (IS_TUPLE(receiver)) {
+        return invoke_tuple_method(vm, method_name, arg_count);
+    }
+    /* NEW: matrix method dispatch */
+    if (IS_MATRIX(receiver)) {
+        return invoke_matrix_method(vm, method_name, arg_count);
+    }
+}
 ```
 
-### Runtime Execution Data Flow
+**New in object.c:**
 
-```
-Chunk.code[]  ----ip---->  Current Instruction
-                                |
-                 +--------------+--------------+
-                 |              |              |
-           OP_CONSTANT     OP_ADD/etc      OP_CALL
-                 |              |              |
-                 v              v              v
-           constants[]    stack[top-1]    Push new CallFrame
-           lookup by     + stack[top]    {function, ip, slots}
-           operand idx        |              |
-                 |           pop 2           Save caller ip
-                 v          push result      Set ip to callee
-           push value          |             code start
-            on stack           v              |
-                 |         stack[top]         v
-                 v              |         Resume in callee
-           stack[top]          ...        function bytecode
+- `new_dict()`, `new_set()`, `new_tuple()`, `new_matrix()` constructors
+- `obj_free()` cases for OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX
+- `value_hash(Value v)` -- core hashing function for dict/set keys
+- Dict/set internal operations: `dict_get()`, `dict_set()`, `dict_delete()`, `set_add()`, `set_contains()`, `set_remove()`
+
+**ObjClass inheritance extension:**
+```c
+typedef struct {
+    Obj obj;
+    ObjString* name;
+    Table methods;
+    ObjString** field_names;
+    int field_count;
+    /* NEW: */
+    struct ObjClass* parent;    /* NULL if no parent breed */
+} ObjClass;
 ```
 
-### Key Data Flows
+**New in value.c:**
+- `value_print()`: Add cases for OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX
+- `values_equal()`: Extend OBJ comparison -- currently pointer-only. For tuples, structural equality (element-by-element). For dicts/sets, structural equality (all entries match). For matrices, element-by-element.
+- `value_to_string()`: Add string representations for new types
 
-1. **Source-to-tokens:** The lexer reads characters one at a time. It maintains an indentation stack (int array) to emit INDENT/DEDENT. Tokens are produced on demand (the parser calls `next_token()` -- no intermediate array needed).
+**Complexity:** MEDIUM-HIGH. The VM modifications are numerous but individually straightforward. The `value_hash` function is the most architecturally significant new piece.
 
-2. **Tokens-to-AST:** The parser calls the lexer for tokens and builds heap-allocated AST nodes. Each parse function (e.g., `parse_if_stmt`) corresponds to a grammar rule. The AST is the first persistent data structure in the pipeline.
+### 6. Debug (debug.c)
 
-3. **AST-to-annotated-AST:** The type checker walks the AST twice. Pass 1 collects all declarations (function signatures, variable types) into the symbol table. Pass 2 checks usages against declarations, verifying type compatibility and annotating each expression node with its resolved type.
+Add disassembly for every new opcode. Straightforward -- follows existing patterns:
+- `OP_DICT_NEW`, `OP_SET_NEW`, `OP_TUPLE_NEW`: byte_instruction (count operand)
+- `OP_MATRIX_NEW`: simple_instruction (no operands)
+- `OP_DICT_GET`, `OP_DICT_SET`: simple_instruction
+- `OP_MATCH_VALUE`: simple_instruction
+- `OP_MATCH_TYPE`: byte_instruction (type tag)
+- `OP_MATCH_BIND`: byte_instruction (slot)
+- `OP_INHERIT`: simple_instruction
+- `OP_GET_SUPER`: constant_instruction (name)
 
-4. **Annotated-AST-to-bytecode:** The compiler walks the annotated AST and emits instructions into a Chunk. Local variables map to stack slots (resolved during type checking). Constants go into the constant pool. Nested functions create nested Chunks.
+### 7. ElemTypeKind Extension
 
-5. **Bytecode-to-execution:** The VM reads one byte at a time from `chunk->code[ip]`, decodes the opcode, and dispatches to the handler. The evaluation stack shuttles values between instructions. Call frames manage function invocation state.
+The existing `ElemTypeKind` enum in object.h is used by `ObjArray` to tag element types at runtime. Extend it:
 
-## Scaling Considerations
-
-These are not "user scale" considerations (Pepper is a programming language, not a service) but rather "program complexity scale" -- how the architecture handles increasingly complex Pepper programs.
-
-| Scale | Architecture Adjustments |
-|-------|--------------------------|
-| Toy programs (<100 lines) | Everything works. Single-pass compilation is fine. Linear symbol table lookup is fine. |
-| Small programs (100-1000 lines) | Hash table symbol table becomes important. Constant pool may exceed 256 entries -- need OP_CONSTANT_LONG (16-bit operand). |
-| Medium programs (1K-10K lines) | Module/import system needed (`retrieve`). Separate compilation per module. Bytecode serialization to disk (.pbc files). |
-| Large programs (10K+ lines) | Compilation speed matters. Consider incremental compilation. Stack overflow risk in deep recursion -- may need stack growth. |
-
-### Scaling Priorities
-
-1. **First bottleneck: Constant pool overflow.** A single-byte operand for OP_CONSTANT limits you to 256 constants per chunk. Plan for a two-byte variant (OP_CONSTANT_LONG) from the start.
-2. **Second bottleneck: Deep recursion.** Fixed-size call frame stack will overflow. Start with 256 frames, but plan the error handling for stack overflow early.
-3. **Third bottleneck: String interning.** Without string interning, every string comparison is O(n). Intern strings at creation time so equality checks become pointer comparisons.
-
-## Anti-Patterns
-
-### Anti-Pattern 1: Skipping the AST (Single-Pass Compilation from Tokens)
-
-**What people do:** Compile directly from the parser to bytecode in a single pass, as clox does (Crafting Interpreters Part III).
-
-**Why it is wrong for Pepper:** clox is dynamically typed -- it has no type checking pass, so single-pass works. Pepper is statically typed. You MUST have the full AST available before type checking, because type checking requires forward references (a function declared later can be called earlier) and multi-pass analysis. Building an AST is not optional for Pepper.
-
-**Do this instead:** Build a full AST in the parser. Walk it in the type checker. Walk it again in the compiler. The extra AST walk is negligible cost compared to the architectural clarity gained.
-
-### Anti-Pattern 2: Mixing Indentation Logic into the Parser
-
-**What people do:** Try to handle indentation-based scoping in the parser by counting whitespace during parsing.
-
-**Why it is wrong:** It makes the parser context-sensitive, which breaks recursive descent. The parser's grammar becomes entangled with whitespace rules, making it nearly impossible to maintain or extend.
-
-**Do this instead:** Handle ALL indentation logic in the lexer. Emit INDENT and DEDENT tokens. The parser treats them exactly like `{` and `}` in a brace-delimited language. This is exactly how CPython does it, and it is the established correct approach (Landin's offside rule).
-
-### Anti-Pattern 3: Runtime Type Checking Without Compile-Time Types
-
-**What people do:** Declare the language "statically typed" but only check types at runtime via value tags, because it is easier to implement.
-
-**Why it is wrong:** You lose all the benefits of static typing: no compile-time error catching, no type-based optimizations, no IDE-ready type information. Users get the syntax burden of type annotations with none of the benefits.
-
-**Do this instead:** Implement a real type checker pass that runs before bytecode compilation. The runtime tags then serve as debug assertions, not as the type system.
-
-### Anti-Pattern 4: Monolithic Source File
-
-**What people do:** Put the entire compiler in one or two .c files because "it is a small project."
-
-**Why it is wrong:** Compilation stages have fundamentally different concerns. A lexer bug and a VM bug require different mental models to debug. Monolithic files make testing individual stages impossible and code navigation painful.
-
-**Do this instead:** One .h/.c pair per major component. The overhead of a few extra files is trivially small. The clarity gained is enormous.
-
-### Anti-Pattern 5: Neglecting Error Recovery
-
-**What people do:** Stop compilation at the first error.
-
-**Why it is wrong:** Users write code with multiple errors. If the compiler stops at the first one, the edit-compile-fix cycle becomes agonizingly slow.
-
-**Do this instead:** Implement panic mode recovery in the parser (synchronize at statement boundaries). In the type checker, continue checking after type errors using an "error type" sentinel. Report all errors at the end. This does not need to be perfect in v1, but the architecture should support it.
-
-## Integration Points
-
-### Internal Boundaries
-
-| Boundary | Communication | Notes |
-|----------|---------------|-------|
-| Lexer -> Parser | `next_token()` pull interface | Parser calls lexer on demand. No intermediate token array. Keeps memory low. |
-| Parser -> Type Checker | `AST*` tree passed by pointer | Type checker receives ownership of AST. Annotates in-place. |
-| Type Checker -> Compiler | `AST*` + `SymTable*` | Compiler reads type annotations and symbol slot assignments from the annotated AST. |
-| Compiler -> VM | `Chunk*` passed by pointer | VM does not own the chunk -- it reads from it. Chunk may outlive the VM run (for REPL). |
-| All stages -> Error Reporter | Shared `ErrorContext*` | Every stage writes errors to the same reporter. Reporter owns the error list and handles display. |
-| VM -> Built-ins | Function pointer table | Native functions are registered as `NativeFn` objects. VM calls them through a unified interface. |
-
-### Build Order Dependencies (What to Build First)
-
-This is the critical information for roadmap phasing. Each component depends on the ones above it:
-
-```
-Layer 0 (Foundation):
-    common.h, value.h/c, memory.h/c, error.h/c
-    -- Shared types and utilities used by everything
-
-Layer 1 (Front-End Input):
-    token.h, lexer.h/c
-    -- Can be built and tested independently with unit tests
-    -- Test: source string in, token stream out
-
-Layer 2 (Front-End Structure):
-    ast.h/c, parser.h/c
-    -- Depends on: Layer 0, Layer 1
-    -- Test: source string in, AST out (print AST for verification)
-
-Layer 3 (Semantic Analysis):
-    types.h/c, symtable.h/c, checker.h/c
-    -- Depends on: Layer 0, Layer 2 (needs AST)
-    -- Test: AST in, annotated AST + errors out
-
-Layer 4 (Code Generation):
-    opcode.h, chunk.h/c, compiler.h/c
-    -- Depends on: Layer 0, Layer 2, Layer 3
-    -- Test: annotated AST in, bytecode out (disassemble for verification)
-
-Layer 5 (Execution):
-    object.h/c, vm.h/c, builtins.h/c
-    -- Depends on: Layer 0, Layer 4 (needs Chunk)
-    -- Test: bytecode in, output verification
-
-Layer 6 (Integration):
-    main.c, debug.h/c
-    -- Ties everything together
-    -- Test: end-to-end .pepper programs
+```c
+typedef enum {
+    ELEM_INT,
+    ELEM_FLOAT,
+    ELEM_BOOL,
+    ELEM_STR,
+    /* NEW: */
+    ELEM_DICT,
+    ELEM_SET,
+    ELEM_TUPLE,
+    ELEM_MATRIX,
+    ELEM_BREED,     /* For arrays of breed instances */
+} ElemTypeKind;
 ```
 
-**Critical path:** Layers 0-1-2-4-5 form the minimum path to "hello world" (you can skip the type checker initially by not enforcing types, just to prove the pipeline works). Layer 3 (type checker) can be slotted in between layers 2 and 4 once the basic pipeline runs.
+This is needed for arrays containing new types (`[dict[str, int]]`), and for dict/set element type tagging at runtime.
 
-### Suggested Build Order for Milestones
+## Shared Infrastructure: value_hash
 
-1. **Foundation + Lexer** -- Get tokens flowing, including INDENT/DEDENT
-2. **Parser + AST** -- Get tree structure from tokens
-3. **Minimal Compiler + VM** -- Skip type checking, compile directly from AST to bytecode, execute `bark("Hello, world!")`
-4. **Type Checker** -- Insert between parser and compiler
-5. **Full Language Features** -- Variables, functions, control flow, breeds
-6. **Standard Library + Polish** -- Built-ins, error messages, REPL
+The single most important new function, used by both ObjDict and ObjSet:
+
+```c
+uint32_t value_hash(Value value) {
+    switch (value.type) {
+        case VAL_BOOL:
+            return AS_BOOL(value) ? 1 : 0;
+        case VAL_INT: {
+            /* Hash the 8 bytes of int64_t with FNV-1a */
+            int64_t v = AS_INT(value);
+            return fnv1a_hash((const char*)&v, sizeof(v));
+        }
+        case VAL_FLOAT: {
+            /* Hash the 8 bytes of double with FNV-1a */
+            double v = AS_FLOAT(value);
+            if (v == 0.0) v = 0.0; /* Normalize -0.0 */
+            return fnv1a_hash((const char*)&v, sizeof(v));
+        }
+        case VAL_OBJ: {
+            if (IS_STRING(value)) {
+                return AS_STRING(value)->hash; /* Already cached */
+            }
+            if (IS_TUPLE(value)) {
+                /* Combine element hashes */
+                ObjTuple* t = AS_TUPLE(value);
+                uint32_t hash = 2166136261u;
+                for (int i = 0; i < t->length; i++) {
+                    hash ^= value_hash(t->elements[i]);
+                    hash *= 16777619u;
+                }
+                return hash;
+            }
+            /* Other obj types: not hashable, runtime error */
+            return 0; /* Caller must check hashability */
+        }
+    }
+    return 0;
+}
+```
+
+**Placement:** In `value.c`, alongside `values_equal`. Both are used by the dict/set implementations.
+
+## Component Boundary Diagram
+
+```
+                    EXISTING                          NEW/MODIFIED
+               +-----------------+
+               |    token.h      |  Add: TOKEN_DICT_TYPE, TOKEN_SET_TYPE,
+               |                 |        TOKEN_MATRIX_TYPE, TOKEN_EXTENDS,
+               |                 |        TOKEN_SUPER, TOKEN_ARROW, TOKEN_UNDERSCORE
+               +-----------------+
+                       |
+               +-----------------+
+               |    lexer.c      |  Add: keyword recognition for new tokens
+               |                 |  Add: => scanning
+               +-----------------+
+                       |
+               +-----------------+
+               |     ast.h       |  Add: NODE_DICT_LITERAL, NODE_SET_LITERAL,
+               |                 |        NODE_TUPLE_LITERAL, NODE_MATRIX_LITERAL,
+               |                 |        NODE_MATCH, NODE_MATCH_ARM,
+               |                 |        NODE_PATTERN_*
+               |                 |  Modify: breed_def (add parent), fn_def (add defaults)
+               +-----------------+
+                       |
+               +-----------------+
+               |    parser.c     |  Add: parse_dict_literal, parse_set_literal,
+               |                 |        parse_tuple_literal, parse_match,
+               |                 |        parse_pattern
+               |                 |  Modify: parse_breed_def, parse_fn_def,
+               |                 |           parse_primary (new literal forms)
+               +-----------------+
+                       |
+               +-----------------+
+               |   checker.h     |  Add: TYPE_DICT, TYPE_SET, TYPE_TUPLE, TYPE_MATRIX
+               |   checker.c     |  Add: check_dict_literal, check_set_literal,
+               |                 |        check_tuple_literal, check_match,
+               |                 |        types_assignable()
+               |                 |  Modify: resolve_type, types_equal,
+               |                 |           register_breed, check_call,
+               |                 |           check_method_call, check_index_expr
+               +-----------------+
+                       |
+               +-----------------+
+               |   opcode.h      |  Add: OP_DICT_NEW, OP_SET_NEW, OP_TUPLE_NEW,
+               |                 |        OP_MATRIX_NEW, OP_DICT_GET, OP_DICT_SET,
+               |                 |        OP_MATCH_*, OP_INHERIT, OP_GET_SUPER
+               +-----------------+
+                       |
+               +-----------------+
+               |  compiler.c     |  Add: emit_dict_literal, emit_set_literal,
+               |                 |        emit_tuple_literal, emit_match
+               |                 |  Modify: emit_breed_def, emit_fn_def,
+               |                 |           emit_call, emit_node
+               +-----------------+
+                       |
+               +-----------------+
+               |   object.h      |  Add: OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX
+               |   object.c      |  Add: ObjDict, ObjSet, ObjTuple, ObjMatrix structs
+               |                 |        new_dict(), new_set(), new_tuple(), new_matrix()
+               |                 |        obj_free cases, value_hash()
+               |                 |  Modify: ObjClass (add parent pointer)
+               +-----------------+
+                       |
+               +-----------------+
+               |   value.c       |  Add: value_hash(), print/equal cases for new types
+               |                 |  Modify: value_print, values_equal, value_to_string
+               +-----------------+
+                       |
+               +-----------------+
+               |     vm.c        |  Add: OP handlers for all new opcodes
+               |                 |        invoke_dict_method, invoke_set_method,
+               |                 |        invoke_tuple_method, invoke_matrix_method
+               |                 |  Modify: OP_INVOKE (inheritance walk),
+               |                 |           OP_INDEX_GET/SET (new type cases),
+               |                 |           OP_CALL (breed construction with inheritance)
+               +-----------------+
+                       |
+               +-----------------+
+               |    debug.c      |  Add: disassembly for all new opcodes
+               +-----------------+
+```
+
+## Suggested Build Order
+
+Build order is driven by feature dependencies. Each step should produce a testable, working increment.
+
+### Phase 1: value_hash + ObjDict + ObjSet Infrastructure
+
+**Rationale:** Dict and set both need `value_hash()`. Build the hashing infrastructure first, then dict (more complex), then set (reuses hash infra).
+
+1. Add `value_hash()` to value.c
+2. Add ObjDict to object.h/c (struct, constructor, free, internal operations)
+3. Add ObjSet to object.h/c (struct, constructor, free, internal operations)
+4. Add ElemTypeKind extensions
+5. Extend value_print, values_equal, value_to_string for new types
+6. Unit test: create dicts/sets in C, verify hash/insert/lookup/delete
+
+### Phase 2: ObjTuple + ObjMatrix Infrastructure
+
+**Rationale:** Tuples are simpler than dict/set (no hashing needed for the tuple itself, only if used as dict keys). Matrices are self-contained.
+
+1. Add ObjTuple to object.h/c
+2. Add ObjMatrix to object.h/c
+3. Extend value_print, values_equal, value_to_string
+4. Unit test: create tuples/matrices in C, verify operations
+
+### Phase 3: Lexer + Token Extensions
+
+**Rationale:** All features need new tokens. Do this as one batch.
+
+1. Add all new token types to token.h
+2. Add keyword recognition to lexer.c
+3. Add `=>` and `_` scanning
+4. Unit test: verify new tokens are recognized
+
+### Phase 4: Parser + AST Extensions
+
+**Rationale:** All features need AST nodes. Parse all new syntax.
+
+1. Add new NodeType values to ast.h
+2. Add union members for new node data
+3. Extend breed_def and fn_def AST nodes
+4. Implement parse_dict_literal, parse_set_literal (with disambiguation)
+5. Implement parse_tuple_literal (with grouping disambiguation)
+6. Extend parse_breed_def (extends clause)
+7. Extend parse_fn_def (default parameters)
+8. Implement parse_match (pattern matching syntax)
+9. Unit test: parse new syntax, verify AST structure
+
+### Phase 5: Type Checker Extensions
+
+**Rationale:** Type safety before code generation.
+
+1. Add TYPE_DICT, TYPE_SET, TYPE_TUPLE, TYPE_MATRIX to PepperTypeKind
+2. Extend PepperType union
+3. Extend resolve_type for new type annotations
+4. Extend types_equal for new types
+5. Add types_assignable for breed subtyping
+6. Add check functions for new literal forms
+7. Extend register_breed for inheritance
+8. Add check_match for pattern matching
+9. Extend check_call for default parameters
+10. Unit test: type check programs with new features
+
+### Phase 6: Opcode + Compiler Extensions
+
+**Rationale:** Emit bytecode for everything the type checker approves.
+
+1. Add all new opcodes to opcode.h
+2. Add emit functions for new literal forms
+3. Implement pattern match compilation
+4. Implement default parameter call-site filling
+5. Extend emit_breed_def for inheritance (OP_INHERIT)
+6. Extend debug.c for new opcodes
+7. Unit test: compile and disassemble, verify bytecode correctness
+
+### Phase 7: VM Execution
+
+**Rationale:** Run everything.
+
+1. Add opcode handlers for OP_DICT_NEW, OP_SET_NEW, OP_TUPLE_NEW, OP_MATRIX_NEW
+2. Add OP_DICT_GET, OP_DICT_SET handlers
+3. Extend OP_INDEX_GET/SET for dict, tuple, matrix
+4. Add method dispatch: invoke_dict_method, invoke_set_method, invoke_tuple_method, invoke_matrix_method
+5. Add pattern matching handlers
+6. Extend OP_INVOKE for inheritance method resolution
+7. Add OP_INHERIT, OP_GET_SUPER handlers
+8. Extend OP_CALL for breed construction with inherited fields
+9. Integration test: end-to-end .pepper programs for all features
+
+## Feature Dependency Graph
+
+```
+                    value_hash()
+                    /          \
+                   v            v
+              ObjDict -------> ObjSet
+                |                |
+                v                v
+          dict syntax       set syntax
+              |                |
+              +-------+--------+
+                      |
+                      v
+               Compound type checking
+               (TYPE_DICT, TYPE_SET)
+                      |
+        +-------------+-------------+
+        |             |             |
+        v             v             v
+    ObjTuple     ObjMatrix    Default Params
+        |             |             |
+        v             v             v
+   tuple syntax  matrix syntax  fn_def extension
+        |             |             |
+        +------+------+------+-----+
+               |              |
+               v              v
+        Pattern Matching   Breed Inheritance
+               |              |
+               v              v
+        match compilation  OP_INHERIT + virtual dispatch
+```
+
+**Key dependency: value_hash must come first.** Everything else can proceed in parallel tracks after that, though dict before set is optimal (set reuses dict's hash infrastructure).
+
+**Default parameters are independent** of all other features. They can be built at any point.
+
+**Pattern matching depends on** having data types to match against (at minimum int/str literals, but richer with tuples and breed types).
+
+**Breed inheritance is independent** of the new data structures but interacts with the type checker's subtyping logic.
+
+## Anti-Patterns to Avoid
+
+### Anti-Pattern 1: Reusing Table for User-Facing Dict
+
+**What people do:** Wrap the existing `Table` (string-keyed) as the dict implementation.
+**Why it is wrong:** `Table` only supports `const char*` keys. User dicts need `int`, `bool`, `str`, and tuple keys. The hash and equality functions are incompatible.
+**Do this instead:** Build ObjDict with `Value`-keyed hashing from scratch. The internal structure can mirror Table's open-addressing design, but the key handling is fundamentally different.
+
+### Anti-Pattern 2: Implementing Sets as Dicts with Dummy Values
+
+**What people do:** `set = dict with value=true`.
+**Why it is wrong:** It wastes memory (every entry stores an unused Value) and the API conflation makes the codebase confusing. It also makes set-specific operations (union, intersection) awkward.
+**Do this instead:** ObjSet has its own entry type (SetEntry with just Value + flags). Share the hash function, not the data structure.
+
+### Anti-Pattern 3: Function-Entry Default Parameter Filling
+
+**What people do:** Have the function body check arg_count at runtime and fill missing parameters.
+**Why it is wrong:** It requires the VM to support variable arity for user functions, which complicates the call convention. Currently `OP_CALL arg_count` must equal `function.arity` -- changing this affects every call path.
+**Do this instead:** Fill defaults at the call site. The compiler knows which arguments are missing and emits the default expressions. The function always receives all its parameters. `OP_CALL arg_count` always equals `function.arity`.
+
+### Anti-Pattern 4: Copying Parent Method Closures on Inheritance
+
+**What people do:** When `OP_INHERIT` runs, deep-copy all parent method closures into the child class.
+**Why it is wrong:** Closures may capture upvalues that should be shared, not copied. Deep copying breaks closure semantics.
+**Do this instead:** Copy the method TABLE entries (pointers to closures), not the closures themselves. Child and parent share the same closure objects for inherited methods. Overrides simply replace the pointer in the child's table.
+
+### Anti-Pattern 5: Matrix as Array-of-Arrays
+
+**What people do:** Implement matrices as `ObjArray` containing `ObjArray` rows.
+**Why it is wrong:** Pointer chasing kills cache performance. Each row is a separate heap allocation. Matrix operations become nested loops with indirection.
+**Do this instead:** Flat `double*` array with row-major indexing. Single allocation. Cache-friendly. Enables future SIMD optimization.
 
 ## Sources
 
-- [Crafting Interpreters - A Virtual Machine](https://craftinginterpreters.com/a-virtual-machine.html) -- Authoritative reference for stack-based bytecode VM architecture in C (HIGH confidence)
-- [Crafting Interpreters - Chunks of Bytecode](https://craftinginterpreters.com/chunks-of-bytecode.html) -- Bytecode chunk format, constant pool design (HIGH confidence)
-- [Crafting Interpreters - A Map of the Territory](https://craftinginterpreters.com/a-map-of-the-territory.html) -- Complete compilation pipeline stages overview (HIGH confidence)
-- [CPython Compiler Architecture](https://tenthousandmeters.com/blog/python-behind-the-scenes-2-how-the-cpython-compiler-works/) -- Multi-pass compilation with symbol table, CFG, particularly relevant for indentation-based language (HIGH confidence)
-- [Register-Based vs Stack-Based VMs (Simek 2025)](https://onlinelibrary.wiley.com/doi/full/10.1002/spe.70014) -- 2025 research confirming stack-based is simpler to compile to despite ~47% more instructions (MEDIUM confidence)
-- [Off-side Rule - Wikipedia](https://en.wikipedia.org/wiki/Off-side_rule) -- Canonical description of indentation-as-block-delimiter technique (HIGH confidence)
-- [Principled Parsing for Indentation-Sensitive Languages](https://michaeldadams.org/papers/layout_parsing/LayoutParsing.pdf) -- Academic treatment of offside rule implementation (MEDIUM confidence)
-- [MonkeyC Bytecode VM](https://vivekn.dev/blog/bytecode-vm-scratch/) -- Practical reference for compiler+VM architecture in a small language (MEDIUM confidence)
-- [Crafting Interpreters - Garbage Collection](https://craftinginterpreters.com/garbage-collection.html) -- Mark-sweep GC for bytecode VMs (HIGH confidence, though Pepper v1 uses reference counting)
-- [Symbol Table in Compiler Design](https://www.geeksforgeeks.org/compiler-design/symbol-table-compiler/) -- Symbol table implementation patterns (MEDIUM confidence)
-- [Writing Good Compiler Error Messages](https://calebmer.com/2019/07/01/writing-good-compiler-error-messages.html) -- Error reporting best practices (MEDIUM confidence)
+- Pepper v1.0 source code (PRIMARY SOURCE: direct code analysis of lexer.c, parser.c, checker.c, compiler.c, vm.c, object.c, value.c, table.c, ast.h, token.h, opcode.h, chunk.h) -- HIGH confidence
+- [Crafting Interpreters - Superclasses](https://craftinginterpreters.com/superclasses.html) -- Reference for OP_INHERIT and virtual dispatch in clox (HIGH confidence)
+- [Crafting Interpreters - Hash Tables](https://craftinginterpreters.com/hash-tables.html) -- Open-addressing hash table design applicable to ObjDict/ObjSet (HIGH confidence)
+- [CPython dict implementation](https://github.com/python/cpython/blob/main/Objects/dictobject.c) -- Reference for Value-keyed hash table design (HIGH confidence)
+- [Python data model: hashable types](https://docs.python.org/3/glossary.html#term-hashable) -- Only immutable types are hashable; mutable containers are not (HIGH confidence)
+- [Pattern matching in Rust](https://doc.rust-lang.org/book/ch18-00-patterns.html) -- Pattern matching compilation strategy reference (HIGH confidence)
 
 ---
-*Architecture research for: Pepper programming language (compiled, bytecode VM, C bootstrap)*
-*Researched: 2026-02-24*
+*Architecture research for: Pepper v1.1 language completeness features*
+*Researched: 2026-02-26*
