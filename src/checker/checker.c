@@ -567,10 +567,15 @@ static PepperType check_call(Checker* c, ASTNode* node) {
     }
 
     /* For bark (accepts_any): type-check arguments for internal errors
-     * but accept any type */
+     * but accept any type (except void) */
     if (sig->accepts_any) {
         for (int i = 0; i < node->call.arg_count; i++) {
-            check_node(c, node->call.args[i]);
+            PepperType arg_type = check_node(c, node->call.args[i]);
+            if (arg_type.kind == TYPE_VOID) {
+                type_error(c, node->call.args[i],
+                           "cannot pass void expression as argument to '%.*s'",
+                           fn_name_len, fn_name);
+            }
         }
         return sig->return_type;
     }
@@ -580,6 +585,12 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         PepperType arg_type = check_node(c, node->call.args[i]);
         if (arg_type.kind == TYPE_ERROR) {
             continue;  /* Poison propagation -- skip arg type check */
+        }
+        if (arg_type.kind == TYPE_VOID) {
+            type_error(c, node->call.args[i],
+                       "cannot pass void expression as argument to '%.*s'",
+                       fn_name_len, fn_name);
+            continue;
         }
         if (sig->param_types[i].kind != TYPE_ERROR &&
             arg_type.kind != sig->param_types[i].kind) {
