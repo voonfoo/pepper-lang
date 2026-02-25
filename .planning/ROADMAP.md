@@ -150,5 +150,5 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | 3. Type Checker | 2/2 | Complete | 2026-02-25 |
 | 4. Bytecode Compiler & VM | 4/4 | Complete | 2026-02-25 |
 | 5. Control Flow & Functions | 2/2 | Complete | 2026-02-25 |
-| 6. Collections, Closures & Breed | 4/4 | Complete   | 2026-02-25 |
+| 6. Collections, Closures & Breed | 4/4 | Complete    | 2026-02-25 |
 | 7. Modules, Standard Library & Polish | 0/3 | Not started | - |
