@@ -1,0 +1,58 @@
+#ifndef PEPPER_OPCODE_H
+#define PEPPER_OPCODE_H
+
+/* Bytecode instruction set for the Pepper VM.
+ *
+ * Variable-length encoding:
+ *   - Most opcodes: 1 byte (opcode only)
+ *   - OP_CONSTANT, OP_GET_LOCAL, OP_SET_LOCAL, OP_CALL: 2 bytes (opcode + index/slot)
+ *   - OP_CONSTANT_LONG: 3 bytes (opcode + hi + lo for 16-bit index)
+ *   - OP_JUMP, OP_JUMP_IF_FALSE, OP_LOOP: 3 bytes (opcode + hi + lo for 16-bit offset)
+ */
+typedef enum {
+    /* Constants and literals */
+    OP_CONSTANT,        /* Push constant from pool: [opcode][index] */
+    OP_CONSTANT_LONG,   /* 16-bit constant index: [opcode][hi][lo] */
+    OP_TRUE,            /* Push good (true) */
+    OP_FALSE,           /* Push bad (false) */
+
+    /* Arithmetic */
+    OP_ADD,             /* a + b (int+int, float+float, str+str) */
+    OP_SUBTRACT,        /* a - b */
+    OP_MULTIPLY,        /* a * b */
+    OP_DIVIDE,          /* a / b (runtime error on /0) */
+    OP_MODULO,          /* a % b (runtime error on %0) */
+    OP_NEGATE,          /* -a (unary minus) */
+
+    /* Comparison */
+    OP_EQUAL,           /* a == b */
+    OP_NOT_EQUAL,       /* a != b */
+    OP_LESS,            /* a < b */
+    OP_LESS_EQUAL,      /* a <= b */
+    OP_GREATER,         /* a > b */
+    OP_GREATER_EQUAL,   /* a >= b */
+
+    /* Logical */
+    OP_NOT,             /* not a */
+
+    /* Variables */
+    OP_GET_LOCAL,       /* Push local variable: [opcode][slot] */
+    OP_SET_LOCAL,       /* Store to local variable: [opcode][slot] */
+
+    /* Control flow */
+    OP_JUMP,            /* Unconditional jump: [opcode][hi][lo] */
+    OP_JUMP_IF_FALSE,   /* Conditional jump: [opcode][hi][lo] */
+    OP_LOOP,            /* Jump backward (for loops): [opcode][hi][lo] */
+
+    /* Stack manipulation */
+    OP_POP,             /* Discard top of stack */
+
+    /* Functions and calls */
+    OP_CALL,            /* Call function: [opcode][arg_count] */
+    OP_RETURN,          /* Return from function */
+
+    /* Built-in operations */
+    OP_BARK,            /* Print top of stack to stdout */
+} OpCode;
+
+#endif /* PEPPER_OPCODE_H */
