@@ -113,12 +113,13 @@ Plans:
   3. User can use string interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
   4. User can define closures that capture variables from enclosing scopes, and pass functions as values
   5. User can define `breed` types with named fields and methods, and create instances of them
-**Plans**: TBD
+**Plans**: 4 plans
 
 Plans:
-- [ ] 06-01: TBD
-- [ ] 06-02: TBD
-- [ ] 06-03: TBD
+- [ ] 06-01-PLAN.md -- F-string interpolation, string operations (length, contains, slice, indexing), OP_INVOKE method dispatch infrastructure
+- [ ] 06-02-PLAN.md -- Arrays: ObjArray type, compound PepperType, array methods (push, pop, length), split/join
+- [ ] 06-03-PLAN.md -- Closures: ObjClosure/ObjUpvalue, upvalue capture by reference, all functions become closures
+- [ ] 06-04-PLAN.md -- Breed types: ObjClass/ObjInstance, named-argument construction, trick methods, paw self-reference
 
 ### Phase 7: Modules, Standard Library & Polish
 **Goal**: Users have a complete, polished language with a module system, standard library, REPL, and error messages that are genuinely helpful and fun
@@ -149,5 +150,5 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | 3. Type Checker | 1/2 | Complete    | 2026-02-25 |
 | 4. Bytecode Compiler & VM | 0/4 | Planned | - |
 | 5. Control Flow & Functions | 0/0 | Complete    | 2026-02-25 |
-| 6. Collections, Closures & Breed | 0/0 | Not started | - |
+| 6. Collections, Closures & Breed | 0/4 | Planned | - |
 | 7. Modules, Standard Library & Polish | 0/0 | Not started | - |
