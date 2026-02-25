@@ -7,6 +7,7 @@ add_library(pepper_lib STATIC
     lexer/lexer.c
     parser/ast.c
     parser/parser.c
+    checker/checker.c
 )
 
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
