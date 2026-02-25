@@ -82,7 +82,7 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 04-01-PLAN.md -- Bytecode infrastructure: opcodes, chunk, value system, ObjString, disassembler (TDD)
+- [x] 04-01-PLAN.md -- Bytecode infrastructure: opcodes, chunk, value system, ObjString, disassembler (TDD)
 - [ ] 04-02-PLAN.md -- AST-walking bytecode compiler for expressions, operators, variables, bark (TDD)
 - [ ] 04-03-PLAN.md -- Stack-based VM execution engine with runtime error handling (TDD)
 - [ ] 04-04-PLAN.md -- CLI entry point (pepper run), full pipeline integration, end-to-end tests

@@ -12,13 +12,13 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **COMP-01**: Lexer tokenizes all Pepper keywords, operators, literals, and indentation (INDENT/DEDENT tokens)
 - [x] **COMP-02**: Parser produces AST from indentation-based syntax with INDENT/DEDENT tokens
 - [x] **COMP-03**: Type checker validates all types at compile time with clear error messages
-- [ ] **COMP-04**: Bytecode compiler generates Pepper bytecode from typed AST
+- [x] **COMP-04**: Bytecode compiler generates Pepper bytecode from typed AST
 - [ ] **COMP-05**: Stack-based VM executes Pepper bytecode with separate value and call stacks
 
 ### Primitives
 
 - [ ] **PRIM-01**: User can declare immutable variables with `let` and mutable variables with `mut`
-- [ ] **PRIM-02**: Language supports `int` (64-bit signed), `float` (64-bit IEEE 754), `bool` (`good`/`bad`), and `str` (immutable, heap-allocated) types
+- [x] **PRIM-02**: Language supports `int` (64-bit signed), `float` (64-bit IEEE 754), `bool` (`good`/`bad`), and `str` (immutable, heap-allocated) types
 - [ ] **PRIM-03**: Arithmetic operators (`+`, `-`, `*`, `/`, `%`) work on numeric types with type checking
 - [ ] **PRIM-04**: Comparison operators (`==`, `!=`, `<`, `>`, `<=`, `>=`) work with type checking
 - [ ] **PRIM-05**: Logical operators (`and`, `or`, `not`) with short-circuit evaluation
@@ -111,10 +111,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | COMP-01 | Phase 1 | Complete |
 | COMP-02 | Phase 2 | Complete |
 | COMP-03 | Phase 3 | Complete |
-| COMP-04 | Phase 4 | Pending |
+| COMP-04 | Phase 4 | Complete |
 | COMP-05 | Phase 4 | Pending |
 | PRIM-01 | Phase 4 | Pending |
-| PRIM-02 | Phase 4 | Pending |
+| PRIM-02 | Phase 4 | Complete |
 | PRIM-03 | Phase 4 | Pending |
 | PRIM-04 | Phase 4 | Pending |
 | PRIM-05 | Phase 4 | Pending |

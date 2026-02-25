@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 3 in progress: Type Checker
+**Current focus:** Phase 4 in progress: Bytecode Compiler & VM
 
 ## Current Position
 
-Phase: 3 of 7 (Type Checker) -- COMPLETE
-Plan: 2 of 2 in current phase
-Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 03-02-PLAN.md
+Phase: 4 of 7 (Bytecode Compiler & VM)
+Plan: 1 of 4 in current phase
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 04-01-PLAN.md
 
-Progress: [######....] 43%
+Progress: [######....] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 8
+- Total plans completed: 9
 - Average duration: 8min
-- Total execution time: 1.13 hours
+- Total execution time: 1.25 hours
 
 **By Phase:**
 
@@ -30,10 +30,11 @@ Progress: [######....] 43%
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
+| 4. Bytecode Compiler & VM | 1/4 | 7min | 7min |
 
 **Recent Trend:**
-- Last 5 plans: 15min, 5min, 9min, 4min, 5min
-- Trend: stable/improving
+- Last 5 plans: 5min, 9min, 4min, 5min, 7min
+- Trend: stable
 
 *Updated after each plan completion*
 
@@ -79,6 +80,10 @@ Recent decisions affecting current work:
 - 03-02: bark() registered as built-in with accepts_any=true flag, separate from user-defined functions
 - 03-02: Loop range variable defined with is_mutable=false -- assignment to loop var is a compile error
 - 03-02: all_paths_return checks NODE_EXPRESSION_STMT recursively (in case return is wrapped in expression context)
+- 04-01: Tagged union over NaN-boxing for value representation (debuggability)
+- 04-01: Variable-length opcodes (1-3 bytes) matching clox/CPython convention
+- 04-01: Global intern table for string deduplication with ref counting
+- 04-01: value.h includes strings.h directly (forward-declaring typedef struct fails on GCC)
 
 ### Pending Todos
 
@@ -91,5 +96,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 03-02-PLAN.md (Phase 3 complete)
+Stopped at: Completed 04-01-PLAN.md
 Resume file: None
