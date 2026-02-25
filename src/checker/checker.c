@@ -905,8 +905,19 @@ static PepperType check_fn_def(Checker* c, ASTNode* node) {
         symtable_define(&c->symbols, param_name.start, param_name.length, sym);
     }
 
-    /* Check function body (body is a NODE_BLOCK -- check stmts without
-     * extra scope push since we already pushed one) */
+    /* Pass 1: Pre-register nested function signatures so they can be
+     * called anywhere within the body (same two-pass as check_program). */
+    if (node->fn_def.body != NULL) {
+        for (int i = 0; i < node->fn_def.body->block.stmt_count; i++) {
+            ASTNode* stmt = node->fn_def.body->block.stmts[i];
+            if (stmt != NULL && stmt->type == NODE_FN_DEF) {
+                register_function_signature(c, stmt);
+            }
+        }
+    }
+
+    /* Pass 2: Check function body (body is a NODE_BLOCK -- check stmts
+     * without extra scope push since we already pushed one) */
     if (node->fn_def.body != NULL) {
         check_block_stmts(c, node->fn_def.body);
     }

@@ -379,6 +379,53 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     return INTERPRET_RUNTIME_ERROR;
 }
 
+/* --- Upvalue management --- */
+
+/* Capture a local variable as an upvalue. Deduplicates: if an open upvalue
+ * already points to this slot, returns it. Otherwise creates a new one
+ * and inserts it into the open_upvalues linked list in stack order. */
+static ObjUpvalue* capture_upvalue(VM* vm, Value* local) {
+    ObjUpvalue* prev_upvalue = NULL;
+    ObjUpvalue* upvalue = vm->open_upvalues;
+
+    /* Walk the list to find an existing upvalue or insertion point.
+     * The list is sorted by location in descending stack order. */
+    while (upvalue != NULL && upvalue->location > local) {
+        prev_upvalue = upvalue;
+        upvalue = upvalue->next;
+    }
+
+    /* If we found an existing upvalue pointing to this slot, reuse it */
+    if (upvalue != NULL && upvalue->location == local) {
+        return upvalue;
+    }
+
+    /* Create a new upvalue and insert it into the sorted list */
+    ObjUpvalue* created_upvalue = new_upvalue(local);
+    created_upvalue->next = upvalue;
+
+    if (prev_upvalue == NULL) {
+        vm->open_upvalues = created_upvalue;
+    } else {
+        prev_upvalue->next = created_upvalue;
+    }
+
+    return created_upvalue;
+}
+
+/* Close all open upvalues whose location is at or above 'last'.
+ * Copies the stack value into the upvalue's 'closed' field and
+ * redirects 'location' to point to 'closed'. */
+static void close_upvalues(VM* vm, Value* last) {
+    while (vm->open_upvalues != NULL &&
+           vm->open_upvalues->location >= last) {
+        ObjUpvalue* upvalue = vm->open_upvalues;
+        upvalue->closed = *upvalue->location;
+        upvalue->location = &upvalue->closed;
+        vm->open_upvalues = upvalue->next;
+    }
+}
+
 /* --- The main execution loop --- */
 
 static InterpretResult run(VM* vm) {
@@ -668,12 +715,13 @@ static InterpretResult run(VM* vm) {
                 uint8_t arg_count = READ_BYTE();
                 Value callee = peek(vm, arg_count);
 
-                if (!IS_FUNCTION(callee)) {
+                if (!IS_CLOSURE(callee)) {
                     runtime_error(vm, "Ruh-roh! Can only call functions, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
-                ObjFunction* fn = AS_FUNCTION(callee);
+                ObjClosure* closure = AS_CLOSURE(callee);
+                ObjFunction* fn = closure->function;
 
                 if (arg_count != fn->arity) {
                     runtime_error(vm, "Ruh-roh! Expected %d arguments but got %d, pup!",
@@ -687,6 +735,7 @@ static InterpretResult run(VM* vm) {
                 }
 
                 CallFrame* new_frame = &vm->frames[vm->frame_count++];
+                new_frame->closure = closure;
                 new_frame->chunk = &fn->chunk;
                 new_frame->ip = fn->chunk.code;
                 new_frame->slots = vm->stack_top - arg_count - 1;
@@ -700,6 +749,10 @@ static InterpretResult run(VM* vm) {
 
             case OP_RETURN: {
                 Value result = pop(vm);
+
+                /* Close any upvalues in this frame's slots before popping */
+                close_upvalues(vm, frame->slots);
+
                 vm->frame_count--;
 
                 if (vm->frame_count == 0) {
@@ -834,6 +887,44 @@ static InterpretResult run(VM* vm) {
                 break;
             }
 
+            case OP_CLOSURE: {
+                uint8_t fn_idx = READ_BYTE();
+                Value fn_val = ARRAY_GET(frame->chunk->constants, Value, fn_idx);
+                ObjFunction* fn = AS_FUNCTION(fn_val);
+                ObjClosure* closure = new_closure(fn);
+                if (!push(vm, OBJ_VAL(closure))) return INTERPRET_RUNTIME_ERROR;
+
+                for (int i = 0; i < closure->upvalue_count; i++) {
+                    uint8_t is_local = READ_BYTE();
+                    uint8_t index = READ_BYTE();
+                    if (is_local) {
+                        closure->upvalues[i] = capture_upvalue(vm, frame->slots + index);
+                    } else {
+                        closure->upvalues[i] = frame->closure->upvalues[index];
+                    }
+                }
+                break;
+            }
+
+            case OP_GET_UPVALUE: {
+                uint8_t slot = READ_BYTE();
+                if (!push(vm, *frame->closure->upvalues[slot]->location))
+                    return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_SET_UPVALUE: {
+                uint8_t slot = READ_BYTE();
+                *frame->closure->upvalues[slot]->location = peek(vm, 0);
+                break;
+            }
+
+            case OP_CLOSE_UPVALUE: {
+                close_upvalues(vm, vm->stack_top - 1);
+                pop(vm);
+                break;
+            }
+
             case OP_ARRAY_NEW: {
                 uint8_t count = READ_BYTE();
 
@@ -883,6 +974,7 @@ void vm_init(VM* vm) {
     vm->frame_count = 0;
     table_init(&vm->globals);
     table_init(&vm->strings);
+    vm->open_upvalues = NULL;
     vm->objects = NULL;
     vm->object_count = 0;
     vm->source = NULL;
@@ -916,8 +1008,14 @@ InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, 
     /* Reset stack */
     vm->stack_top = vm->stack;
 
+    /* Wrap the top-level script function in an ObjClosure.
+     * We don't push it on the stack (no GC to worry about with ref counting),
+     * keeping backward compatibility with existing local slot indices. */
+    ObjClosure* closure = new_closure(function);
+
     /* Set up the initial call frame (script-level) */
     CallFrame* frame = &vm->frames[0];
+    frame->closure = closure;
     frame->chunk = &function->chunk;
     frame->ip = function->chunk.code;
     frame->slots = vm->stack;

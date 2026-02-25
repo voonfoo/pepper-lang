@@ -831,6 +831,100 @@ void test_array_join(void) {
     TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
 }
 
+/* ========== FUNC-04: Closures ========== */
+
+void test_closure_capture_read(void) {
+    /* Nested function captures variable from enclosing scope (read only) */
+    InterpretResult r = run_program(
+        "fn outer(): int:\n"
+        "    let x: int = 10\n"
+        "    fn inner(): int:\n"
+        "        fetch x + 5\n"
+        "    fetch inner()\n"
+        "bark(outer())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("15\n", captured_output);
+}
+
+void test_closure_capture_mutate(void) {
+    /* Closure mutates captured variable */
+    InterpretResult r = run_program(
+        "fn make_counter(): int:\n"
+        "    mut count: int = 0\n"
+        "    fn increment(): int:\n"
+        "        count = count + 1\n"
+        "        fetch count\n"
+        "    bark(increment())\n"
+        "    bark(increment())\n"
+        "    bark(increment())\n"
+        "    fetch 0\n"
+        "make_counter()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n2\n3\n", captured_output);
+}
+
+void test_closure_transitive(void) {
+    /* Variable captured from grandparent scope */
+    InterpretResult r = run_program(
+        "fn outer(): int:\n"
+        "    let x: int = 42\n"
+        "    fn middle(): int:\n"
+        "        fn inner(): int:\n"
+        "            fetch x\n"
+        "        fetch inner()\n"
+        "    fetch middle()\n"
+        "bark(outer())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_closure_no_capture(void) {
+    /* Functions with no captures work as before (0 upvalues) */
+    InterpretResult r = run_program(
+        "fn add(a: int, b: int): int:\n"
+        "    fetch a + b\n"
+        "bark(add(10, 20))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+}
+
+void test_existing_functions_still_work(void) {
+    /* Verify factorial still works after closure transition */
+    InterpretResult r = run_program(
+        "fn fact(n: int): int:\n"
+        "    sniff n <= 1:\n"
+        "        fetch 1\n"
+        "    else:\n"
+        "        fetch n * fact(n - 1)\n"
+        "bark(fact(6))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("720\n", captured_output);
+}
+
+void test_closure_multiple_closures_same_variable(void) {
+    /* Two closures capturing the same variable */
+    InterpretResult r = run_program(
+        "fn test_closures(): int:\n"
+        "    mut x: int = 10\n"
+        "    fn reader(): int:\n"
+        "        fetch x\n"
+        "    fn writer():\n"
+        "        x = x + 5\n"
+        "    bark(reader())\n"
+        "    writer()\n"
+        "    bark(reader())\n"
+        "    fetch 0\n"
+        "test_closures()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n15\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -968,6 +1062,14 @@ int main(void) {
     RUN_TEST(test_array_index_negative);
     RUN_TEST(test_string_split);
     RUN_TEST(test_array_join);
+
+    /* FUNC-04: Closures */
+    RUN_TEST(test_closure_capture_read);
+    RUN_TEST(test_closure_capture_mutate);
+    RUN_TEST(test_closure_transitive);
+    RUN_TEST(test_closure_no_capture);
+    RUN_TEST(test_existing_functions_still_work);
+    RUN_TEST(test_closure_multiple_closures_same_variable);
 
     return UNITY_END();
 }

@@ -970,18 +970,19 @@ void test_vm_negate_type_mismatch(void) {
 /* ========== Phase 5 Plan 02: OP_CALL and OP_RETURN ========== */
 
 void test_vm_call_simple_function(void) {
-    /* Create a function that returns constant 42 */
+    /* Create a function that returns constant 42, wrapped in ObjClosure */
     ObjFunction* fn = new_function();
     fn->arity = 0;
     fn->name = copy_string("answer", 6);
     /* Function body: push 42, return */
     emit_constant(&fn->chunk, INT_VAL(42), 1);
     chunk_write(&fn->chunk, OP_RETURN, 1, 0);
+    ObjClosure* closure = new_closure(fn);
 
-    /* Script: push function, OP_CALL(0), OP_RETURN */
+    /* Script: push closure, OP_CALL(0), OP_RETURN */
     Chunk script_chunk;
     chunk_init(&script_chunk);
-    emit_constant(&script_chunk, OBJ_VAL(fn), 1);
+    emit_constant(&script_chunk, OBJ_VAL(closure), 1);
     chunk_write(&script_chunk, OP_CALL, 1, 0);
     chunk_write(&script_chunk, 0, 1, 0);  /* 0 args */
     /* The return value (42) is now on the stack */
@@ -1006,11 +1007,12 @@ void test_vm_call_with_args(void) {
     chunk_write(&fn->chunk, 2, 1, 0);
     chunk_write(&fn->chunk, OP_ADD, 1, 0);
     chunk_write(&fn->chunk, OP_RETURN, 1, 0);
+    ObjClosure* closure = new_closure(fn);
 
-    /* Script: push function, push 3, push 4, OP_CALL(2) */
+    /* Script: push closure, push 3, push 4, OP_CALL(2) */
     Chunk script_chunk;
     chunk_init(&script_chunk);
-    emit_constant(&script_chunk, OBJ_VAL(fn), 1);
+    emit_constant(&script_chunk, OBJ_VAL(closure), 1);
     emit_constant(&script_chunk, INT_VAL(3), 1);
     emit_constant(&script_chunk, INT_VAL(4), 1);
     chunk_write(&script_chunk, OP_CALL, 1, 0);
@@ -1031,11 +1033,12 @@ void test_vm_call_void_return(void) {
     /* Body: OP_FALSE (void sentinel), OP_RETURN */
     chunk_write(&fn->chunk, OP_FALSE, 1, 0);
     chunk_write(&fn->chunk, OP_RETURN, 1, 0);
+    ObjClosure* closure = new_closure(fn);
 
-    /* Script: push function, OP_CALL(0), OP_POP (discard void), OP_FALSE, OP_RETURN */
+    /* Script: push closure, OP_CALL(0), OP_POP (discard void), OP_FALSE, OP_RETURN */
     Chunk script_chunk;
     chunk_init(&script_chunk);
-    emit_constant(&script_chunk, OBJ_VAL(fn), 1);
+    emit_constant(&script_chunk, OBJ_VAL(closure), 1);
     chunk_write(&script_chunk, OP_CALL, 1, 0);
     chunk_write(&script_chunk, 0, 1, 0);
     chunk_write(&script_chunk, OP_POP, 1, 0);  /* discard void return */
@@ -1061,21 +1064,22 @@ void test_vm_call_not_function(void) {
 }
 
 void test_vm_stack_overflow_frames(void) {
-    /* Create a recursive function that calls itself infinitely */
+    /* Create a recursive function that calls itself infinitely, wrapped in ObjClosure */
     ObjFunction* fn = new_function();
     fn->arity = 0;
     fn->name = copy_string("recurse", 7);
-    /* Body: get_local(0) [self], OP_CALL(0), OP_RETURN */
+    /* Body: get_local(0) [self/closure], OP_CALL(0), OP_RETURN */
     chunk_write(&fn->chunk, OP_GET_LOCAL, 1, 0);
     chunk_write(&fn->chunk, 0, 1, 0);
     chunk_write(&fn->chunk, OP_CALL, 1, 0);
     chunk_write(&fn->chunk, 0, 1, 0);
     chunk_write(&fn->chunk, OP_RETURN, 1, 0);
+    ObjClosure* closure = new_closure(fn);
 
-    /* Script: push function, OP_CALL(0) */
+    /* Script: push closure, OP_CALL(0) */
     Chunk script_chunk;
     chunk_init(&script_chunk);
-    emit_constant(&script_chunk, OBJ_VAL(fn), 1);
+    emit_constant(&script_chunk, OBJ_VAL(closure), 1);
     chunk_write(&script_chunk, OP_CALL, 1, 0);
     chunk_write(&script_chunk, 0, 1, 0);
     chunk_write(&script_chunk, OP_FALSE, 1, 0);

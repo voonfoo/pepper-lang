@@ -13,7 +13,8 @@
 
 /* A single call frame in the VM's call stack. */
 typedef struct {
-    Chunk* chunk;           /* The chunk being executed */
+    ObjClosure* closure;    /* The closure being executed */
+    Chunk* chunk;           /* The chunk being executed (= closure->function->chunk) */
     uint8_t* ip;            /* Instruction pointer (next byte to execute) */
     Value* slots;           /* Pointer into VM's value stack for this frame's locals */
     const char* fn_name;    /* Function name (for stack traces) */
@@ -29,6 +30,7 @@ typedef struct {
     Value* stack_top;
     Table globals;
     Table strings;
+    ObjUpvalue* open_upvalues;  /* Linked list of open upvalues (pointing to stack) */
     Obj* objects;
     int object_count;
     const char* source;
