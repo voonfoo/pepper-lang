@@ -3,6 +3,42 @@
 #include <stdio.h>
 #include <string.h>
 
+/* --- Module registry --- */
+
+#define MAX_STDLIB_MODULES 8
+
+static NativeModule stdlib_modules[MAX_STDLIB_MODULES];
+static int stdlib_module_count = 0;
+
+/* Register a module in the registry. Called by register_*_module functions.
+ * Public so that individual module files (math_mod.c, etc.) can call it. */
+void stdlib_register_module(NativeModule module) {
+    if (stdlib_module_count < MAX_STDLIB_MODULES) {
+        stdlib_modules[stdlib_module_count++] = module;
+    }
+}
+
+const NativeModule* get_stdlib_module(const char* name) {
+    for (int i = 0; i < stdlib_module_count; i++) {
+        if (strcmp(stdlib_modules[i].module_name, name) == 0) {
+            return &stdlib_modules[i];
+        }
+    }
+    return NULL;
+}
+
+bool is_stdlib_module_name(const char* name) {
+    return get_stdlib_module(name) != NULL;
+}
+
+void register_all_stdlib(void) {
+    /* Reset in case called multiple times (e.g., in tests) */
+    stdlib_module_count = 0;
+    register_math_module();
+    register_str_module();
+    register_io_module();
+}
+
 /* --- Native function: input(prompt) ---
  * Prints prompt to stdout, reads one line from stdin, returns str.
  * On EOF returns empty string. */
