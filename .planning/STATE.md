@@ -5,13 +5,14 @@
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Planning next milestone
+**Current focus:** Milestone v1.1 Language Completeness — defining requirements
 
 ## Current Position
 
-Milestone: v1.0 MVP — SHIPPED 2026-02-26
-Status: Between milestones
-Last activity: 2026-02-26 -- Completed v1.0 milestone archival
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-02-26 — Milestone v1.1 started
 
 ## Accumulated Context
 
@@ -31,5 +32,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed v1.0 milestone archival
+Stopped at: Starting v1.1 milestone — defining requirements
 Resume file: None

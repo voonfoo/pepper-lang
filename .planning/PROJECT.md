@@ -25,16 +25,17 @@ A working compiled language with dog-themed personality that can compile and run
 
 ### Active
 
-- [ ] Type inference for local variables
 - [ ] Default parameter values for functions
 - [ ] Dictionaries/maps with typed keys and values
-- [ ] Pattern matching extending sniff for type/value patterns
-- [ ] Single inheritance for breed types
-- [ ] "Did you mean?" suggestions for misspelled identifiers
-- [ ] Built-in testing framework
+- [ ] Sets with typed elements
+- [ ] Tuples as immutable fixed-size heterogeneous collections
+- [ ] Matrices as 2D numeric arrays with math operations
+- [ ] Pattern matching extending sniff for value and type matching
+- [ ] Single inheritance for breed types with trick overriding and virtual dispatch
 
 ### Out of Scope
 
+- Type inference — explicit static typing is a core design choice
 - Self-hosting compiler — deferred until language is more mature
 - Package manager — not needed until there's a community
 - IDE/editor plugins — defer to v2+
@@ -43,6 +44,8 @@ A working compiled language with dog-themed personality that can compile and run
 - Macros/metaprogramming — years to stabilize
 - Multiple inheritance — diamond problem complexity
 - Implicit type conversions — require explicit casting
+- "Did you mean?" suggestions — nice DX but not language completeness priority
+- Built-in testing framework — defer to v2+
 
 ## Context
 
@@ -132,5 +135,18 @@ fizzbuzz(100)
 | Linenoise vendored for REPL | Cross-platform line editing without heavy deps | ✓ Good — fgets fallback on Windows |
 | Module execution in fresh temporary VM | Prevents corrupting caller execution state | ✓ Good — clean isolation |
 
+## Current Milestone: v1.1 Language Completeness
+
+**Goal:** Make Pepper feel like a complete language with rich data structures, pattern matching, and breed inheritance.
+
+**Target features:**
+- Default parameter values for functions
+- Dictionaries (typed maps)
+- Sets (typed sets)
+- Tuples (immutable heterogeneous collections)
+- Matrices (2D numeric arrays)
+- Pattern matching (value + type matching via sniff)
+- Breed inheritance with trick overriding (virtual dispatch)
+
 ---
-*Last updated: 2026-02-26 after v1.0 milestone*
+*Last updated: 2026-02-26 after v1.1 milestone start*
