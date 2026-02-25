@@ -41,6 +41,7 @@ static const char* token_names[] = {
     /* Dog-themed keywords */
     [TOKEN_BARK]            = "bark",
     [TOKEN_RETRIEVE]        = "retrieve",
+    [TOKEN_FROM]            = "from",
     [TOKEN_FETCH]           = "fetch",
     [TOKEN_SIT]             = "sit",
     [TOKEN_STAY]            = "stay",

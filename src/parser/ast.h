@@ -44,6 +44,7 @@ typedef enum {
 
     /* Top-level */
     NODE_PROGRAM,          /* root: list of top-level statements */
+    NODE_RETRIEVE,         /* retrieve name1, name2 from "module_path" */
 } NodeType;
 
 /* ---------- AST node ---------- */
@@ -94,6 +95,11 @@ struct ASTNode {
         struct { ASTNode* expr; } expr_stmt;
         struct { ASTNode** parts; int part_count; } fstring;
         struct { ASTNode** elements; int element_count; } array_literal;
+        struct {
+            Token* names;       /* Array of identifier tokens (imported names) */
+            int name_count;     /* Number of imported names */
+            Token path;         /* String literal token with module path */
+        } retrieve;
     };
 };
 

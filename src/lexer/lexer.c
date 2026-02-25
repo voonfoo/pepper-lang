@@ -168,6 +168,7 @@ static TokenType identifier_type(Scanner* s) {
                     case 'e': return check_keyword(s, 1, 4, "etch", TOKEN_FETCH);
                     case 'l': return check_keyword(s, 1, 4, "loat", TOKEN_FLOAT_TYPE);
                     case 'n': return check_keyword(s, 1, 1, "n", TOKEN_FN);
+                    case 'r': return check_keyword(s, 1, 3, "rom", TOKEN_FROM);
                 }
             }
             break;

@@ -285,6 +285,18 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         break;
     }
 
+    case NODE_RETRIEVE: {
+        string_buffer_append(buf, "(retrieve [", 11);
+        for (int i = 0; i < node->retrieve.name_count; i++) {
+            if (i > 0) string_buffer_append(buf, ", ", 2);
+            append_token_text(buf, node->retrieve.names[i]);
+        }
+        string_buffer_append(buf, "] from ", 7);
+        append_token_text(buf, node->retrieve.path);
+        string_buffer_append_char(buf, ')');
+        break;
+    }
+
     } /* end switch */
 }
 

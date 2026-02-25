@@ -43,6 +43,7 @@ typedef enum {
     /* Dog-themed keywords */
     TOKEN_BARK,             /* print */
     TOKEN_RETRIEVE,         /* import */
+    TOKEN_FROM,             /* from (used with retrieve) */
     TOKEN_FETCH,            /* return */
     TOKEN_SIT,              /* break */
     TOKEN_STAY,             /* continue */

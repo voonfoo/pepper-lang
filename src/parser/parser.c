@@ -1158,18 +1158,64 @@ static ASTNode* parse_breed(Parser* p) {
     return node;
 }
 
+/* --- Retrieve statement: retrieve name1, name2 from "module_path" --- */
+
+static ASTNode* parse_retrieve(Parser* p) {
+    /* TOKEN_RETRIEVE already consumed */
+    DynArray names;
+    ARRAY_INIT(names, Token);
+
+    /* Parse first identifier */
+    consume(p, TOKEN_IDENTIFIER, "expected identifier after 'retrieve'");
+    Token first_name = p->previous;
+    ARRAY_PUSH(names, Token, first_name);
+
+    /* Parse additional comma-separated identifiers */
+    while (match(p, TOKEN_COMMA)) {
+        consume(p, TOKEN_IDENTIFIER, "expected identifier after ','");
+        Token name = p->previous;
+        ARRAY_PUSH(names, Token, name);
+    }
+
+    /* Consume 'from' keyword */
+    consume(p, TOKEN_FROM, "expected 'from' after import names");
+
+    /* Consume module path string */
+    consume(p, TOKEN_STRING, "expected module path string after 'from'");
+    Token path = p->previous;
+
+    /* Create NODE_RETRIEVE */
+    ASTNode* node = make_node(p, NODE_RETRIEVE);
+    node->retrieve.name_count = names.count;
+    node->retrieve.path = path;
+
+    /* Copy name tokens to arena */
+    Token* arena_names = arena_new(p->arena, Token, names.count);
+    for (int i = 0; i < names.count; i++) {
+        arena_names[i] = ARRAY_GET(names, Token, i);
+    }
+    node->retrieve.names = arena_names;
+
+    ARRAY_FREE(names);
+
+    consume_newline(p);
+
+    return node;
+}
+
 /* --- Top-level declaration dispatcher --- */
 
 static ASTNode* parse_declaration(Parser* p) {
-    if (match(p, TOKEN_LET))   return parse_let_or_mut(p, false);
-    if (match(p, TOKEN_MUT))   return parse_let_or_mut(p, true);
-    if (match(p, TOKEN_FN))    return parse_fn(p);
-    if (match(p, TOKEN_SNIFF)) return parse_if(p);
-    if (match(p, TOKEN_LOOP))  return parse_loop(p);
-    if (match(p, TOKEN_SIT))   return parse_break(p);
-    if (match(p, TOKEN_STAY))  return parse_continue(p);
-    if (match(p, TOKEN_FETCH)) return parse_return(p);
-    if (match(p, TOKEN_BREED)) return parse_breed(p);
+    if (match(p, TOKEN_LET))      return parse_let_or_mut(p, false);
+    if (match(p, TOKEN_MUT))      return parse_let_or_mut(p, true);
+    if (match(p, TOKEN_FN))       return parse_fn(p);
+    if (match(p, TOKEN_SNIFF))    return parse_if(p);
+    if (match(p, TOKEN_LOOP))     return parse_loop(p);
+    if (match(p, TOKEN_SIT))      return parse_break(p);
+    if (match(p, TOKEN_STAY))     return parse_continue(p);
+    if (match(p, TOKEN_FETCH))    return parse_return(p);
+    if (match(p, TOKEN_BREED))    return parse_breed(p);
+    if (match(p, TOKEN_RETRIEVE)) return parse_retrieve(p);
 
     return parse_expression_statement(p);
 }
