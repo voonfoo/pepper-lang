@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "unity.h"
 #include "parser/parser.h"
 #include "checker/checker.h"
@@ -11,6 +15,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <io.h>
+#define dup _dup
+#define dup2 _dup2
+#define fileno _fileno
+#define close _close
+#else
+#include <unistd.h>
+#endif
+
 /* ---------- Output capture infrastructure ---------- */
 
 /* Temporary file path for capturing stdout */
@@ -19,22 +33,24 @@ static const char* CAPTURE_FILE = "test_output_capture.tmp";
 /* Captured output buffer */
 static char captured_output[4096];
 
+/* Saved stdout file descriptor for reliable restore. */
+static int saved_stdout_fd = -1;
+
 /* Start capturing stdout to a temp file. */
 static void capture_start(void) {
     fflush(stdout);
+    saved_stdout_fd = dup(fileno(stdout));
     freopen(CAPTURE_FILE, "w", stdout);
 }
 
 /* Stop capturing stdout and read the result into captured_output.
- * Restores stdout to the console. */
+ * Restores stdout via saved file descriptor (works in CI without a console). */
 static void capture_end(void) {
     fflush(stdout);
-    /* Restore stdout */
-#ifdef _WIN32
-    freopen("CON", "w", stdout);
-#else
-    freopen("/dev/tty", "w", stdout);
-#endif
+    /* Restore stdout from saved fd */
+    dup2(saved_stdout_fd, fileno(stdout));
+    close(saved_stdout_fd);
+    saved_stdout_fd = -1;
 
     /* Read captured output */
     FILE* f = fopen(CAPTURE_FILE, "r");
