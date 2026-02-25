@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 04 (stdlib modules) complete.
+**Current focus:** Phase 7: Modules, Standard Library & Polish -- COMPLETE. All 7 phases done.
 
 ## Current Position
 
 Phase: 7 of 7 (Modules, Standard Library & Polish)
-Plan: 4 of 5 in current phase
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 07-04-PLAN.md
+Plan: 5 of 5 in current phase
+Status: Complete
+Last activity: 2026-02-25 -- Completed 07-05-PLAN.md
 
-Progress: [#########-] 90%
+Progress: [##########] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 22
+- Total plans completed: 23
 - Average duration: 9min
-- Total execution time: 3.7 hours
+- Total execution time: 3.9 hours
 
 **By Phase:**
 
@@ -33,13 +33,14 @@ Progress: [#########-] 90%
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
 | 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
-| 7. Modules, Stdlib & Polish | 4/5 | 93min | 23min |
+| 7. Modules, Stdlib & Polish | 5/5 | 104min | 21min |
 
 **Recent Trend:**
-- Last 5 plans: 5min, 15min, 25min, 45min, 8min
-- Trend: variable (Plan 07-04 was straightforward native function implementation)
+- Last 5 plans: 15min, 25min, 45min, 8min, 11min
+- Trend: variable (Plan 07-05 was REPL + CLI polish)
 
 *Updated after each plan completion*
+| Phase 07 P05 | 11min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -149,6 +150,12 @@ Recent decisions affecting current work:
 - 07-04: Native error reporting via fprintf(stderr) with native_error() helper; checker prevents most type errors
 - 07-04: Checker validates stdlib import names at compile time using hardcoded known-name arrays
 - 07-04: IO module uses static file handle table (max 64 handles) for open/read/write/close
+- 07-05: Linenoise vendored as separate static library (no -Werror); fgets fallback on Windows
+- 07-05: compile_repl() skips OP_POP for top-level expressions, returns expression value directly via OP_RETURN
+- 07-05: Type checker skipped in REPL mode v1 (no cross-input state tracking for globals)
+- 07-05: VM stores last_result/has_last_result for REPL expression display after script return
+- 07-05: CLI accepts .poodle and .pe without warning; direct file invocation without 'run' subcommand
+- [Phase 07]: Linenoise vendored as separate library; compile_repl preserves expression values; REPL skips checker v1
 
 ### Pending Todos
 
@@ -161,5 +168,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-04-PLAN.md
+Stopped at: Completed 07-05-PLAN.md -- Phase 7 complete, all 23 plans executed
 Resume file: None

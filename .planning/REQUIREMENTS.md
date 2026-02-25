@@ -58,7 +58,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **DX-01**: Elm/Rust-quality error messages with dog personality, source snippets, and line/column info
 - [x] **DX-02**: Script execution mode via `pepper run file.pepper`
 - [x] **DX-03**: Stack traces on runtime errors showing function names and line numbers
-- [ ] **DX-04**: Interactive REPL for expression evaluation and exploration
+- [x] **DX-04**: Interactive REPL for expression evaluation and exploration
 
 ## v2 Requirements
 
@@ -139,7 +139,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DX-01 | Phase 7 | Complete |
 | DX-02 | Phase 4 | Complete |
 | DX-03 | Phase 4 | Complete |
-| DX-04 | Phase 7 | Pending |
+| DX-04 | Phase 7 | Complete |
 
 **Coverage:**
 - v1 requirements: 32 total
