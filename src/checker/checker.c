@@ -530,14 +530,123 @@ static PepperType check_block(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
+/* ---------- Method call type checking on built-in types ---------- */
+
+static PepperType check_method_call(Checker* c, ASTNode* node) {
+    /* node is NODE_CALL whose callee is NODE_MEMBER */
+    ASTNode* member_node = node->call.callee;
+    ASTNode* receiver = member_node->member.object;
+    Token method_name = member_node->member.name;
+
+    /* Type-check the receiver */
+    PepperType recv_type = check_node(c, receiver);
+    if (recv_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    if (recv_type.kind == TYPE_STR) {
+        /* String methods */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        if (method_name.length == 8 && memcmp(method_name.start, "contains", 8) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "contains() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0]);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "contains() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BOOL_VAL;
+        }
+        if (method_name.length == 5 && memcmp(method_name.start, "slice", 5) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "slice() takes exactly 2 arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i]);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i],
+                               "slice() argument %d must be int, got %s",
+                               i + 1, type_name(arg_type.kind));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_STR_VAL;
+        }
+        if (method_name.length == 5 && memcmp(method_name.start, "split", 5) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "split() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0]);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "split() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            /* Returns str for now; Plan 02 will change to [str] after arrays exist */
+            return TYPE_STR_VAL;
+        }
+        if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
+            type_error(c, node, "join() is not available on strings, pup! (use on arrays)");
+            return TYPE_ERROR_VAL;
+        }
+        type_error(c, node, "string has no method '%.*s', pup!",
+                   method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
+    type_error(c, node, "type '%s' has no methods, pup!",
+               type_name(recv_type.kind));
+    return TYPE_ERROR_VAL;
+}
+
+/* ---------- Index expression type checking ---------- */
+
+static PepperType check_index_expr(Checker* c, ASTNode* node) {
+    PepperType obj_type = check_node(c, node->index_expr.object);
+    PepperType idx_type = check_node(c, node->index_expr.index);
+
+    if (obj_type.kind == TYPE_ERROR || idx_type.kind == TYPE_ERROR) {
+        return TYPE_ERROR_VAL;
+    }
+
+    if (obj_type.kind == TYPE_STR) {
+        if (idx_type.kind != TYPE_INT) {
+            type_error(c, node, "string index must be int, got %s",
+                       type_name(idx_type.kind));
+            return TYPE_ERROR_VAL;
+        }
+        return TYPE_STR_VAL;
+    }
+
+    type_error(c, node, "type '%s' is not indexable, pup!",
+               type_name(obj_type.kind));
+    return TYPE_ERROR_VAL;
+}
+
 /* ---------- Function call type checking ---------- */
 
 static PepperType check_call(Checker* c, ASTNode* node) {
-    /* Get callee -- must be NODE_IDENTIFIER for Phase 3 */
+    /* Get callee */
     ASTNode* callee = node->call.callee;
     if (callee == NULL) {
         type_error(c, node, "expression is not callable");
         return TYPE_ERROR_VAL;
+    }
+
+    /* If callee is NODE_MEMBER, this is a method call */
+    if (callee->type == NODE_MEMBER) {
+        return check_method_call(c, node);
     }
 
     const char* fn_name = NULL;
@@ -899,9 +1008,14 @@ static PepperType check_node(Checker* c, ASTNode* node) {
             }
             return TYPE_VOID_VAL;
 
-        /* Nodes not yet type-checked (Phase 6+) */
+        /* Indexing and member access */
         case NODE_INDEX:
+            return check_index_expr(c, node);
         case NODE_MEMBER:
+            /* Standalone member access (not method call) -- not yet supported */
+            return TYPE_VOID_VAL;
+
+        /* Nodes not yet type-checked (Phase 6+) */
         case NODE_ARRAY_LITERAL:
         case NODE_PARAM:
         case NODE_TYPE_ANNOTATION:

@@ -653,6 +653,86 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
     add_local(c, node->fn_def.name, false);
 }
 
+/* ---------- F-string compilation ---------- */
+
+static void emit_fstring(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    if (node->fstring.part_count == 0) {
+        /* Empty f-string -> push empty string constant */
+        ObjString* empty = copy_string("", 0);
+        emit_constant(c, OBJ_VAL(empty), line, col);
+        return;
+    }
+
+    for (int i = 0; i < node->fstring.part_count; i++) {
+        ASTNode* part = node->fstring.parts[i];
+
+        /* F-string literal parts are NODE_LITERAL with TOKEN_STRING
+         * but their start/length point to raw text (NO surrounding quotes).
+         * We must handle them specially -- do NOT route through emit_literal
+         * which strips quotes. */
+        if (part->type == NODE_LITERAL &&
+            part->literal.value.type == TOKEN_STRING) {
+            /* Raw text segment -- create ObjString directly without quote stripping */
+            ObjString* s = copy_string(part->literal.value.start,
+                                       part->literal.value.length);
+            emit_constant(c, OBJ_VAL(s), part->line, part->column);
+        } else {
+            /* Expression part -- emit the expression, then convert to string */
+            emit_node(c, part);
+            emit_byte(c, OP_TO_STRING, part->line, part->column);
+        }
+
+        /* Concatenate with previous part (if not the first) */
+        if (i > 0) {
+            emit_byte(c, OP_ADD, line, col);
+        }
+    }
+}
+
+/* ---------- Method invocation compilation ---------- */
+
+static void emit_invoke(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* node is NODE_CALL whose callee is NODE_MEMBER */
+    ASTNode* member_node = node->call.callee;
+
+    /* Emit the receiver object */
+    emit_node(c, member_node->member.object);
+
+    /* Emit each argument */
+    for (int i = 0; i < node->call.arg_count; i++) {
+        emit_node(c, node->call.args[i]);
+    }
+
+    /* Emit OP_INVOKE with method name as constant and arg count */
+    Token method_name = member_node->member.name;
+    ObjString* name_str = copy_string(method_name.start, method_name.length);
+    int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+
+    emit_byte(c, OP_INVOKE, line, col);
+    emit_byte(c, (uint8_t)name_idx, line, col);
+    emit_byte(c, (uint8_t)node->call.arg_count, line, col);
+}
+
+/* ---------- Index expression compilation ---------- */
+
+static void emit_index(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Emit the object being indexed */
+    emit_node(c, node->index_expr.object);
+    /* Emit the index expression */
+    emit_node(c, node->index_expr.index);
+    /* Emit OP_INDEX_GET */
+    emit_byte(c, OP_INDEX_GET, line, col);
+}
+
 /* ---------- Call compilation ---------- */
 
 static bool is_bark_call(ASTNode* node) {
@@ -670,6 +750,12 @@ static void emit_call(Compiler* c, ASTNode* node) {
             emit_node(c, node->call.args[0]);
         }
         emit_byte(c, OP_BARK, node->line, node->column);
+        return;
+    }
+
+    /* Method call: callee is NODE_MEMBER -> emit OP_INVOKE */
+    if (node->call.callee != NULL && node->call.callee->type == NODE_MEMBER) {
+        emit_invoke(c, node);
         return;
     }
 
@@ -723,6 +809,12 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_CALL:
             emit_call(c, node);
+            break;
+        case NODE_FSTRING:
+            emit_fstring(c, node);
+            break;
+        case NODE_INDEX:
+            emit_index(c, node);
             break;
 
         /* Statements */

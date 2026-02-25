@@ -43,6 +43,16 @@ static int jump_instruction(const char* name, int sign, Chunk* chunk, int offset
     return offset + 3;
 }
 
+/* Print an invoke instruction (constant name + 1-byte arg count). Returns offset + 3. */
+static int invoke_instruction(const char* name, Chunk* chunk, int offset) {
+    uint8_t constant_idx = chunk->code[offset + 1];
+    uint8_t arg_count = chunk->code[offset + 2];
+    fprintf(stderr, "%-16s (%d args) %4d '", name, arg_count, constant_idx);
+    value_print(ARRAY_GET(chunk->constants, Value, constant_idx), stderr);
+    fprintf(stderr, "'\n");
+    return offset + 3;
+}
+
 void disassemble_chunk(Chunk* chunk, const char* name) {
     fprintf(stderr, "== %s ==\n", name);
 
@@ -117,6 +127,12 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_RETURN", offset);
         case OP_BARK:
             return simple_instruction("OP_BARK", offset);
+        case OP_TO_STRING:
+            return simple_instruction("OP_TO_STRING", offset);
+        case OP_INVOKE:
+            return invoke_instruction("OP_INVOKE", chunk, offset);
+        case OP_INDEX_GET:
+            return simple_instruction("OP_INDEX_GET", offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

@@ -53,6 +53,15 @@ typedef enum {
 
     /* Built-in operations */
     OP_BARK,            /* Print top of stack to stdout */
+
+    /* String conversion */
+    OP_TO_STRING,       /* Convert top of stack to string representation */
+
+    /* Method calls */
+    OP_INVOKE,          /* Combined property lookup + call: [opcode][name_constant][arg_count] */
+
+    /* Indexing */
+    OP_INDEX_GET,       /* Pop index, pop object, push element */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

@@ -135,6 +135,61 @@ void obj_release(Obj* obj) {
     }
 }
 
+/* --- UTF-8 codepoint helpers --- */
+
+int utf8_decode(const char* s, int len, uint32_t* codepoint) {
+    if (len <= 0) { *codepoint = 0; return 0; }
+    uint8_t c = (uint8_t)s[0];
+    if (c < 0x80) {
+        *codepoint = c;
+        return 1;
+    } else if ((c & 0xE0) == 0xC0 && len >= 2) {
+        *codepoint = ((uint32_t)(c & 0x1F) << 6) | ((uint32_t)(s[1] & 0x3F));
+        return 2;
+    } else if ((c & 0xF0) == 0xE0 && len >= 3) {
+        *codepoint = ((uint32_t)(c & 0x0F) << 12) |
+                     ((uint32_t)(s[1] & 0x3F) << 6) |
+                     ((uint32_t)(s[2] & 0x3F));
+        return 3;
+    } else if ((c & 0xF8) == 0xF0 && len >= 4) {
+        *codepoint = ((uint32_t)(c & 0x07) << 18) |
+                     ((uint32_t)(s[1] & 0x3F) << 12) |
+                     ((uint32_t)(s[2] & 0x3F) << 6) |
+                     ((uint32_t)(s[3] & 0x3F));
+        return 4;
+    }
+    *codepoint = 0xFFFD; /* replacement character */
+    return 1;
+}
+
+int utf8_codepoint_count(const char* s, int byte_len) {
+    int count = 0;
+    int i = 0;
+    while (i < byte_len) {
+        uint32_t cp;
+        i += utf8_decode(s + i, byte_len - i, &cp);
+        count++;
+    }
+    return count;
+}
+
+int utf8_offset_of(const char* s, int byte_len, int codepoint_index) {
+    int offset = 0;
+    for (int i = 0; i < codepoint_index && offset < byte_len; i++) {
+        uint32_t cp;
+        offset += utf8_decode(s + offset, byte_len - offset, &cp);
+    }
+    return offset;
+}
+
+ObjString* utf8_codepoint_at(const char* s, int byte_len, int codepoint_index) {
+    int offset = utf8_offset_of(s, byte_len, codepoint_index);
+    if (offset >= byte_len) return copy_string("", 0);
+    uint32_t cp;
+    int cp_len = utf8_decode(s + offset, byte_len - offset, &cp);
+    return copy_string(s + offset, cp_len);
+}
+
 void obj_free(Obj* obj) {
     switch (obj->type) {
         case OBJ_STRING: {

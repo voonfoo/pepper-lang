@@ -47,6 +47,21 @@ typedef struct {
 /* Allocate a new ObjFunction. Initializes chunk, sets arity=0, name=NULL. */
 ObjFunction* new_function(void);
 
+/* --- UTF-8 codepoint helpers --- */
+
+/* Decode one UTF-8 codepoint from s (up to len bytes).
+ * Stores the decoded codepoint in *codepoint. Returns bytes consumed (1-4). */
+int utf8_decode(const char* s, int len, uint32_t* codepoint);
+
+/* Count the number of UTF-8 codepoints in s (byte_len bytes). */
+int utf8_codepoint_count(const char* s, int byte_len);
+
+/* Find the byte offset of the nth codepoint (0-based) in s. */
+int utf8_offset_of(const char* s, int byte_len, int codepoint_index);
+
+/* Extract a single codepoint at the given index as a new ObjString. */
+ObjString* utf8_codepoint_at(const char* s, int byte_len, int codepoint_index);
+
 /* Initialize the string intern table. Must be called before any string operations. */
 void intern_table_init(void);
 

@@ -8,10 +8,11 @@
 #include <stdint.h>
 #include <inttypes.h>
 
-/* --- Stack operations --- */
-
-/* Forward declaration for runtime_error (needed by push). */
+/* Forward declaration for string method dispatch. */
 static void runtime_error(VM* vm, const char* format, ...);
+static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+
+/* --- Stack operations --- */
 
 static bool push(VM* vm, Value value) {
     if (vm->stack_top >= vm->stack + STACK_MAX) {
@@ -169,6 +170,87 @@ static void runtime_error_overflow(VM* vm) {
         const char* name = f->fn_name ? f->fn_name : "script";
         fprintf(stderr, "  at %s (line %d)\n", name, ln);
     }
+}
+
+/* --- String method dispatch --- */
+
+static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjString* str = AS_STRING(receiver);
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "length() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int count = utf8_codepoint_count(str->chars, str->length);
+        vm->stack_top -= arg_count + 1; /* pop receiver + args */
+        push(vm, INT_VAL(count));
+        return INTERPRET_OK;
+    }
+
+    /* contains(substr) -> bool */
+    if (method_name->length == 8 && memcmp(method_name->chars, "contains", 8) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "contains() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value arg = peek(vm, 0);
+        if (!IS_STRING(arg)) {
+            runtime_error(vm, "contains() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* substr = AS_STRING(arg);
+        bool found = (strstr(str->chars, substr->chars) != NULL);
+        vm->stack_top -= arg_count + 1; /* pop receiver + args */
+        push(vm, BOOL_VAL(found));
+        return INTERPRET_OK;
+    }
+
+    /* slice(start, end) -> str */
+    if (method_name->length == 5 && memcmp(method_name->chars, "slice", 5) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "slice() takes exactly 2 arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value end_val = peek(vm, 0);
+        Value start_val = peek(vm, 1);
+        if (!IS_INT(start_val) || !IS_INT(end_val)) {
+            runtime_error(vm, "slice() arguments must be int, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t start = AS_INT(start_val);
+        int64_t end = AS_INT(end_val);
+        int cp_count = utf8_codepoint_count(str->chars, str->length);
+
+        /* Clamp to valid range */
+        if (start < 0) start = 0;
+        if (end > cp_count) end = cp_count;
+        if (start >= end) {
+            vm->stack_top -= arg_count + 1;
+            ObjString* empty = copy_string("", 0);
+            push(vm, OBJ_VAL(empty));
+            return INTERPRET_OK;
+        }
+
+        int start_byte = utf8_offset_of(str->chars, str->length, (int)start);
+        int end_byte = utf8_offset_of(str->chars, str->length, (int)end);
+        ObjString* result = copy_string(str->chars + start_byte, end_byte - start_byte);
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    /* split(delim) -- not yet available (needs ObjArray from Plan 02) */
+    if (method_name->length == 5 && memcmp(method_name->chars, "split", 5) == 0) {
+        runtime_error(vm, "split() not yet available, pup! (coming in Plan 02 with arrays)");
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    runtime_error(vm, "String has no method '%.*s', pup!",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
 }
 
 /* --- The main execution loop --- */
@@ -514,6 +596,64 @@ static InterpretResult run(VM* vm) {
                 /* Restore caller's frame */
                 frame = &vm->frames[vm->frame_count - 1];
                 break;
+            }
+
+            case OP_TO_STRING: {
+                Value val = peek(vm, 0);
+                if (IS_STRING(val)) break;  /* Already a string, no-op */
+                StringBuffer buf;
+                string_buffer_init(&buf);
+                value_to_string(val, &buf);
+                const char* cstr = string_buffer_to_cstr(&buf);
+                pop(vm);
+                ObjString* str = copy_string(cstr, buf.count);
+                if (!push(vm, OBJ_VAL(str))) {
+                    string_buffer_free(&buf);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                string_buffer_free(&buf);
+                break;
+            }
+
+            case OP_INVOKE: {
+                uint8_t name_idx = READ_BYTE();
+                uint8_t arg_count = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* method_name = AS_STRING(name_val);
+
+                Value receiver = peek(vm, arg_count);
+                if (IS_STRING(receiver)) {
+                    InterpretResult result = invoke_string_method(vm, method_name, arg_count);
+                    if (result != INTERPRET_OK) return result;
+                    break;
+                }
+
+                runtime_error(vm, "Type has no methods, pup!");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+
+            case OP_INDEX_GET: {
+                Value index_val = pop(vm);
+                Value object = pop(vm);
+
+                if (IS_STRING(object) && IS_INT(index_val)) {
+                    ObjString* str = AS_STRING(object);
+                    int64_t idx = AS_INT(index_val);
+                    int cp_count = utf8_codepoint_count(str->chars, str->length);
+
+                    if (idx < 0 || idx >= cp_count) {
+                        runtime_error(vm, "Ruh-roh! String index %" PRId64 " out of bounds (length %d), pup!",
+                                      idx, cp_count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    ObjString* ch = utf8_codepoint_at(str->chars, str->length, (int)idx);
+                    if (!push(vm, OBJ_VAL(ch))) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
+                runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
+                return INTERPRET_RUNTIME_ERROR;
             }
 
             default: {
