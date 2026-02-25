@@ -11,17 +11,22 @@
 
 /* ---------- Internal helpers ---------- */
 
+/* Helper to get the current chunk being compiled. */
+static Chunk* current_chunk(Compiler* c) {
+    return &c->function->chunk;
+}
+
 static void emit_byte(Compiler* c, uint8_t byte, int line, int col) {
-    chunk_write(c->chunk, byte, line, col);
+    chunk_write(current_chunk(c), byte, line, col);
 }
 
 static void emit_bytes(Compiler* c, uint8_t b1, uint8_t b2, int line, int col) {
-    chunk_write(c->chunk, b1, line, col);
-    chunk_write(c->chunk, b2, line, col);
+    chunk_write(current_chunk(c), b1, line, col);
+    chunk_write(current_chunk(c), b2, line, col);
 }
 
 static void emit_constant(Compiler* c, Value value, int line, int col) {
-    int index = chunk_add_constant(c->chunk, value);
+    int index = chunk_add_constant(current_chunk(c), value);
     if (index <= UINT8_MAX) {
         emit_bytes(c, OP_CONSTANT, (uint8_t)index, line, col);
     } else {
@@ -31,7 +36,7 @@ static void emit_constant(Compiler* c, Value value, int line, int col) {
     }
 }
 
-static void emit_return(Compiler* c, int line, int col) {
+static void emit_return_op(Compiler* c, int line, int col) {
     emit_byte(c, OP_RETURN, line, col);
 }
 
@@ -41,13 +46,14 @@ static int emit_jump(Compiler* c, uint8_t opcode, int line, int col) {
     emit_byte(c, opcode, line, col);
     emit_byte(c, 0xFF, line, col);
     emit_byte(c, 0xFF, line, col);
-    return c->chunk->count - 2;
+    return current_chunk(c)->count - 2;
 }
 
 /* Patch a previously emitted jump instruction's offset. */
 static void patch_jump(Compiler* c, int offset) {
+    Chunk* chunk = current_chunk(c);
     /* Distance = current position - offset - 2 (the two placeholder bytes) */
-    int jump = c->chunk->count - offset - 2;
+    int jump = chunk->count - offset - 2;
 
     if (jump > UINT16_MAX) {
         c->had_error = true;
@@ -55,8 +61,8 @@ static void patch_jump(Compiler* c, int offset) {
         return;
     }
 
-    c->chunk->code[offset] = (uint8_t)((jump >> 8) & 0xFF);
-    c->chunk->code[offset + 1] = (uint8_t)(jump & 0xFF);
+    chunk->code[offset] = (uint8_t)((jump >> 8) & 0xFF);
+    chunk->code[offset + 1] = (uint8_t)(jump & 0xFF);
 }
 
 /* ---------- Forward declarations ---------- */
@@ -361,7 +367,7 @@ static void emit_node(Compiler* c, ASTNode* node) {
                 line = last->line;
                 col = last->column;
             }
-            emit_return(c, line, col);
+            emit_return_op(c, line, col);
             break;
         }
 
@@ -379,19 +385,23 @@ CompileResult compile(ASTNode* program, const char* source) {
     Compiler compiler;
     memset(&compiler, 0, sizeof(Compiler));
 
-    Chunk chunk;
-    chunk_init(&chunk);
+    ObjFunction* fn = new_function();
 
-    compiler.chunk = &chunk;
+    compiler.enclosing = NULL;
+    compiler.function = fn;
     compiler.source = source;
     compiler.had_error = false;
     compiler.local_count = 0;
     compiler.scope_depth = 0;
+    compiler.innermost_loop_start = -1;
+    compiler.innermost_loop_continue = -1;
+    compiler.innermost_loop_scope = -1;
+    compiler.break_count = 0;
 
     emit_node(&compiler, program);
 
     CompileResult result;
     result.had_error = compiler.had_error;
-    result.chunk = chunk;
+    result.function = fn;
     return result;
 }

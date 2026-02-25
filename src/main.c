@@ -143,7 +143,6 @@ int main(int argc, char* argv[]) {
     arena_destroy(&arena);
 
     if (comp.had_error) {
-        chunk_free(&comp.chunk);
         free(source);
         intern_table_free();
         return 2;
@@ -151,7 +150,7 @@ int main(int argc, char* argv[]) {
 
     /* Step 6: Disassemble if requested */
     if (flag_disassemble) {
-        disassemble_chunk(&comp.chunk, file_path);
+        disassemble_chunk(&comp.function->chunk, file_path);
     }
 
     /* Step 7: Execute */
@@ -159,11 +158,10 @@ int main(int argc, char* argv[]) {
     vm_init(&vm);
     vm.debug_mode = flag_debug;
 
-    InterpretResult result = vm_interpret(&vm, &comp.chunk, source, file_path);
+    InterpretResult result = vm_interpret(&vm, &comp.function->chunk, source, file_path);
 
     /* Step 8: Cleanup */
     vm_free(&vm);
-    chunk_free(&comp.chunk);
     free(source);
     intern_table_free();
 

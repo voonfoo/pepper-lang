@@ -10,6 +10,15 @@ static void print_object(Value value, FILE* stream) {
         case OBJ_STRING:
             fprintf(stream, "%s", AS_CSTRING(value));
             break;
+        case OBJ_FUNCTION: {
+            ObjFunction* fn = AS_FUNCTION(value);
+            if (fn->name != NULL) {
+                fprintf(stream, "<fn %s>", fn->name->chars);
+            } else {
+                fprintf(stream, "<fn script>");
+            }
+            break;
+        }
     }
 }
 
@@ -66,6 +75,15 @@ void value_to_string(Value value, StringBuffer* buf) {
             if (OBJ_TYPE(value) == OBJ_STRING) {
                 ObjString* str = AS_STRING(value);
                 string_buffer_append(buf, str->chars, str->length);
+            } else if (OBJ_TYPE(value) == OBJ_FUNCTION) {
+                ObjFunction* fn = AS_FUNCTION(value);
+                if (fn->name != NULL) {
+                    string_buffer_append(buf, "<fn ", 4);
+                    string_buffer_append(buf, fn->name->chars, fn->name->length);
+                    string_buffer_append(buf, ">", 1);
+                } else {
+                    string_buffer_append(buf, "<fn script>", 11);
+                }
             }
             break;
     }

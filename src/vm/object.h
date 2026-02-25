@@ -3,12 +3,13 @@
 
 #include "vm/value.h"
 #include "common/table.h"
+#include "compiler/chunk.h"
 #include <stdint.h>
 
 /* Object types for the heap-allocated object system. */
 typedef enum {
     OBJ_STRING,
-    /* Future: OBJ_FUNCTION, OBJ_ARRAY, OBJ_BREED_INSTANCE */
+    OBJ_FUNCTION,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -27,11 +28,24 @@ typedef struct {
     char* chars;       /* Owned null-terminated character data */
 } ObjString;
 
+/* Heap-allocated function object with its own bytecode chunk. */
+typedef struct {
+    Obj obj;           /* Base object (must be first field) */
+    int arity;         /* Number of parameters */
+    Chunk chunk;       /* Function's bytecode */
+    ObjString* name;   /* Function name (NULL for top-level script) */
+} ObjFunction;
+
 /* --- Type check macros --- */
-#define OBJ_TYPE(value)    (AS_OBJ(value)->type)
-#define IS_STRING(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
-#define AS_STRING(value)   ((ObjString*)AS_OBJ(value))
-#define AS_CSTRING(value)  (((ObjString*)AS_OBJ(value))->chars)
+#define OBJ_TYPE(value)      (AS_OBJ(value)->type)
+#define IS_STRING(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
+#define AS_STRING(value)     ((ObjString*)AS_OBJ(value))
+#define AS_CSTRING(value)    (((ObjString*)AS_OBJ(value))->chars)
+#define IS_FUNCTION(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_FUNCTION)
+#define AS_FUNCTION(value)   ((ObjFunction*)AS_OBJ(value))
+
+/* Allocate a new ObjFunction. Initializes chunk, sets arity=0, name=NULL. */
+ObjFunction* new_function(void);
 
 /* Initialize the string intern table. Must be called before any string operations. */
 void intern_table_init(void);

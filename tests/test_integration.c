@@ -73,7 +73,6 @@ static InterpretResult run_program(const char* source) {
     arena_destroy(&arena);
 
     if (comp.had_error) {
-        chunk_free(&comp.chunk);
         return INTERPRET_COMPILE_ERROR;
     }
 
@@ -82,11 +81,10 @@ static InterpretResult run_program(const char* source) {
     vm_init(&vm);
 
     capture_start();
-    InterpretResult result = vm_interpret(&vm, &comp.chunk, source, "test.poodle");
+    InterpretResult result = vm_interpret(&vm, &comp.function->chunk, source, "test.poodle");
     capture_end();
 
     vm_free(&vm);
-    chunk_free(&comp.chunk);
 
     return result;
 }

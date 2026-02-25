@@ -1,4 +1,5 @@
 #include "vm/object.h"
+#include "compiler/chunk.h"
 #include "common/memory.h"
 #include <string.h>
 #include <stdio.h>
@@ -8,6 +9,22 @@ static Table intern_table;
 
 /* Global linked list of all heap objects (for tracking). */
 static Obj* objects = NULL;
+
+ObjFunction* new_function(void) {
+    ObjFunction* fn = ALLOC(ObjFunction, 1);
+    if (fn == NULL) return NULL;
+
+    fn->obj.type = OBJ_FUNCTION;
+    fn->obj.ref_count = 1;
+    fn->obj.next = objects;
+    objects = (Obj*)fn;
+
+    fn->arity = 0;
+    fn->name = NULL;
+    chunk_init(&fn->chunk);
+
+    return fn;
+}
 
 void intern_table_init(void) {
     table_init(&intern_table);
@@ -124,6 +141,12 @@ void obj_free(Obj* obj) {
             ObjString* string = (ObjString*)obj;
             FREE(string->chars);
             FREE(string);
+            break;
+        }
+        case OBJ_FUNCTION: {
+            ObjFunction* fn = (ObjFunction*)obj;
+            chunk_free(&fn->chunk);
+            FREE(fn);
             break;
         }
     }

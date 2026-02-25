@@ -129,6 +129,7 @@ typedef struct {
     bool had_error;
     PepperType current_fn_return;
     bool in_function;
+    int loop_depth;        /* 0 = not in loop, >0 = nested loop depth */
 } Checker;
 
 /* ---------- Error reporting ---------- */
@@ -723,9 +724,11 @@ static PepperType check_loop_range(Checker* c, ASTNode* node) {
     symtable_define(&c->symbols, var.start, var.length, sym);
 
     /* Check loop body (body is a NODE_BLOCK -- stmts without extra scope) */
+    c->loop_depth++;
     if (node->loop_range.body != NULL) {
         check_block_stmts(c, node->loop_range.body);
     }
+    c->loop_depth--;
 
     /* Pop loop scope */
     symtable_pop_scope(&c->symbols);
@@ -745,11 +748,13 @@ static PepperType check_loop_while(Checker* c, ASTNode* node) {
     }
 
     /* Check body */
+    c->loop_depth++;
     if (node->loop_while.body != NULL) {
         symtable_push_scope(&c->symbols);
         check_block_stmts(c, node->loop_while.body);
         symtable_pop_scope(&c->symbols);
     }
+    c->loop_depth--;
 
     return TYPE_VOID_VAL;
 }
@@ -871,9 +876,16 @@ static PepperType check_node(Checker* c, ASTNode* node) {
         case NODE_FSTRING:         return check_fstring(c, node);
         case NODE_BREED_DEF:       return check_breed_def(c, node);
 
-        /* Nodes that are valid but produce no type */
+        /* Loop control: sit (break) and stay (continue) */
         case NODE_BREAK:
+            if (c->loop_depth == 0) {
+                type_error(c, node, "'sit' can only be used inside a loop");
+            }
+            return TYPE_VOID_VAL;
         case NODE_CONTINUE:
+            if (c->loop_depth == 0) {
+                type_error(c, node, "'stay' can only be used inside a loop");
+            }
             return TYPE_VOID_VAL;
 
         /* Nodes not yet type-checked (Phase 6+) */
@@ -900,6 +912,7 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     c.had_error = false;
     c.current_fn_return = TYPE_VOID_VAL;
     c.in_function = false;
+    c.loop_depth = 0;
 
     symtable_init(&c.symbols);
     table_init(&c.functions);
