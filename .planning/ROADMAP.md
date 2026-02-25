@@ -74,17 +74,18 @@ Plans:
 **Depends on**: Phase 3
 **Requirements**: COMP-04, COMP-05, PRIM-01, PRIM-02, PRIM-03, PRIM-04, PRIM-05, PRIM-06, IO-01, DX-02, DX-03
 **Success Criteria** (what must be TRUE):
-  1. User can run `pepper run file.pepper` and see program output on stdout
+  1. User can run `pepper run file.poodle` and see program output on stdout
   2. User can declare immutable (`let`) and mutable (`mut`) variables of all primitive types (int, float, bool, str) and perform arithmetic, comparison, and logical operations on them
   3. `bark()` prints any primitive type to stdout with automatic string conversion
   4. Runtime errors produce stack traces with function names and line numbers
   5. Comments with `#` are ignored by the compiler
-**Plans**: TBD
+**Plans**: 4 plans
 
 Plans:
-- [ ] 04-01: TBD
-- [ ] 04-02: TBD
-- [ ] 04-03: TBD
+- [ ] 04-01-PLAN.md -- Bytecode infrastructure: opcodes, chunk, value system, ObjString, disassembler (TDD)
+- [ ] 04-02-PLAN.md -- AST-walking bytecode compiler for expressions, operators, variables, bark (TDD)
+- [ ] 04-03-PLAN.md -- Stack-based VM execution engine with runtime error handling (TDD)
+- [ ] 04-04-PLAN.md -- CLI entry point (pepper run), full pipeline integration, end-to-end tests
 
 ### Phase 5: Control Flow & Functions
 **Goal**: Users can write Pepper programs with conditionals, loops, and functions -- the language can compile and run the FizzBuzz example from PROJECT.md
@@ -147,7 +148,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 | 1. Foundation & Lexer | 3/3 | Complete | 2026-02-24 |
 | 2. Parser & AST | 3/3 | Complete | 2026-02-25 |
 | 3. Type Checker | 1/2 | Complete    | 2026-02-25 |
-| 4. Bytecode Compiler & VM | 0/0 | Not started | - |
+| 4. Bytecode Compiler & VM | 0/4 | Planned | - |
 | 5. Control Flow & Functions | 0/0 | Not started | - |
 | 6. Collections, Closures & Breed | 0/0 | Not started | - |
 | 7. Modules, Standard Library & Polish | 0/0 | Not started | - |
