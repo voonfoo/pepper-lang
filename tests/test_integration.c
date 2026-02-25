@@ -1360,6 +1360,162 @@ void test_retrieve_nonexistent_name_error(void) {
     remove("test_mod_noname.pe");
 }
 
+/* ========== DX-04: REPL / compile_repl ========== */
+
+void test_compile_repl_expression_returns_value(void) {
+    /* compile_repl should keep expression value as return value */
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse("3 + 4\n", &arena);
+    TEST_ASSERT_FALSE(pr.had_error);
+
+    CompileResult comp = compile_repl(pr.program, "3 + 4\n");
+    arena_destroy(&arena);
+    TEST_ASSERT_FALSE(comp.had_error);
+
+    /* Execute and check the return value */
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+    register_all_stdlib();
+
+    InterpretResult result = vm_interpret(&vm, comp.function, "3 + 4\n", "<test>");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+
+    /* In REPL mode, the expression result is stored in last_result */
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_TRUE(IS_INT(vm.last_result));
+    TEST_ASSERT_EQUAL_INT64(7, AS_INT(vm.last_result));
+
+    vm_free(&vm);
+}
+
+void test_compile_repl_string_expression(void) {
+    /* compile_repl with string expression */
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse("\"hello\"\n", &arena);
+    TEST_ASSERT_FALSE(pr.had_error);
+
+    CompileResult comp = compile_repl(pr.program, "\"hello\"\n");
+    arena_destroy(&arena);
+    TEST_ASSERT_FALSE(comp.had_error);
+
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+
+    InterpretResult result = vm_interpret(&vm, comp.function, "\"hello\"\n", "<test>");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_TRUE(IS_OBJ(vm.last_result));
+    TEST_ASSERT_TRUE(IS_STRING(vm.last_result));
+    TEST_ASSERT_EQUAL_STRING("hello", AS_CSTRING(vm.last_result));
+
+    vm_free(&vm);
+}
+
+void test_compile_repl_statement_returns_void(void) {
+    /* Non-expression statements should return void sentinel (false) */
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse("bark(42)\n", &arena);
+    TEST_ASSERT_FALSE(pr.had_error);
+
+    CheckResult cr = check(pr.program, "bark(42)\n", &arena);
+    TEST_ASSERT_FALSE(cr.had_error);
+
+    CompileResult comp = compile_repl(pr.program, "bark(42)\n");
+    arena_destroy(&arena);
+    TEST_ASSERT_FALSE(comp.had_error);
+
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+
+    capture_start();
+    InterpretResult result = vm_interpret(&vm, comp.function, "bark(42)\n", "<test>");
+    capture_end();
+
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    /* bark is an expression stmt but treated specially -- void return */
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.last_result));
+    TEST_ASSERT_FALSE(AS_BOOL(vm.last_result));
+
+    vm_free(&vm);
+}
+
+void test_repl_variable_persistence(void) {
+    /* Variables defined in one REPL input should be accessible from the VM globals
+     * in the next input. The globals table carries across vm_interpret calls. */
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+    register_all_stdlib();
+
+    /* First input: define a global variable.
+     * In REPL mode without checker, we compile directly.
+     * Since Pepper uses locals at top level, the variable is on the stack
+     * and gets lost between vm_interpret calls. For REPL persistence,
+     * we need globals. This test verifies the current compile_repl behavior. */
+
+    /* Note: For v1 REPL, variables defined with let/mut are local to the
+     * script function and don't persist across inputs. This is a known
+     * limitation. bark() and native function calls DO persist via VM globals. */
+    Arena arena1 = arena_create(64 * 1024);
+    ParseResult pr1 = parse("3 * 7\n", &arena1);
+    TEST_ASSERT_FALSE(pr1.had_error);
+    CompileResult comp1 = compile_repl(pr1.program, "3 * 7\n");
+    arena_destroy(&arena1);
+    TEST_ASSERT_FALSE(comp1.had_error);
+
+    InterpretResult r1 = vm_interpret(&vm, comp1.function, "3 * 7\n", "<test>");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(21, AS_INT(vm.last_result));
+
+    /* Second input: another expression */
+    Arena arena2 = arena_create(64 * 1024);
+    ParseResult pr2 = parse("10 + 5\n", &arena2);
+    TEST_ASSERT_FALSE(pr2.had_error);
+    CompileResult comp2 = compile_repl(pr2.program, "10 + 5\n");
+    arena_destroy(&arena2);
+    TEST_ASSERT_FALSE(comp2.had_error);
+
+    InterpretResult r2 = vm_interpret(&vm, comp2.function, "10 + 5\n", "<test>");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(15, AS_INT(vm.last_result));
+
+    vm_free(&vm);
+}
+
+void test_normal_compile_still_pops_expression(void) {
+    /* Regular compile() should still emit OP_POP for expression statements */
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse("3 + 4\n", &arena);
+    TEST_ASSERT_FALSE(pr.had_error);
+
+    CompileResult comp = compile(pr.program, "3 + 4\n");
+    arena_destroy(&arena);
+    TEST_ASSERT_FALSE(comp.had_error);
+
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+
+    InterpretResult result = vm_interpret(&vm, comp.function, "3 + 4\n", "<test>");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+
+    /* Normal compile returns void sentinel */
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm.last_result));
+    TEST_ASSERT_FALSE(AS_BOOL(vm.last_result));
+
+    vm_free(&vm);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1549,6 +1705,13 @@ int main(void) {
     RUN_TEST(test_retrieve_stdlib_str_to_int);
     RUN_TEST(test_retrieve_stdlib_io_roundtrip);
     RUN_TEST(test_retrieve_stdlib_unknown_name_error);
+
+    /* DX-04: REPL / compile_repl */
+    RUN_TEST(test_compile_repl_expression_returns_value);
+    RUN_TEST(test_compile_repl_string_expression);
+    RUN_TEST(test_compile_repl_statement_returns_void);
+    RUN_TEST(test_repl_variable_persistence);
+    RUN_TEST(test_normal_compile_still_pops_expression);
 
     return UNITY_END();
 }

@@ -7,6 +7,7 @@
 #include "common/arena.h"
 #include "vm/object.h"
 #include "stdlib/stdlib.h"
+#include "repl/repl.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,52 +50,24 @@ static char* read_file(const char* path) {
 
 /* Print usage information to stderr. */
 static void print_usage(void) {
-    fprintf(stderr, "Usage: pepper run <file.poodle> [--disassemble] [--debug]\n");
+    fprintf(stderr,
+        "Usage: pepper [file.pe] [--disassemble] [--debug]\n"
+        "       pepper run <file> [--disassemble] [--debug]\n"
+        "       pepper          (interactive REPL)\n");
 }
 
-/* Check if a file path has the .poodle extension. */
-static bool has_poodle_extension(const char* path) {
+/* Check if a file path has a recognized Pepper extension (.poodle or .pe). */
+static bool has_pepper_extension(const char* path) {
     const char* dot = strrchr(path, '.');
     if (dot == NULL) return false;
-    return strcmp(dot, ".poodle") == 0;
+    return strcmp(dot, ".poodle") == 0 || strcmp(dot, ".pe") == 0;
 }
 
-int main(int argc, char* argv[]) {
-    /* Initialize diagnostic system (color detection) */
-    diagnostic_init();
-
-    /* Require at least: pepper run <file> */
-    if (argc < 3) {
-        print_usage();
-        return 2;
-    }
-
-    /* First argument must be "run" */
-    if (strcmp(argv[1], "run") != 0) {
-        print_usage();
-        return 2;
-    }
-
-    const char* file_path = argv[2];
-    bool flag_disassemble = false;
-    bool flag_debug = false;
-
-    /* Parse optional flags */
-    for (int i = 3; i < argc; i++) {
-        if (strcmp(argv[i], "--disassemble") == 0) {
-            flag_disassemble = true;
-        } else if (strcmp(argv[i], "--debug") == 0) {
-            flag_debug = true;
-        } else {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            print_usage();
-            return 2;
-        }
-    }
-
-    /* Warn if file does not have .poodle extension (but still attempt to run) */
-    if (!has_poodle_extension(file_path)) {
-        fprintf(stderr, "Warning: file '%s' does not have a .poodle extension\n", file_path);
+/* Run a Pepper source file through the full pipeline. */
+static int run_file(const char* file_path, bool flag_disassemble, bool flag_debug) {
+    /* Warn if file does not have a recognized Pepper extension */
+    if (!has_pepper_extension(file_path)) {
+        fprintf(stderr, "Warning: file '%s' does not have a .poodle or .pe extension\n", file_path);
     }
 
     /* Step 1: Read the source file */
@@ -197,4 +170,57 @@ int main(int argc, char* argv[]) {
     }
 
     return 0;
+}
+
+int main(int argc, char* argv[]) {
+    /* Initialize diagnostic system (color detection) */
+    diagnostic_init();
+
+    /* No arguments -> launch REPL */
+    if (argc == 1) {
+        run_repl();
+        return 0;
+    }
+
+    const char* file_path = NULL;
+    bool flag_disassemble = false;
+    bool flag_debug = false;
+    int flags_start = 0;
+
+    if (strcmp(argv[1], "run") == 0) {
+        /* Explicit 'run' subcommand (backward compatible) */
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        file_path = argv[2];
+        flags_start = 3;
+    } else if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
+        print_usage();
+        return 0;
+    } else if (argv[1][0] == '-') {
+        /* Flag without file -- error */
+        fprintf(stderr, "Error: expected a file path, got '%s'\n", argv[1]);
+        print_usage();
+        return 2;
+    } else {
+        /* First argument is a file path (direct invocation) */
+        file_path = argv[1];
+        flags_start = 2;
+    }
+
+    /* Parse optional flags */
+    for (int i = flags_start; i < argc; i++) {
+        if (strcmp(argv[i], "--disassemble") == 0) {
+            flag_disassemble = true;
+        } else if (strcmp(argv[i], "--debug") == 0) {
+            flag_debug = true;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            print_usage();
+            return 2;
+        }
+    }
+
+    return run_file(file_path, flag_disassemble, flag_debug);
 }
