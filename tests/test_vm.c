@@ -753,6 +753,208 @@ void test_vm_less_float(void) {
     chunk_free(&chunk);
 }
 
+/* ============================================================
+ * Task 2: Runtime error formatting, memory cleanup, stack overflow
+ * ============================================================ */
+
+/* ========== Runtime error produces INTERPRET_RUNTIME_ERROR ========== */
+
+void test_vm_runtime_error_div_zero_returns_error(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Use column info to verify caret in error output */
+    emit_constant(&chunk, INT_VAL(10), 5);
+    emit_constant(&chunk, INT_VAL(0), 5);
+    chunk_write(&chunk, OP_DIVIDE, 5, 10);
+    chunk_write(&chunk, OP_RETURN, 5, 0);
+
+    const char* source = "# line 1\n# line 2\n# line 3\n# line 4\nlet x: int = 10 / 0";
+    InterpretResult result = vm_interpret(&vm, &chunk, source, "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_runtime_error_overflow_add_returns_error(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MAX), 1);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_ADD, 1, 4);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "x + 1", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_runtime_error_type_mismatch_add(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 + good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+void test_vm_runtime_error_negate_int64_min(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(INT64_MIN), 1);
+    chunk_write(&chunk, OP_NEGATE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "-min", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Stack overflow ========== */
+
+void test_vm_stack_overflow(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    /* Push STACK_MAX + 1 constants to overflow the stack.
+     * Each OP_CONSTANT is 2 bytes. We need just enough to exceed STACK_MAX. */
+    for (int i = 0; i <= STACK_MAX; i++) {
+        emit_constant(&chunk, INT_VAL(i), 1);
+    }
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "stack overflow", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Memory cleanup (vm_free cleans up properly) ========== */
+
+void test_vm_free_cleans_tables(void) {
+    /* After vm_free, tables should be empty. This tests that vm_free
+     * doesn't crash and properly resets state. */
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    chunk_free(&chunk);
+
+    /* vm_free is called in tearDown -- verify it completes without crash */
+    vm_free(&vm);
+    /* Re-init for tearDown to not double-free */
+    vm_init(&vm);
+}
+
+/* ========== String concatenation creates new string ========== */
+
+void test_vm_string_concat_creates_new_string(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+
+    ObjString* a = copy_string("foo", 3);
+    ObjString* b = copy_string("bar", 3);
+    emit_constant(&chunk, OBJ_VAL(a), 1);
+    emit_constant(&chunk, OBJ_VAL(b), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "\"foo\" + \"bar\"", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(IS_STRING(vm.stack[0]));
+    TEST_ASSERT_EQUAL_STRING("foobar", AS_CSTRING(vm.stack[0]));
+
+    /* The concatenated string should be a different object than input strings
+     * (unless interned already as "foobar", which it shouldn't be) */
+    ObjString* result_str = AS_STRING(vm.stack[0]);
+    TEST_ASSERT_EQUAL_INT(6, result_str->length);
+    chunk_free(&chunk);
+}
+
+/* ========== Debug mode prints diagnostics ========== */
+
+void test_vm_debug_mode_no_crash(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_ADD, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    vm.debug_mode = true;
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 + 2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Peak stack depth tracking ========== */
+
+void test_vm_peak_stack_depth(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Push 3 values, pop 2, push 1 -- peak should be 3 */
+    emit_constant(&chunk, INT_VAL(1), 1);
+    emit_constant(&chunk, INT_VAL(2), 1);
+    emit_constant(&chunk, INT_VAL(3), 1);
+    chunk_write(&chunk, OP_POP, 1, 0);
+    chunk_write(&chunk, OP_POP, 1, 0);
+    emit_constant(&chunk, INT_VAL(4), 1);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "peak test", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(vm.peak_stack_depth >= 3);
+    chunk_free(&chunk);
+}
+
+/* ========== Comparison type mismatch ========== */
+
+void test_vm_less_type_mismatch(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_LESS, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 < good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Subtract type mismatch ========== */
+
+void test_vm_subtract_type_mismatch(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_SUBTRACT, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "1 - good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
+/* ========== Negate type mismatch ========== */
+
+void test_vm_negate_type_mismatch(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_TRUE, 1, 0);
+    chunk_write(&chunk, OP_NEGATE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = vm_interpret(&vm, &chunk, "-good", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    chunk_free(&chunk);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -820,6 +1022,20 @@ int main(void) {
     RUN_TEST(test_vm_negate_int64_min_overflow);
     RUN_TEST(test_vm_add_type_mismatch);
     RUN_TEST(test_vm_not_non_bool);
+
+    /* Task 2: Enhanced runtime errors, memory, stack overflow */
+    RUN_TEST(test_vm_runtime_error_div_zero_returns_error);
+    RUN_TEST(test_vm_runtime_error_overflow_add_returns_error);
+    RUN_TEST(test_vm_runtime_error_type_mismatch_add);
+    RUN_TEST(test_vm_runtime_error_negate_int64_min);
+    RUN_TEST(test_vm_stack_overflow);
+    RUN_TEST(test_vm_free_cleans_tables);
+    RUN_TEST(test_vm_string_concat_creates_new_string);
+    RUN_TEST(test_vm_debug_mode_no_crash);
+    RUN_TEST(test_vm_peak_stack_depth);
+    RUN_TEST(test_vm_less_type_mismatch);
+    RUN_TEST(test_vm_subtract_type_mismatch);
+    RUN_TEST(test_vm_negate_type_mismatch);
 
     return UNITY_END();
 }

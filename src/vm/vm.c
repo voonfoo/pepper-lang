@@ -10,9 +10,17 @@
 
 /* --- Stack operations --- */
 
+/* Forward declaration for runtime_error (needed by push). */
+static void runtime_error(VM* vm, const char* format, ...);
+
 static bool push(VM* vm, Value value) {
     if (vm->stack_top >= vm->stack + STACK_MAX) {
-        fprintf(stderr, "runtime error: Ruh-roh! Stack overflow -- too many bones piled up!\n");
+        /* Use runtime_error for formatted output if we have a frame */
+        if (vm->frame_count > 0) {
+            runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!");
+        } else {
+            fprintf(stderr, "runtime error: Ruh-roh! Stack overflow -- too many bones piled up!\n");
+        }
         return false;
     }
     *vm->stack_top = value;
@@ -36,11 +44,45 @@ static Value peek(VM* vm, int distance) {
 
 /* --- Runtime error reporting --- */
 
+/* Walk source string to find the Nth line (1-based). Returns pointer to start of line. */
+static const char* find_source_line(const char* source, int target_line) {
+    if (source == NULL) return NULL;
+    const char* ptr = source;
+    int current_line = 1;
+    while (current_line < target_line && *ptr != '\0') {
+        if (*ptr == '\n') {
+            current_line++;
+        }
+        ptr++;
+    }
+    return (current_line == target_line) ? ptr : NULL;
+}
+
+/* Find the length of a line (up to newline or end of string). */
+static int line_length(const char* line_start) {
+    if (line_start == NULL) return 0;
+    const char* end = line_start;
+    while (*end != '\0' && *end != '\n' && *end != '\r') {
+        end++;
+    }
+    return (int)(end - line_start);
+}
+
+/* Count digits in a number for alignment. */
+static int count_digits(int n) {
+    if (n <= 0) return 1;
+    int digits = 0;
+    while (n > 0) { digits++; n /= 10; }
+    return digits;
+}
+
 static void runtime_error(VM* vm, const char* format, ...) {
     CallFrame* frame = &vm->frames[vm->frame_count - 1];
     int offset = (int)(frame->ip - frame->chunk->code - 1);
     int line = frame->chunk->lines[offset];
+    int col = frame->chunk->columns[offset];
 
+    /* Print error message */
     fprintf(stderr, "runtime error: ");
     va_list args;
     va_start(args, format);
@@ -48,9 +90,31 @@ static void runtime_error(VM* vm, const char* format, ...) {
     va_end(args);
     fprintf(stderr, "\n");
 
-    /* Source location */
-    if (frame->file_path != NULL) {
-        fprintf(stderr, " --> %s:%d\n", frame->file_path, line);
+    /* Source location with file path */
+    const char* fpath = frame->file_path ? frame->file_path : "<unknown>";
+    fprintf(stderr, " --> %s:%d:%d\n", fpath, line, col);
+
+    /* Source snippet with caret pointing */
+    const char* src = frame->source;
+    if (src != NULL) {
+        const char* line_start = find_source_line(src, line);
+        if (line_start != NULL) {
+            int len = line_length(line_start);
+            int digits = count_digits(line);
+
+            /* Gutter line */
+            fprintf(stderr, "%*s|\n", digits + 1, "");
+
+            /* Source line */
+            fprintf(stderr, "%d | %.*s\n", line, len, line_start);
+
+            /* Caret line */
+            fprintf(stderr, "%*s|", digits + 1, "");
+            for (int i = 0; i < col; i++) {
+                fputc(' ', stderr);
+            }
+            fprintf(stderr, "^\n");
+        }
     }
 
     /* Stack trace */
