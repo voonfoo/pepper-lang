@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 03 (module system) complete.
+**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 04 (stdlib modules) complete.
 
 ## Current Position
 
 Phase: 7 of 7 (Modules, Standard Library & Polish)
-Plan: 3 of 5 in current phase
+Plan: 4 of 5 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 07-03-PLAN.md
+Last activity: 2026-02-25 -- Completed 07-04-PLAN.md
 
-Progress: [#########-] 86%
+Progress: [#########-] 90%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 21
+- Total plans completed: 22
 - Average duration: 9min
-- Total execution time: 3.6 hours
+- Total execution time: 3.7 hours
 
 **By Phase:**
 
@@ -33,11 +33,11 @@ Progress: [#########-] 86%
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
 | 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
-| 7. Modules, Stdlib & Polish | 3/5 | 85min | 28min |
+| 7. Modules, Stdlib & Polish | 4/5 | 93min | 23min |
 
 **Recent Trend:**
-- Last 5 plans: 20min, 5min, 15min, 25min, 45min
-- Trend: increasing (Plan 07-03 required cross-pipeline changes and memory leak fixes)
+- Last 5 plans: 5min, 15min, 25min, 45min, 8min
+- Trend: variable (Plan 07-04 was straightforward native function implementation)
 
 *Updated after each plan completion*
 
@@ -144,6 +144,11 @@ Recent decisions affecting current work:
 - 07-03: Module caching via loaded_modules Table keyed by resolved path (prevents re-execution)
 - 07-03: Circular import detection via loading_stack array with formatted dependency chain in error message
 - 07-03: File extension fallback: try as-is, then .pe, then .poodle for module resolution
+- 07-04: NativeEntry has is_constant flag; constants pushed directly as values, not wrapped in ObjNative
+- 07-04: Module registry is static array in stdlib.c; individual modules call stdlib_register_module()
+- 07-04: Native error reporting via fprintf(stderr) with native_error() helper; checker prevents most type errors
+- 07-04: Checker validates stdlib import names at compile time using hardcoded known-name arrays
+- 07-04: IO module uses static file handle table (max 64 handles) for open/read/write/close
 
 ### Pending Todos
 
@@ -156,5 +161,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-03-PLAN.md
+Stopped at: Completed 07-04-PLAN.md
 Resume file: None
