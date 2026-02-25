@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 5: Control Flow & Functions complete. All requirements met (FLOW-01 to FLOW-05, FUNC-01 to FUNC-03). Ready for Phase 6.
+**Current focus:** Phase 6: Collections, Closures & Breed in progress. F-strings and string operations complete. Arrays, closures, breeds remaining.
 
 ## Current Position
 
-Phase: 5 of 7 (Control Flow & Functions)
-Plan: 2 of 2 in current phase
-Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 05-02-PLAN.md
+Phase: 6 of 7 (Collections, Closures & Breed)
+Plan: 1 of 4 in current phase
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 06-01-PLAN.md
 
-Progress: [########..] 83%
+Progress: [########..] 86%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 14
+- Total plans completed: 15
 - Average duration: 7min
-- Total execution time: 1.83 hours
+- Total execution time: 1.91 hours
 
 **By Phase:**
 
@@ -32,9 +32,10 @@ Progress: [########..] 83%
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
+| 6. Collections, Closures & Breed | 1/4 | 5min | 5min |
 
 **Recent Trend:**
-- Last 5 plans: 6min, 7min, 4min, 11min, 7min
+- Last 5 plans: 7min, 4min, 11min, 7min, 5min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -108,6 +109,12 @@ Recent decisions affecting current work:
 - 05-02: OP_FALSE void sentinel before all OP_RETURN instructions (script and function level) ensures pop() always has value
 - 05-02: Function parameters at slot 1+ (slot 0 reserved for function itself in child compiler)
 - 05-02: Stack overflow at 1024 frames shows last 5 call frames with function names and lines
+- 06-01: F-string literal parts handled specially in compiler (no quote stripping) since parser stores raw text segments
+- 06-01: OP_INVOKE uses 3-byte encoding: opcode + name_constant + arg_count (clox pattern)
+- 06-01: String method dispatch uses name comparison in VM (not vtable) for simplicity in v1
+- 06-01: split() deferred to Plan 02 (needs ObjArray); runtime error if called now
+- 06-01: UTF-8 codepoint indexing is O(n) per access -- acceptable for v1 per user decision
+- 06-01: F-string expression sources arena-allocated to prevent dangling pointers (bug fix from Phase 2)
 
 ### Pending Todos
 
@@ -120,5 +127,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 05-02-PLAN.md (Phase 5 complete)
+Stopped at: Completed 06-01-PLAN.md
 Resume file: None

@@ -42,14 +42,14 @@ Requirements for initial release. Each maps to roadmap phases.
 ### Data Structures
 
 - [ ] **DATA-01**: Dynamic arrays with typed elements (`[int]`), indexing, push, pop, length
-- [ ] **DATA-02**: String operations: length, indexing, slicing, contains, split, join, concatenation
+- [x] **DATA-02**: String operations: length, indexing, slicing, contains, split, join, concatenation
 - [ ] **DATA-03**: `breed` definitions with named fields, methods, and instantiation
 
 ### I/O & Standard Library
 
 - [x] **IO-01**: `bark()` prints any type to stdout with automatic string conversion
 - [ ] **IO-02**: Input function reads a line from stdin and returns `str`
-- [ ] **IO-03**: String interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
+- [x] **IO-03**: String interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
 - [ ] **IO-04**: Module system with `retrieve` for importing other Pepper files (file-based modules)
 - [ ] **IO-05**: Standard library modules: `math` (abs, min, max, pow), `str` (utilities), `io` (file read/write)
 
@@ -129,11 +129,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | FUNC-03 | Phase 5 | Complete |
 | FUNC-04 | Phase 6 | Pending |
 | DATA-01 | Phase 6 | Pending |
-| DATA-02 | Phase 6 | Pending |
+| DATA-02 | Phase 6 | Complete |
 | DATA-03 | Phase 6 | Pending |
 | IO-01 | Phase 4 | Complete |
 | IO-02 | Phase 7 | Pending |
-| IO-03 | Phase 6 | Pending |
+| IO-03 | Phase 6 | Complete |
 | IO-04 | Phase 7 | Pending |
 | IO-05 | Phase 7 | Pending |
 | DX-01 | Phase 7 | Pending |
