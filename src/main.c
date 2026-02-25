@@ -3,8 +3,10 @@
 #include "compiler/compiler.h"
 #include "vm/vm.h"
 #include "debug/debug.h"
+#include "diagnostic/diagnostic.h"
 #include "common/arena.h"
 #include "vm/object.h"
+#include "stdlib/stdlib.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +60,9 @@ static bool has_poodle_extension(const char* path) {
 }
 
 int main(int argc, char* argv[]) {
+    /* Initialize diagnostic system (color detection) */
+    diagnostic_init();
+
     /* Require at least: pepper run <file> */
     if (argc < 3) {
         print_usage();
@@ -109,7 +114,14 @@ int main(int argc, char* argv[]) {
     if (pr.had_error) {
         char buf[2048];
         for (int i = 0; i < pr.error_count; i++) {
-            int written = format_parse_error(&pr.errors[i], source, buf, (int)sizeof(buf));
+            Diagnostic diag;
+            diag.level = DIAG_ERROR;
+            diag.message = pr.errors[i].message;
+            diag.suggestion = NULL;
+            diag.line = pr.errors[i].line;
+            diag.column = pr.errors[i].column;
+            diag.length = 0;
+            int written = format_diagnostic(&diag, source, file_path, buf, (int)sizeof(buf));
             if (written > 0) {
                 fprintf(stderr, "%s", buf);
             }
@@ -125,7 +137,14 @@ int main(int argc, char* argv[]) {
     if (cr.had_error) {
         char buf[2048];
         for (int i = 0; i < cr.error_count; i++) {
-            int written = format_type_error(&cr.errors[i], source, buf, (int)sizeof(buf));
+            Diagnostic diag;
+            diag.level = DIAG_ERROR;
+            diag.message = cr.errors[i].message;
+            diag.suggestion = NULL;
+            diag.line = cr.errors[i].line;
+            diag.column = cr.errors[i].column;
+            diag.length = 0;
+            int written = format_diagnostic(&diag, source, file_path, buf, (int)sizeof(buf));
             if (written > 0) {
                 fprintf(stderr, "%s", buf);
             }
@@ -157,6 +176,7 @@ int main(int argc, char* argv[]) {
     VM vm;
     vm_init(&vm);
     vm.debug_mode = flag_debug;
+    register_builtin_natives(&vm);
 
     InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
 

@@ -97,6 +97,22 @@ ObjInstance* new_instance(ObjClass* klass) {
     return instance;
 }
 
+ObjNative* new_native(NativeFn function, int arity, const char* name) {
+    ObjNative* native = ALLOC(ObjNative, 1);
+    if (native == NULL) return NULL;
+
+    native->obj.type = OBJ_NATIVE;
+    native->obj.ref_count = 1;
+    native->obj.next = objects;
+    objects = (Obj*)native;
+
+    native->function = function;
+    native->arity = arity;
+    native->name = name;
+
+    return native;
+}
+
 ObjArray* new_array(ElemTypeKind elem_type) {
     ObjArray* arr = ALLOC(ObjArray, 1);
     if (arr == NULL) return NULL;
@@ -330,6 +346,11 @@ void obj_free(Obj* obj) {
             }
             table_free(&instance->fields);
             FREE(instance);
+            break;
+        }
+        case OBJ_NATIVE: {
+            /* Name is a static string, not owned. Just free the struct. */
+            FREE(obj);
             break;
         }
     }

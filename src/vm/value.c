@@ -149,6 +149,8 @@ void value_to_string(Value value, StringBuffer* buf) {
                 string_buffer_append(buf, "<", 1);
                 string_buffer_append(buf, instance->klass->name->chars, instance->klass->name->length);
                 string_buffer_append(buf, " instance>", 10);
+            } else if (OBJ_TYPE(value) == OBJ_NATIVE) {
+                string_buffer_append(buf, "<native fn>", 11);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);

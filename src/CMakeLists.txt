@@ -15,6 +15,7 @@ add_library(pepper_lib STATIC
     diagnostic/diagnostic.c
     debug/debug.c
     vm/vm.c
+    stdlib/stdlib.c
 )
 
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

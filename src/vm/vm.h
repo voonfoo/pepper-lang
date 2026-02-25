@@ -22,8 +22,9 @@ typedef struct {
     const char* file_path;  /* Source file path (for error reporting) */
 } CallFrame;
 
-/* The Pepper Virtual Machine. */
-typedef struct {
+/* The Pepper Virtual Machine.
+ * Note: struct tag 'VM' matches the forward declaration in object.h. */
+typedef struct VM {
     CallFrame frames[FRAMES_MAX];
     int frame_count;
     Value stack[STACK_MAX];
@@ -55,5 +56,9 @@ void vm_free(VM* vm);
 /* Set up the initial CallFrame from an ObjFunction and run.
  * source and file_path are used for runtime error reporting. */
 InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, const char* file_path);
+
+/* Register a native C function in the VM's globals table.
+ * Creates an ObjNative and stores it under the given name. */
+void define_native(VM* vm, const char* name, NativeFn function, int arity);
 
 #endif /* PEPPER_VM_H */

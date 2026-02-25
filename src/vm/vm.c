@@ -744,6 +744,20 @@ static InterpretResult run(VM* vm) {
                     break;
                 }
 
+                if (IS_NATIVE(callee)) {
+                    ObjNative* native = AS_NATIVE(callee);
+                    if (arg_count != native->arity) {
+                        runtime_error(vm, "Ruh-roh! Expected %d arguments but got %d, pup!",
+                                      native->arity, arg_count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    NativeFn fn = native->function;
+                    Value result = fn(vm, arg_count, vm->stack_top - arg_count);
+                    vm->stack_top -= arg_count + 1; /* pop args + callee */
+                    if (!push(vm, result)) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
                 if (!IS_CLOSURE(callee)) {
                     runtime_error(vm, "Ruh-roh! Can only call functions, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -1200,4 +1214,10 @@ InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, 
     vm->frame_count = 1;
 
     return run(vm);
+}
+
+void define_native(VM* vm, const char* name, NativeFn function, int arity) {
+    ObjNative* native = new_native(function, arity, name);
+    ObjString* name_str = copy_string(name, (int)strlen(name));
+    table_set(&vm->globals, name_str->chars, name_str->length, native);
 }

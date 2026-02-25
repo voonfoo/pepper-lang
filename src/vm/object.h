@@ -7,6 +7,9 @@
 #include "compiler/chunk.h"
 #include <stdint.h>
 
+/* Forward declaration for VM (needed by NativeFn typedef; vm.h includes object.h). */
+typedef struct VM VM;
+
 /* Element type tag for arrays at the runtime level.
  * Mirrors PepperTypeKind but defined here to avoid circular dependencies. */
 typedef enum {
@@ -25,6 +28,7 @@ typedef enum {
     OBJ_ARRAY,
     OBJ_CLASS,
     OBJ_INSTANCE,
+    OBJ_NATIVE,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -95,6 +99,18 @@ typedef struct {
     Table fields;           /* Field name -> Value */
 } ObjInstance;
 
+/* Native function signature: receives VM pointer, argument count, and pointer
+ * to the first argument on the stack. Returns a Value. */
+typedef Value (*NativeFn)(VM* vm, int arg_count, Value* args);
+
+/* Heap-allocated native function object (C function callable from Pepper). */
+typedef struct {
+    Obj obj;                /* Base object (must be first field) */
+    NativeFn function;      /* Pointer to the C function */
+    int arity;              /* Expected argument count */
+    const char* name;       /* Function name (points to static string, NOT owned) */
+} ObjNative;
+
 /* --- Type check macros --- */
 #define OBJ_TYPE(value)      (AS_OBJ(value)->type)
 #define IS_STRING(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
@@ -112,6 +128,8 @@ typedef struct {
 #define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
 #define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
 #define AS_INSTANCE(value)   ((ObjInstance*)AS_OBJ(value))
+#define IS_NATIVE(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_NATIVE)
+#define AS_NATIVE(value)     ((ObjNative*)AS_OBJ(value))
 
 /* Allocate a new ObjFunction. Initializes chunk, sets arity=0, upvalue_count=0, name=NULL. */
 ObjFunction* new_function(void);
@@ -138,6 +156,11 @@ ObjClass* new_class(ObjString* name);
 /* Allocate a new ObjInstance for the given class.
  * Initializes fields table. Registered in the object linked list. */
 ObjInstance* new_instance(ObjClass* klass);
+
+/* Allocate a new ObjNative wrapping a C function.
+ * The name string is NOT owned (must be a static/persistent string).
+ * Registered in the object linked list. */
+ObjNative* new_native(NativeFn function, int arity, const char* name);
 
 /* --- UTF-8 codepoint helpers --- */
 
