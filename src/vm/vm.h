@@ -28,9 +28,9 @@ typedef struct {
 #define MAX_LOADING_DEPTH 64
 
 typedef struct VM {
-    CallFrame frames[FRAMES_MAX];
+    CallFrame* frames;
     int frame_count;
-    Value stack[STACK_MAX];
+    Value* stack;
     Value* stack_top;
     Table globals;
     Table strings;

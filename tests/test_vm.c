@@ -494,6 +494,7 @@ void test_vm_bark_does_not_crash(void) {
     chunk_init(&chunk);
     emit_constant(&chunk, INT_VAL(42), 1);
     chunk_write(&chunk, OP_BARK, 1, 0);
+    emit_constant(&chunk, BOOL_VAL(false), 1); /* return value for OP_RETURN */
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
     /* Just verify it doesn't crash and returns OK */
@@ -508,6 +509,7 @@ void test_vm_bark_string(void) {
     ObjString* str = copy_string("woof!", 5);
     emit_constant(&chunk, OBJ_VAL(str), 1);
     chunk_write(&chunk, OP_BARK, 1, 0);
+    emit_constant(&chunk, BOOL_VAL(false), 1); /* return value for OP_RETURN */
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
     InterpretResult result = run_chunk(&vm, &chunk, "bark(\"woof!\")", "test.poodle");

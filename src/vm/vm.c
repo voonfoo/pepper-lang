@@ -1447,34 +1447,24 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         return INTERPRET_RUNTIME_ERROR;
     }
 
-    /* Execute the module in a fresh temporary VM (heap-allocated because
-     * VM is ~277KB and nested imports would overflow the C stack on MSVC). */
-    VM* mod_vm = (VM*)malloc(sizeof(VM));
-    if (mod_vm == NULL) {
-        runtime_error(vm, "Ruh-roh! Out of memory loading module '%s'", module_path_raw);
-        arena_destroy(&arena);
-        free(source);
-        vm->loading_stack_count--;
-        free(loading_path);
-        return INTERPRET_RUNTIME_ERROR;
-    }
-    vm_init(mod_vm);
+    /* Execute the module in a fresh temporary VM. */
+    VM mod_vm;
+    vm_init(&mod_vm);
     /* Share the loading stack for circular detection in nested imports */
-    mod_vm->loading_stack_count = vm->loading_stack_count;
+    mod_vm.loading_stack_count = vm->loading_stack_count;
     for (int i = 0; i < vm->loading_stack_count; i++) {
-        mod_vm->loading_stack[i] = vm->loading_stack[i];
+        mod_vm.loading_stack[i] = vm->loading_stack[i];
     }
-    register_builtin_natives(mod_vm);
+    register_builtin_natives(&mod_vm);
 
-    InterpretResult result = vm_interpret(mod_vm, comp.function, source, actual_path);
+    InterpretResult result = vm_interpret(&mod_vm, comp.function, source, actual_path);
 
     /* Pop loading stack */
     vm->loading_stack_count--;
     free(loading_path);
 
     if (result != INTERPRET_OK) {
-        vm_free(mod_vm);
-        free(mod_vm);
+        vm_free(&mod_vm);
         arena_destroy(&arena);
         free(source);
         return result;
@@ -1482,7 +1472,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
 
     /* Build export table by walking the module's AST.
      * The compiler assigns local slots sequentially for top-level declarations.
-     * After vm_interpret returns, the module's locals remain on mod_vm->stack. */
+     * After vm_interpret returns, the module's locals remain on mod_vm.stack. */
     Table* exports = (Table*)malloc(sizeof(Table));
     table_init(exports);
 
@@ -1494,19 +1484,19 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
 
         if (stmt->type == NODE_LET_DECL || stmt->type == NODE_MUT_DECL) {
             Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm->stack[slot];
+            *heap_val = mod_vm.stack[slot];
             table_set(exports, stmt->var_decl.name.start,
                       stmt->var_decl.name.length, heap_val);
             slot++;
         } else if (stmt->type == NODE_FN_DEF) {
             Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm->stack[slot];
+            *heap_val = mod_vm.stack[slot];
             table_set(exports, stmt->fn_def.name.start,
                       stmt->fn_def.name.length, heap_val);
             slot++;
         } else if (stmt->type == NODE_BREED_DEF) {
             Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm->stack[slot];
+            *heap_val = mod_vm.stack[slot];
             table_set(exports, stmt->breed_def.name.start,
                       stmt->breed_def.name.length, heap_val);
             /* Breed uses 1 slot for class, plus 1 slot per method closure */
@@ -1532,23 +1522,20 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         if (val_ptr == NULL) {
             runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
                           module_path_raw, names[i]);
-            vm_free(mod_vm);
-            free(mod_vm);
+            vm_free(&mod_vm);
             arena_destroy(&arena);
             free(source);
             return INTERPRET_RUNTIME_ERROR;
         }
         if (!push(vm, *(Value*)val_ptr)) {
-            vm_free(mod_vm);
-            free(mod_vm);
+            vm_free(&mod_vm);
             arena_destroy(&arena);
             free(source);
             return INTERPRET_RUNTIME_ERROR;
         }
     }
 
-    vm_free(mod_vm);
-    free(mod_vm);
+    vm_free(&mod_vm);
     arena_destroy(&arena);
     free(source);
 
@@ -1556,9 +1543,10 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
 }
 
 void vm_init(VM* vm) {
-    memset(vm, 0, sizeof(VM));
-    vm->stack_top = vm->stack;
+    vm->frames = (CallFrame*)malloc(sizeof(CallFrame) * FRAMES_MAX);
     vm->frame_count = 0;
+    vm->stack = (Value*)malloc(sizeof(Value) * STACK_MAX);
+    vm->stack_top = vm->stack;
     table_init(&vm->globals);
     table_init(&vm->strings);
     table_init(&vm->loaded_modules);
@@ -1611,7 +1599,12 @@ void vm_free(VM* vm) {
     table_free(&vm->loaded_modules);
 
     vm->loading_stack_count = 0;
-    vm->stack_top = vm->stack;
+
+    free(vm->frames);
+    vm->frames = NULL;
+    free(vm->stack);
+    vm->stack = NULL;
+    vm->stack_top = NULL;
     vm->frame_count = 0;
 }
 
