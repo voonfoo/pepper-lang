@@ -68,7 +68,7 @@ static void print_object(Value value, FILE* stream) {
 void value_print(Value value, FILE* stream) {
     switch (value.type) {
         case VAL_BOOL:
-            fprintf(stream, "%s", AS_BOOL(value) ? "good" : "bad");
+            fprintf(stream, "%s", AS_BOOL(value) ? "true" : "false");
             break;
         case VAL_INT:
             fprintf(stream, "%" PRId64, AS_INT(value));
@@ -101,9 +101,9 @@ void value_to_string(Value value, StringBuffer* buf) {
     switch (value.type) {
         case VAL_BOOL:
             if (AS_BOOL(value)) {
-                string_buffer_append(buf, "good", 4);
+                string_buffer_append(buf, "true", 4);
             } else {
-                string_buffer_append(buf, "bad", 3);
+                string_buffer_append(buf, "false", 5);
             }
             break;
         case VAL_INT:

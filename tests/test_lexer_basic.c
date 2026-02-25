@@ -79,16 +79,16 @@ void test_keyword_else(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
-void test_keyword_good(void) {
-    Lexer l; init_lexer(&l, "good");
-    expect_token(&l, TOKEN_GOOD);
+void test_keyword_true(void) {
+    Lexer l; init_lexer(&l, "true");
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
 }
 
-void test_keyword_bad(void) {
-    Lexer l; init_lexer(&l, "bad");
-    expect_token(&l, TOKEN_BAD);
+void test_keyword_false(void) {
+    Lexer l; init_lexer(&l, "false");
+    expect_token(&l, TOKEN_FALSE);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
 }
@@ -485,8 +485,8 @@ int main(void) {
     RUN_TEST(test_keyword_sniff);
     RUN_TEST(test_keyword_esniff);
     RUN_TEST(test_keyword_else);
-    RUN_TEST(test_keyword_good);
-    RUN_TEST(test_keyword_bad);
+    RUN_TEST(test_keyword_true);
+    RUN_TEST(test_keyword_false);
     RUN_TEST(test_keyword_breed);
     RUN_TEST(test_keyword_fn);
     RUN_TEST(test_keyword_let);

@@ -7,16 +7,16 @@ fn bubble_sort(arr: [int]): [int]:
     loop i in 0..n:
         sorted.push(arr[i])
     # Bubble sort passes
-    mut swapped: bool = good
+    mut swapped: bool = true
     loop while swapped:
-        swapped = bad
+        swapped = false
         loop i in 0..sorted.length() - 1:
             sniff sorted[i] > sorted[i + 1]:
                 # Swap elements
                 let temp: int = sorted[i]
                 sorted[i] = sorted[i + 1]
                 sorted[i + 1] = temp
-                swapped = good
+                swapped = true
     fetch sorted
 
 # Test it

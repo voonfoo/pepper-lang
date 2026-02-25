@@ -70,7 +70,7 @@ static void completion_callback(const char* buf, linenoiseCompletions* lc) {
     static const char* keywords[] = {
         "let", "mut", "fn", "bark", "sniff", "esniff", "else",
         "loop", "while", "in", "fetch", "sit", "stay", "breed",
-        "trick", "paw", "good", "bad", "not", "and", "or",
+        "trick", "paw", "true", "false", "not", "and", "or",
         "retrieve", "from", "input", NULL
     };
 
@@ -264,11 +264,21 @@ static void repl_execute(VM* vm, const char* input) {
         return;
     }
 
-    /* Detect if input is a single expression statement */
-    bool is_expr = (pr.program != NULL &&
-                    pr.program->type == NODE_PROGRAM &&
-                    pr.program->program.stmt_count == 1 &&
-                    pr.program->program.stmts[0]->type == NODE_EXPRESSION_STMT);
+    /* Detect if input is a single expression statement (not a bark/function call
+     * that returns void). Only these should display "=> result". */
+    bool is_displayable_expr = false;
+    if (pr.program != NULL &&
+        pr.program->type == NODE_PROGRAM &&
+        pr.program->program.stmt_count == 1 &&
+        pr.program->program.stmts[0]->type == NODE_EXPRESSION_STMT) {
+        ASTNode* expr = pr.program->program.stmts[0]->expr_stmt.expr;
+        /* Exclude bark() calls -- they print output but return void */
+        bool is_bark = (expr->type == NODE_CALL &&
+                        expr->call.callee->type == NODE_IDENTIFIER &&
+                        expr->call.callee->identifier.name.length == 4 &&
+                        memcmp(expr->call.callee->identifier.name.start, "bark", 4) == 0);
+        is_displayable_expr = !is_bark;
+    }
 
     /* Skip type checking in REPL mode for v1.
      * The checker doesn't track cross-input state (previously defined globals),
@@ -288,15 +298,11 @@ static void repl_execute(VM* vm, const char* input) {
 
     /* Display expression result if applicable.
      * In compile_repl mode, expression statements return their value directly
-     * (no OP_FALSE void sentinel). The VM stores the return value in last_result. */
-    if (is_expr && result == INTERPRET_OK && vm->has_last_result) {
-        Value val = vm->last_result;
-        /* Don't print the void sentinel (false from non-expression scripts) */
-        if (!(IS_BOOL(val) && !AS_BOOL(val))) {
-            printf("=> ");
-            value_print(val, stdout);
-            printf("\n");
-        }
+     * (no OP_FALSE void sentinel). Always print for expressions. */
+    if (is_displayable_expr && result == INTERPRET_OK && vm->has_last_result) {
+        printf("=> ");
+        value_print(vm->last_result, stdout);
+        printf("\n");
     }
 }
 

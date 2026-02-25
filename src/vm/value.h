@@ -49,7 +49,7 @@ typedef struct {
 #define AS_OBJ(value)    ((value).as.obj)
 
 /* Print a human-readable representation of a value to the given stream.
- * int prints as integer, float as decimal, bool as "good"/"bad",
+ * int prints as integer, float as decimal, bool as "true"/"false",
  * string as its content. */
 void value_print(Value value, FILE* stream);
 

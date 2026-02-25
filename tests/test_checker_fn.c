@@ -151,12 +151,12 @@ void test_mutual_forward_reference(void) {
     CheckResult r = check_source(
         "fn is_even(n: int): bool:\n"
         "    sniff n == 0:\n"
-        "        fetch good\n"
+        "        fetch true\n"
         "    else:\n"
         "        fetch is_odd(n - 1)\n"
         "fn is_odd(n: int): bool:\n"
         "    sniff n == 0:\n"
-        "        fetch bad\n"
+        "        fetch false\n"
         "    else:\n"
         "        fetch is_even(n - 1)\n"
     );
@@ -181,7 +181,7 @@ void test_bark_string(void) {
 }
 
 void test_bark_bool(void) {
-    CheckResult r = check_source("bark(good)\n");
+    CheckResult r = check_source("bark(true)\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
@@ -220,7 +220,7 @@ void test_bark_two_args_is_error(void) {
 
 void test_if_bool_condition(void) {
     CheckResult r = check_source(
-        "let x: bool = good\n"
+        "let x: bool = true\n"
         "sniff x:\n"
         "    bark(1)\n"
     );
@@ -414,7 +414,7 @@ void test_param_scope(void) {
 void test_shadow_in_nested_scope(void) {
     CheckResult r = check_source(
         "let x: int = 1\n"
-        "sniff good:\n"
+        "sniff true:\n"
         "    let x: str = \"hello\"\n"
         "    bark(x)\n"
     );
@@ -434,8 +434,8 @@ void test_fstring_type_is_str(void) {
 
 void test_fstring_invalid_expr_error(void) {
     /* f-string with type error inside interpolated expression:
-     * good + 1 is a type error (bool + int) */
-    CheckResult r = check_source("let x: str = f\"value: {good + 1}\"\n");
+     * true + 1 is a type error (bool + int) */
+    CheckResult r = check_source("let x: str = f\"value: {true + 1}\"\n");
     TEST_ASSERT_TRUE(r.had_error);
     TEST_ASSERT_GREATER_OR_EQUAL(1, r.error_count);
 }

@@ -49,8 +49,8 @@ static const char* token_names[] = {
     [TOKEN_SNIFF]           = "sniff",
     [TOKEN_ESNIFF]          = "esniff",
     [TOKEN_ELSE]            = "else",
-    [TOKEN_GOOD]            = "good",
-    [TOKEN_BAD]             = "bad",
+    [TOKEN_TRUE]            = "true",
+    [TOKEN_FALSE]           = "false",
     [TOKEN_BREED]           = "breed",
 
     /* Conventional keywords */

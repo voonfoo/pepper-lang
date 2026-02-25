@@ -12,7 +12,7 @@ bark(counter)
 let pi = 3.1415913322
 bark(pi)
 
-let awesome = good
+let awesome = true
 bark(awesome)
 
 bark("Woof woof!")

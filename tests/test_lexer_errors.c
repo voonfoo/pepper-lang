@@ -52,9 +52,9 @@ void test_tab_character_error(void) {
 
 void test_wrong_indent_2_spaces(void) {
     /* 2 spaces instead of 4 produces an error */
-    Lexer l; init_lexer(&l, "sniff good:\n  bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n  bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     /* 2 spaces: not a multiple of 4, error */
@@ -63,9 +63,9 @@ void test_wrong_indent_2_spaces(void) {
 
 void test_wrong_indent_6_spaces(void) {
     /* 6 spaces instead of 4 on first indent level */
-    Lexer l; init_lexer(&l, "sniff good:\n      bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n      bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_error_containing(&l, "indent");
@@ -73,9 +73,9 @@ void test_wrong_indent_6_spaces(void) {
 
 void test_wrong_indent_3_spaces(void) {
     /* 3 spaces instead of 4 on first indent level */
-    Lexer l; init_lexer(&l, "sniff good:\n   bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n   bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_error_containing(&l, "indent");
@@ -85,9 +85,9 @@ void test_wrong_indent_3_spaces(void) {
 
 void test_mismatched_dedent(void) {
     /* Dedent to 2 which was never an indent level */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n  bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n  bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -224,9 +224,9 @@ void test_format_lex_error_basic(void) {
 
 void test_tab_in_middle_of_spaces(void) {
     /* Mixed tabs and spaces: tab after some spaces */
-    Lexer l; init_lexer(&l, "sniff good:\n  \tbark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n  \tbark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     /* Tab found during indentation measurement -> error */

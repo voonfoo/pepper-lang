@@ -47,16 +47,16 @@ void test_string_literal(void) {
     TEST_ASSERT_EQUAL_INT(TOKEN_STRING, n->literal.value.type);
 }
 
-void test_bool_good(void) {
-    ASTNode* n = parse_expr("good");
+void test_bool_true(void) {
+    ASTNode* n = parse_expr("true");
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->type);
-    TEST_ASSERT_EQUAL_INT(TOKEN_GOOD, n->literal.value.type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_TRUE, n->literal.value.type);
 }
 
-void test_bool_bad(void) {
-    ASTNode* n = parse_expr("bad");
+void test_bool_false(void) {
+    ASTNode* n = parse_expr("false");
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->type);
-    TEST_ASSERT_EQUAL_INT(TOKEN_BAD, n->literal.value.type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_FALSE, n->literal.value.type);
 }
 
 /* ---------- Identifier tests ---------- */
@@ -140,7 +140,7 @@ void test_unary_negate(void) {
 }
 
 void test_unary_not(void) {
-    ASTNode* n = parse_expr("not good");
+    ASTNode* n = parse_expr("not true");
     TEST_ASSERT_EQUAL_INT(NODE_UNARY, n->type);
     TEST_ASSERT_EQUAL_INT(TOKEN_NOT, n->unary.op);
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->unary.operand->type);
@@ -353,8 +353,8 @@ int main(void) {
     RUN_TEST(test_integer_literal);
     RUN_TEST(test_float_literal);
     RUN_TEST(test_string_literal);
-    RUN_TEST(test_bool_good);
-    RUN_TEST(test_bool_bad);
+    RUN_TEST(test_bool_true);
+    RUN_TEST(test_bool_false);
 
     /* Identifiers */
     RUN_TEST(test_identifier);

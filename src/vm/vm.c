@@ -1289,8 +1289,8 @@ static char* vm_read_file(const char* path) {
 }
 
 /* Try to open a file with extension fallback.
- * If path doesn't exist as-is and doesn't end with .pe or .poodle,
- * try appending .pe then .poodle.
+ * If path doesn't exist as-is and doesn't end with .poodle,
+ * try appending .poodle.
  * Returns the resolved path (static buffer) or NULL. */
 static const char* try_open_module_file(const char* path) {
     static char path_buf[1024];
@@ -1313,19 +1313,10 @@ static const char* try_open_module_file(const char* path) {
         return NULL;
     }
 
-    /* Try .pe */
-    int len = (int)strlen(path);
-    if (len + 3 >= (int)sizeof(path_buf)) return NULL;
-    memcpy(path_buf, path, (size_t)len);
-    memcpy(path_buf + len, ".pe", 4);
-    f = fopen(path_buf, "rb");
-    if (f != NULL) {
-        fclose(f);
-        return path_buf;
-    }
-
     /* Try .poodle */
+    int len = (int)strlen(path);
     if (len + 7 >= (int)sizeof(path_buf)) return NULL;
+    memcpy(path_buf, path, (size_t)len);
     memcpy(path_buf + len, ".poodle", 8);
     f = fopen(path_buf, "rb");
     if (f != NULL) {

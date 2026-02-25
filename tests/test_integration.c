@@ -132,15 +132,15 @@ void test_bark_float(void) {
 }
 
 void test_bark_bool_good(void) {
-    InterpretResult r = run_program("bark(good)\n");
+    InterpretResult r = run_program("bark(true)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_bark_bool_bad(void) {
-    InterpretResult r = run_program("bark(bad)\n");
+    InterpretResult r = run_program("bark(false)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 void test_bark_string(void) {
@@ -198,69 +198,69 @@ void test_string_concat(void) {
 void test_less_than(void) {
     InterpretResult r = run_program("bark(1 < 2)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_greater_than(void) {
     InterpretResult r = run_program("bark(2 > 1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_equal(void) {
     InterpretResult r = run_program("bark(1 == 1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_not_equal(void) {
     InterpretResult r = run_program("bark(1 != 2)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_greater_equal(void) {
     InterpretResult r = run_program("bark(1 >= 1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_less_equal_false(void) {
     InterpretResult r = run_program("bark(2 <= 1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 /* ========== PRIM-05: logical with short-circuit ========== */
 
 void test_and_true(void) {
-    InterpretResult r = run_program("bark(good and good)\n");
+    InterpretResult r = run_program("bark(true and true)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_and_false(void) {
-    InterpretResult r = run_program("bark(good and bad)\n");
+    InterpretResult r = run_program("bark(true and false)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 void test_or_true(void) {
-    InterpretResult r = run_program("bark(bad or good)\n");
+    InterpretResult r = run_program("bark(false or true)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_or_false(void) {
-    InterpretResult r = run_program("bark(bad or bad)\n");
+    InterpretResult r = run_program("bark(false or false)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 void test_not(void) {
-    InterpretResult r = run_program("bark(not good)\n");
+    InterpretResult r = run_program("bark(not true)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 /* ========== PRIM-06: comments ========== */
@@ -327,25 +327,25 @@ void test_hello_world(void) {
 /* ========== FLOW-01: sniff/esniff/else ========== */
 
 void test_sniff_true(void) {
-    InterpretResult r = run_program("sniff good:\n    bark(1)\n");
+    InterpretResult r = run_program("sniff true:\n    bark(1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
 }
 
 void test_sniff_false(void) {
-    InterpretResult r = run_program("sniff bad:\n    bark(1)\n");
+    InterpretResult r = run_program("sniff false:\n    bark(1)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("", captured_output);
 }
 
 void test_sniff_else_true(void) {
-    InterpretResult r = run_program("sniff good:\n    bark(1)\nelse:\n    bark(2)\n");
+    InterpretResult r = run_program("sniff true:\n    bark(1)\nelse:\n    bark(2)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
 }
 
 void test_sniff_else_false(void) {
-    InterpretResult r = run_program("sniff bad:\n    bark(1)\nelse:\n    bark(2)\n");
+    InterpretResult r = run_program("sniff false:\n    bark(1)\nelse:\n    bark(2)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
 }
@@ -420,7 +420,7 @@ void test_loop_while_basic(void) {
 
 void test_loop_while_false_initially(void) {
     InterpretResult r = run_program(
-        "loop while bad:\n    bark(1)\n"
+        "loop while false:\n    bark(1)\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("", captured_output);
@@ -431,7 +431,7 @@ void test_loop_while_false_initially(void) {
 void test_break_exits_loop(void) {
     InterpretResult r = run_program(
         "mut x: int = 0\n"
-        "loop while good:\n"
+        "loop while true:\n"
         "    bark(x)\n"
         "    x = x + 1\n"
         "    sniff x == 3:\n"
@@ -572,7 +572,7 @@ void test_fn_stack_overflow(void) {
 
 void test_sniff_esniff_else_end_to_end(void) {
     InterpretResult r = run_program(
-        "sniff good:\n    bark(\"yes\")\n"
+        "sniff true:\n    bark(\"yes\")\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("yes\n", captured_output);
@@ -675,10 +675,10 @@ void test_fstring_nested_method(void) {
 
 void test_fstring_bool_value(void) {
     InterpretResult r = run_program(
-        "let v: bool = good\nbark(f\"Result: {v}\")\n"
+        "let v: bool = true\nbark(f\"Result: {v}\")\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("Result: good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("Result: true\n", captured_output);
 }
 
 void test_fstring_empty(void) {
@@ -710,7 +710,7 @@ void test_string_contains_true(void) {
         "let s: str = \"hello world\"\nbark(s.contains(\"world\"))\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
 void test_string_contains_false(void) {
@@ -718,7 +718,7 @@ void test_string_contains_false(void) {
         "let s: str = \"hello\"\nbark(s.contains(\"xyz\"))\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
 }
 
 void test_string_index_first(void) {
@@ -1150,7 +1150,7 @@ static void write_temp_file(const char* path, const char* content) {
 }
 
 /* Helper: run a program that uses file imports.
- * The main source is written to a temp .pe file and run via the full pipeline.
+ * The main source is written to a temp .poodle file and run via the full pipeline.
  * This is needed because file module imports resolve relative to the importing file. */
 static InterpretResult run_program_with_file_path(const char* source, const char* file_path) {
     Arena arena = arena_create(1024 * 1024);
@@ -1190,82 +1190,82 @@ static InterpretResult run_program_with_file_path(const char* source, const char
 
 void test_retrieve_from_file(void) {
     /* Create a module file with a simple variable */
-    write_temp_file("test_mod_greeting.pe", "let greeting: str = \"hello\"\n");
+    write_temp_file("test_mod_greeting.poodle", "let greeting: str = \"hello\"\n");
 
     /* Main program imports from the module */
-    const char* src = "retrieve greeting from \"./test_mod_greeting.pe\"\nbark(greeting)\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve greeting from \"./test_mod_greeting.poodle\"\nbark(greeting)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
 
-    remove("test_mod_greeting.pe");
+    remove("test_mod_greeting.poodle");
 }
 
 void test_retrieve_function_from_file(void) {
     /* Create a module with a function */
-    write_temp_file("test_mod_fn.pe",
+    write_temp_file("test_mod_fn.poodle",
         "fn double(x: int): int:\n"
         "    fetch x * 2\n"
     );
 
-    const char* src = "retrieve double from \"./test_mod_fn.pe\"\nbark(double(21))\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve double from \"./test_mod_fn.poodle\"\nbark(double(21))\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
 
-    remove("test_mod_fn.pe");
+    remove("test_mod_fn.poodle");
 }
 
 void test_retrieve_multiple_names(void) {
     /* Create a module with multiple exports */
-    write_temp_file("test_mod_multi.pe",
+    write_temp_file("test_mod_multi.poodle",
         "let x: int = 10\n"
         "let y: int = 20\n"
     );
 
-    const char* src = "retrieve x, y from \"./test_mod_multi.pe\"\nbark(x + y)\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve x, y from \"./test_mod_multi.poodle\"\nbark(x + y)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
 
-    remove("test_mod_multi.pe");
+    remove("test_mod_multi.poodle");
 }
 
 void test_retrieve_circular_import_detected(void) {
     /* File A imports B, file B imports A -> circular error */
-    write_temp_file("test_mod_a.pe",
-        "retrieve b_val from \"./test_mod_b.pe\"\n"
+    write_temp_file("test_mod_a.poodle",
+        "retrieve b_val from \"./test_mod_b.poodle\"\n"
         "let a_val: int = 1\n"
     );
-    write_temp_file("test_mod_b.pe",
-        "retrieve a_val from \"./test_mod_a.pe\"\n"
+    write_temp_file("test_mod_b.poodle",
+        "retrieve a_val from \"./test_mod_a.poodle\"\n"
         "let b_val: int = 2\n"
     );
 
-    const char* src = "retrieve a_val from \"./test_mod_a.pe\"\nbark(a_val)\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve a_val from \"./test_mod_a.poodle\"\nbark(a_val)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
 
-    remove("test_mod_a.pe");
-    remove("test_mod_b.pe");
+    remove("test_mod_a.poodle");
+    remove("test_mod_b.poodle");
 }
 
 void test_retrieve_module_caching(void) {
     /* Module with a bark -- import twice, should only bark once (cached) */
-    write_temp_file("test_mod_cache.pe",
+    write_temp_file("test_mod_cache.poodle",
         "bark(\"loaded\")\n"
         "let val: int = 42\n"
     );
 
     const char* src =
-        "retrieve val from \"./test_mod_cache.pe\"\n"
+        "retrieve val from \"./test_mod_cache.poodle\"\n"
         "bark(val)\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     /* "loaded" from module + "42" from main */
     TEST_ASSERT_EQUAL_STRING("loaded\n42\n", captured_output);
 
-    remove("test_mod_cache.pe");
+    remove("test_mod_cache.poodle");
 }
 
 void test_retrieve_stdlib_math_abs(void) {
@@ -1330,34 +1330,34 @@ void test_retrieve_stdlib_unknown_name_error(void) {
 
 void test_retrieve_extension_fallback(void) {
     /* Create a module without specifying extension in import path */
-    write_temp_file("test_mod_ext.pe",
+    write_temp_file("test_mod_ext.poodle",
         "let answer: int = 42\n"
     );
 
     const char* src = "retrieve answer from \"./test_mod_ext\"\nbark(answer)\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
 
-    remove("test_mod_ext.pe");
+    remove("test_mod_ext.poodle");
 }
 
 void test_retrieve_nonexistent_module_error(void) {
-    const char* src = "retrieve x from \"./nonexistent.pe\"\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve x from \"./nonexistent.poodle\"\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
 }
 
 void test_retrieve_nonexistent_name_error(void) {
-    write_temp_file("test_mod_noname.pe",
+    write_temp_file("test_mod_noname.poodle",
         "let x: int = 1\n"
     );
 
-    const char* src = "retrieve y from \"./test_mod_noname.pe\"\n";
-    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    const char* src = "retrieve y from \"./test_mod_noname.poodle\"\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
 
-    remove("test_mod_noname.pe");
+    remove("test_mod_noname.poodle");
 }
 
 /* ========== DX-04: REPL / compile_repl ========== */

@@ -78,19 +78,19 @@ void test_compile_float_literal(void) {
     TEST_ASSERT_DOUBLE_WITHIN(0.001, 3.14, AS_FLOAT(v));
 }
 
-void test_compile_bool_good(void) {
-    TestCompileResult r = compile_source("good\n");
+void test_compile_bool_true(void) {
+    TestCompileResult r = compile_source("true\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* good -> OP_TRUE */
+    /* true -> OP_TRUE */
     TEST_ASSERT_EQUAL_UINT8(OP_TRUE, r.chunk->code[0]);
 }
 
-void test_compile_bool_bad(void) {
-    TestCompileResult r = compile_source("bad\n");
+void test_compile_bool_false(void) {
+    TestCompileResult r = compile_source("false\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* bad -> OP_FALSE */
+    /* false -> OP_FALSE */
     TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[0]);
 }
 
@@ -203,7 +203,7 @@ void test_compile_unary_negate(void) {
 }
 
 void test_compile_unary_not(void) {
-    TestCompileResult r = compile_source("not good\n");
+    TestCompileResult r = compile_source("not true\n");
     TEST_ASSERT_FALSE(r.had_error);
 
     /* Expect: OP_TRUE, OP_NOT, OP_POP, OP_RETURN */
@@ -214,16 +214,16 @@ void test_compile_unary_not(void) {
 /* ========== Task 1: Short-circuit logical tests ========== */
 
 void test_compile_short_circuit_and(void) {
-    TestCompileResult r = compile_source("good and bad\n");
+    TestCompileResult r = compile_source("true and false\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* good and bad:
-     * 0: OP_TRUE          (compile 'good')
+    /* true and false:
+     * 0: OP_TRUE          (compile 'true')
      * 1: OP_JUMP_IF_FALSE (jump to end if falsey)
      * 2: hi byte
      * 3: lo byte
-     * 4: OP_POP           (pop 'good' since we're evaluating 'bad')
-     * 5: OP_FALSE          (compile 'bad')
+     * 4: OP_POP           (pop 'true' since we're evaluating 'false')
+     * 5: OP_FALSE          (compile 'false')
      * -- end target here --
      * 6: OP_POP           (expression statement pop)
      * 7: OP_RETURN
@@ -239,19 +239,19 @@ void test_compile_short_circuit_and(void) {
 }
 
 void test_compile_short_circuit_or(void) {
-    TestCompileResult r = compile_source("good or bad\n");
+    TestCompileResult r = compile_source("true or false\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* good or bad:
-     * 0: OP_TRUE              (compile 'good')
+    /* true or false:
+     * 0: OP_TRUE              (compile 'true')
      * 1: OP_JUMP_IF_FALSE     (if false, skip to else)
      * 2: hi
      * 3: lo
      * 4: OP_JUMP              (if true, skip to end)
      * 5: hi
      * 6: lo
-     * 7: OP_POP               (else: pop 'good')
-     * 8: OP_FALSE             (compile 'bad')
+     * 7: OP_POP               (else: pop 'true')
+     * 8: OP_FALSE             (compile 'false')
      * -- end target here --
      * 9: OP_POP               (expression statement pop)
      * 10: OP_RETURN
@@ -541,7 +541,7 @@ void test_checker_sit_inside_loop_range(void) {
 void test_checker_stay_inside_loop_while(void) {
     /* stay inside a while loop should pass */
     TEST_ASSERT_TRUE(checker_passes(
-        "loop while good:\n    stay\n"
+        "loop while true:\n    stay\n"
     ));
 }
 
@@ -555,14 +555,14 @@ void test_checker_sit_inside_nested_loop(void) {
 /* ========== Phase 5 Task 2: Conditional compilation tests ========== */
 
 void test_compile_sniff_true_branch(void) {
-    /* sniff good:
+    /* sniff true:
      *     bark(1)
      */
-    TestCompileResult r = compile_source("sniff good:\n    bark(1)\n");
+    TestCompileResult r = compile_source("sniff true:\n    bark(1)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
     /* Expected bytecode:
-     * 0: OP_TRUE           (condition: good)
+     * 0: OP_TRUE           (condition: true)
      * 1: OP_JUMP_IF_FALSE  (skip then-block if false)
      * 2: hi
      * 3: lo
@@ -589,16 +589,16 @@ void test_compile_sniff_true_branch(void) {
 }
 
 void test_compile_sniff_else(void) {
-    /* sniff bad:
+    /* sniff false:
      *     bark(1)
      * else:
      *     bark(2)
      */
-    TestCompileResult r = compile_source("sniff bad:\n    bark(1)\nelse:\n    bark(2)\n");
+    TestCompileResult r = compile_source("sniff false:\n    bark(1)\nelse:\n    bark(2)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
     /* Verify key opcodes: condition, jump-if-false, then-body, jump-to-end, pop, else-body */
-    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[0]);        /* condition: bad */
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[0]);        /* condition: false */
     TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
     TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[4]);          /* pop condition (true) */
 
@@ -618,15 +618,15 @@ void test_compile_sniff_else(void) {
 }
 
 void test_compile_sniff_esniff_else(void) {
-    /* sniff bad:
+    /* sniff false:
      *     bark(1)
-     * esniff bad:
+     * esniff false:
      *     bark(2)
      * else:
      *     bark(3)
      */
     TestCompileResult r = compile_source(
-        "sniff bad:\n    bark(1)\nesniff bad:\n    bark(2)\nelse:\n    bark(3)\n"
+        "sniff false:\n    bark(1)\nesniff false:\n    bark(2)\nelse:\n    bark(3)\n"
     );
     TEST_ASSERT_FALSE(r.had_error);
 
@@ -644,7 +644,7 @@ void test_compile_sniff_esniff_else(void) {
 
 void test_compile_sniff_without_else(void) {
     /* Standalone sniff (no else) should be valid */
-    TestCompileResult r = compile_source("sniff good:\n    bark(1)\n");
+    TestCompileResult r = compile_source("sniff true:\n    bark(1)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
     /* Should have JUMP_IF_FALSE and end with OP_FALSE + OP_RETURN */
@@ -714,10 +714,10 @@ void test_compile_loop_while(void) {
 /* ========== Phase 5 Task 2: Break (sit) compilation tests ========== */
 
 void test_compile_break_in_while(void) {
-    /* loop while good:
+    /* loop while true:
      *     sit
      */
-    TestCompileResult r = compile_source("loop while good:\n    sit\n");
+    TestCompileResult r = compile_source("loop while true:\n    sit\n");
     TEST_ASSERT_FALSE(r.had_error);
 
     /* sit emits OP_JUMP (forward) that gets patched past the loop */
@@ -1243,8 +1243,8 @@ int main(void) {
     /* Task 1: Literal compilation */
     RUN_TEST(test_compile_int_literal);
     RUN_TEST(test_compile_float_literal);
-    RUN_TEST(test_compile_bool_good);
-    RUN_TEST(test_compile_bool_bad);
+    RUN_TEST(test_compile_bool_true);
+    RUN_TEST(test_compile_bool_false);
     RUN_TEST(test_compile_string_literal);
 
     /* Task 1: Binary operators */

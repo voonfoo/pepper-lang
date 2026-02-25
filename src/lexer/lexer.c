@@ -141,14 +141,7 @@ static TokenType identifier_type(Scanner* s) {
         case 'b':
             if (word_len > 1) {
                 switch (s->start[1]) {
-                    case 'a':
-                        if (word_len > 2) {
-                            switch (s->start[2]) {
-                                case 'd': return check_keyword(s, 1, 2, "ad", TOKEN_BAD);
-                                case 'r': return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
-                            }
-                        }
-                        break;
+                    case 'a': return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
                     case 'o': return check_keyword(s, 1, 3, "ool", TOKEN_BOOL_TYPE);
                     case 'r': return check_keyword(s, 1, 4, "reed", TOKEN_BREED);
                 }
@@ -165,6 +158,7 @@ static TokenType identifier_type(Scanner* s) {
         case 'f':
             if (word_len > 1) {
                 switch (s->start[1]) {
+                    case 'a': return check_keyword(s, 1, 4, "alse", TOKEN_FALSE);
                     case 'e': return check_keyword(s, 1, 4, "etch", TOKEN_FETCH);
                     case 'l': return check_keyword(s, 1, 4, "loat", TOKEN_FLOAT_TYPE);
                     case 'n': return check_keyword(s, 1, 1, "n", TOKEN_FN);
@@ -172,7 +166,6 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
-        case 'g': return check_keyword(s, 1, 3, "ood", TOKEN_GOOD);
         case 'i':
             if (word_len > 1) {
                 switch (s->start[1]) {
@@ -213,7 +206,20 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
-        case 't': return check_keyword(s, 1, 4, "rick", TOKEN_TRICK);
+        case 't':
+            if (word_len > 1) {
+                switch (s->start[1]) {
+                    case 'r':
+                        if (word_len > 2) {
+                            switch (s->start[2]) {
+                                case 'i': return check_keyword(s, 1, 4, "rick", TOKEN_TRICK);
+                                case 'u': return check_keyword(s, 1, 3, "rue", TOKEN_TRUE);
+                            }
+                        }
+                        break;
+                }
+            }
+            break;
     }
     return TOKEN_IDENTIFIER;
 }

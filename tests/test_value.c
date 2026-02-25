@@ -221,21 +221,21 @@ void test_value_print_float(void) {
     string_buffer_free(&buf);
 }
 
-void test_value_print_bool_good(void) {
+void test_value_print_bool_true(void) {
     StringBuffer buf;
     string_buffer_init(&buf);
     value_to_string(BOOL_VAL(true), &buf);
     const char* str = string_buffer_to_cstr(&buf);
-    TEST_ASSERT_EQUAL_STRING("good", str);
+    TEST_ASSERT_EQUAL_STRING("true", str);
     string_buffer_free(&buf);
 }
 
-void test_value_print_bool_bad(void) {
+void test_value_print_bool_false(void) {
     StringBuffer buf;
     string_buffer_init(&buf);
     value_to_string(BOOL_VAL(false), &buf);
     const char* str = string_buffer_to_cstr(&buf);
-    TEST_ASSERT_EQUAL_STRING("bad", str);
+    TEST_ASSERT_EQUAL_STRING("false", str);
     string_buffer_free(&buf);
 }
 
@@ -258,7 +258,7 @@ void test_value_to_string_bool(void) {
 
     value_to_string(BOOL_VAL(true), &buf);
     const char* str = string_buffer_to_cstr(&buf);
-    TEST_ASSERT_EQUAL_STRING("good", str);
+    TEST_ASSERT_EQUAL_STRING("true", str);
 
     string_buffer_free(&buf);
 }
@@ -445,8 +445,8 @@ int main(void) {
     /* value_print tests */
     RUN_TEST(test_value_print_int);
     RUN_TEST(test_value_print_float);
-    RUN_TEST(test_value_print_bool_good);
-    RUN_TEST(test_value_print_bool_bad);
+    RUN_TEST(test_value_print_bool_true);
+    RUN_TEST(test_value_print_bool_false);
 
     /* value_to_string tests */
     RUN_TEST(test_value_to_string_int);

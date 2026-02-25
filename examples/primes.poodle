@@ -3,17 +3,17 @@
 # Trial division primality test
 fn is_prime(n: int): bool:
     sniff n < 2:
-        fetch bad
+        fetch false
     sniff n < 4:
-        fetch good
+        fetch true
     sniff n % 2 == 0:
-        fetch bad
+        fetch false
     mut i: int = 3
     loop while i * i <= n:
         sniff n % i == 0:
-            fetch bad
+            fetch false
         i = i + 2
-    fetch good
+    fetch true
 
 # Find all primes up to n
 fn primes_up_to(n: int): [int]:

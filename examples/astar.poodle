@@ -70,8 +70,8 @@ fn remove_at(arr: [int], idx: int): [int]:
 fn contains(arr: [int], val: int): bool:
     loop i in 0..arr.length():
         sniff arr[i] == val:
-            fetch good
-    fetch bad
+            fetch true
+    fetch false
 
 # Get walkable neighbors (4-directional)
 fn get_neighbors(idx: int, grid: [int]): [int]:

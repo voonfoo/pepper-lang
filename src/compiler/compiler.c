@@ -148,10 +148,10 @@ static void emit_literal(Compiler* c, ASTNode* node) {
             emit_constant(c, OBJ_VAL(s), line, col);
             break;
         }
-        case TOKEN_GOOD:
+        case TOKEN_TRUE:
             emit_byte(c, OP_TRUE, line, col);
             break;
-        case TOKEN_BAD:
+        case TOKEN_FALSE:
             emit_byte(c, OP_FALSE, line, col);
             break;
         default:

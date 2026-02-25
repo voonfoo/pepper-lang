@@ -10,7 +10,7 @@
 typedef enum PepperTypeKind {
     TYPE_INT,       /* int (64-bit signed integer) */
     TYPE_FLOAT,     /* float (64-bit IEEE 754) */
-    TYPE_BOOL,      /* bool (good/bad) */
+    TYPE_BOOL,      /* bool (true/false) */
     TYPE_STR,       /* str (immutable string) */
     TYPE_VOID,      /* void (no value -- functions without return type) */
     TYPE_ERROR,     /* poison type -- suppresses cascading errors */

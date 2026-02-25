@@ -51,23 +51,23 @@ static char* read_file(const char* path) {
 /* Print usage information to stderr. */
 static void print_usage(void) {
     fprintf(stderr,
-        "Usage: pepper [file.pe] [--disassemble] [--debug]\n"
+        "Usage: pepper [file.poodle] [--disassemble] [--debug]\n"
         "       pepper run <file> [--disassemble] [--debug]\n"
-        "       pepper          (interactive REPL)\n");
+        "       pepper             (interactive REPL)\n");
 }
 
-/* Check if a file path has a recognized Pepper extension (.poodle or .pe). */
+/* Check if a file path has the Pepper extension (.poodle). */
 static bool has_pepper_extension(const char* path) {
     const char* dot = strrchr(path, '.');
     if (dot == NULL) return false;
-    return strcmp(dot, ".poodle") == 0 || strcmp(dot, ".pe") == 0;
+    return strcmp(dot, ".poodle") == 0;
 }
 
 /* Run a Pepper source file through the full pipeline. */
 static int run_file(const char* file_path, bool flag_disassemble, bool flag_debug) {
     /* Warn if file does not have a recognized Pepper extension */
     if (!has_pepper_extension(file_path)) {
-        fprintf(stderr, "Warning: file '%s' does not have a .poodle or .pe extension\n", file_path);
+        fprintf(stderr, "Warning: file '%s' does not have a .poodle extension\n", file_path);
     }
 
     /* Step 1: Read the source file */

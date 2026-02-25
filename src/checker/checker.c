@@ -459,8 +459,8 @@ static PepperType check_literal(Checker* c, ASTNode* node) {
         case TOKEN_STRING:
         case TOKEN_RAW_STRING:
         case TOKEN_MULTILINE_STRING: return TYPE_STR_VAL;
-        case TOKEN_GOOD:
-        case TOKEN_BAD:              return TYPE_BOOL_VAL;
+        case TOKEN_TRUE:
+        case TOKEN_FALSE:              return TYPE_BOOL_VAL;
         default:                     return TYPE_ERROR_VAL;
     }
 }

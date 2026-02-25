@@ -336,7 +336,7 @@ void test_vm_not_true(void) {
     chunk_write(&chunk, OP_NOT, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "not good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "not true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
     TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
@@ -350,7 +350,7 @@ void test_vm_not_false(void) {
     chunk_write(&chunk, OP_NOT, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "not bad", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "not false", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
 
@@ -364,7 +364,7 @@ void test_vm_true(void) {
     chunk_write(&chunk, OP_TRUE, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
     TEST_ASSERT_TRUE(AS_BOOL(vm.stack[0]));
@@ -377,7 +377,7 @@ void test_vm_false(void) {
     chunk_write(&chunk, OP_FALSE, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "bad", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "false", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     TEST_ASSERT_TRUE(IS_BOOL(vm.stack[0]));
     TEST_ASSERT_FALSE(AS_BOOL(vm.stack[0]));
@@ -457,7 +457,7 @@ void test_vm_jump_if_false_skips_when_false(void) {
     patch_jump(&chunk, end_jump);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "if bad", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "if false", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     /* Should have 222 on stack (false branch) */
     TEST_ASSERT_EQUAL_INT64(222, AS_INT(vm.stack[0]));
@@ -480,7 +480,7 @@ void test_vm_jump_if_false_falls_through_when_true(void) {
     patch_jump(&chunk, end_jump);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "if good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "if true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     /* Should have 111 on stack (true branch) */
     TEST_ASSERT_EQUAL_INT64(111, AS_INT(vm.stack[0]));
@@ -733,7 +733,7 @@ void test_vm_add_type_mismatch(void) {
     chunk_write(&chunk, OP_ADD, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "1 + good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "1 + true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 
 }
@@ -808,7 +808,7 @@ void test_vm_runtime_error_type_mismatch_add(void) {
     chunk_write(&chunk, OP_ADD, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "1 + good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "1 + true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 
 }
@@ -934,7 +934,7 @@ void test_vm_less_type_mismatch(void) {
     chunk_write(&chunk, OP_LESS, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "1 < good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "1 < true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 
 }
@@ -949,7 +949,7 @@ void test_vm_subtract_type_mismatch(void) {
     chunk_write(&chunk, OP_SUBTRACT, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "1 - good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "1 - true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 
 }
@@ -963,7 +963,7 @@ void test_vm_negate_type_mismatch(void) {
     chunk_write(&chunk, OP_NEGATE, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &chunk, "-good", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &chunk, "-true", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 
 }
@@ -1060,7 +1060,7 @@ void test_vm_call_not_function(void) {
     chunk_write(&script_chunk, OP_FALSE, 1, 0);
     chunk_write(&script_chunk, OP_RETURN, 1, 0);
 
-    InterpretResult result = run_chunk(&vm, &script_chunk, "bad call", "test.poodle");
+    InterpretResult result = run_chunk(&vm, &script_chunk, "false call", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 }
 

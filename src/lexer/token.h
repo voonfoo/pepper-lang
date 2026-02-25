@@ -51,8 +51,8 @@ typedef enum {
     TOKEN_SNIFF,            /* if */
     TOKEN_ESNIFF,           /* elif */
     TOKEN_ELSE,             /* else */
-    TOKEN_GOOD,             /* true */
-    TOKEN_BAD,              /* false */
+    TOKEN_TRUE,             /* true */
+    TOKEN_FALSE,            /* false */
     TOKEN_BREED,            /* class/struct */
 
     /* Breed-specific keywords */

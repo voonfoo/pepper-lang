@@ -20,10 +20,10 @@ static Token expect_token(Lexer* lexer, TokenType expected) {
 /* ---------- Basic indent/dedent ---------- */
 
 void test_simple_indent(void) {
-    /* sniff good:\n    bark\n -> SNIFF GOOD COLON NL INDENT BARK NL DEDENT EOF */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n");
+    /* sniff true:\n    bark\n -> SNIFF TRUE COLON NL INDENT BARK NL DEDENT EOF */
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -35,14 +35,14 @@ void test_simple_indent(void) {
 
 void test_double_indent(void) {
     /* Two levels of indentation */
-    Lexer l; init_lexer(&l, "sniff good:\n    sniff bad:\n        bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    sniff false:\n        bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_BAD);
+    expect_token(&l, TOKEN_FALSE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -55,9 +55,9 @@ void test_double_indent(void) {
 
 void test_indent_then_return_to_base(void) {
     /* Indent then back to column 0 */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\nbark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\nbark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -94,9 +94,9 @@ void test_multiple_dedent_at_once(void) {
 
 void test_blank_line_in_block(void) {
     /* Blank line does NOT cause DEDENT */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -111,9 +111,9 @@ void test_blank_line_in_block(void) {
 
 void test_comment_only_line_in_block(void) {
     /* Comment-only line does NOT cause DEDENT */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n    # comment\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n    # comment\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -130,9 +130,9 @@ void test_comment_only_line_in_block(void) {
 
 void test_eof_triggers_dedent(void) {
     /* No trailing newline -- EOF must flush all DEDENTs */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -211,9 +211,9 @@ void test_nested_paren_suppresses_indent(void) {
 
 void test_paren_with_indent_before_and_after(void) {
     /* Indent, then paren expression, then more indented code */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark(\n        42\n    )\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark(\n        42\n    )\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -294,9 +294,9 @@ void test_same_level_no_indent_token(void) {
 
 void test_consecutive_indented_lines(void) {
     /* Multiple lines at same indent level: only one INDENT at start */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n    bark\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n    bark\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -314,9 +314,9 @@ void test_consecutive_indented_lines(void) {
 
 void test_multiple_blank_lines_ignored(void) {
     /* Several blank lines don't produce any tokens */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n\n\n\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n\n\n\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -364,9 +364,9 @@ void test_empty_block_with_pass(void) {
 
 void test_comment_at_different_indent(void) {
     /* Comment at column 0 inside an indented block should not cause dedent */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n# comment at col 0\n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n# comment at col 0\n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -381,9 +381,9 @@ void test_comment_at_different_indent(void) {
 
 void test_trailing_whitespace_on_blank_line(void) {
     /* Blank line with trailing spaces still treated as blank */
-    Lexer l; init_lexer(&l, "sniff good:\n    bark\n   \n    bark\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    bark\n   \n    bark\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);
@@ -398,9 +398,9 @@ void test_trailing_whitespace_on_blank_line(void) {
 
 void test_indent_with_mixed_expressions(void) {
     /* Real-world-ish: if/else with expressions */
-    Lexer l; init_lexer(&l, "sniff good:\n    let x = 42\n    bark\nelse:\n    let y = 10\n");
+    Lexer l; init_lexer(&l, "sniff true:\n    let x = 42\n    bark\nelse:\n    let y = 10\n");
     expect_token(&l, TOKEN_SNIFF);
-    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_TRUE);
     expect_token(&l, TOKEN_COLON);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_INDENT);

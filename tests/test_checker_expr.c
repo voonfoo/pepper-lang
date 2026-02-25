@@ -49,7 +49,7 @@ void test_string_literal_type(void) {
 }
 
 void test_bool_literal_type(void) {
-    CheckResult r = check_source("let x: bool = good\n");
+    CheckResult r = check_source("let x: bool = true\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
@@ -75,7 +75,7 @@ void test_string_assigned_to_int_is_error(void) {
 }
 
 void test_bool_assigned_to_str_is_error(void) {
-    CheckResult r = check_source("let x: str = good\n");
+    CheckResult r = check_source("let x: str = true\n");
     TEST_ASSERT_TRUE(r.had_error);
     TEST_ASSERT_EQUAL_INT(1, r.error_count);
 }
@@ -103,7 +103,7 @@ void test_infer_string_from_literal(void) {
 }
 
 void test_infer_bool_from_literal(void) {
-    CheckResult r = check_source("let x = good\nlet y: bool = x\n");
+    CheckResult r = check_source("let x = true\nlet y: bool = x\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
@@ -177,13 +177,13 @@ void test_string_ordering_is_error(void) {
 }
 
 void test_bool_equality(void) {
-    CheckResult r = check_source("let x: bool = good == bad\n");
+    CheckResult r = check_source("let x: bool = true == false\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
 
 void test_bool_ordering_is_error(void) {
-    CheckResult r = check_source("let x = good < bad\n");
+    CheckResult r = check_source("let x = true < false\n");
     TEST_ASSERT_TRUE(r.had_error);
     TEST_ASSERT_EQUAL_INT(1, r.error_count);
 }
@@ -199,19 +199,19 @@ void test_mixed_type_comparison_is_error(void) {
  * ================================================================ */
 
 void test_bool_and(void) {
-    CheckResult r = check_source("let x: bool = good and bad\n");
+    CheckResult r = check_source("let x: bool = true and false\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
 
 void test_bool_or(void) {
-    CheckResult r = check_source("let x: bool = good or bad\n");
+    CheckResult r = check_source("let x: bool = true or false\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
 
 void test_not_bool(void) {
-    CheckResult r = check_source("let x: bool = not good\n");
+    CheckResult r = check_source("let x: bool = not true\n");
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
