@@ -272,6 +272,309 @@ static void emit_block(Compiler* c, ASTNode* node) {
     end_scope(c, line, col);
 }
 
+/* ---------- Control flow: emit_loop_op (backward jump) ---------- */
+
+/* Emit a backward loop jump instruction. */
+static void emit_loop_op(Compiler* c, int loop_start, int line, int col) {
+    emit_byte(c, OP_LOOP, line, col);
+
+    int offset = current_chunk(c)->count - loop_start + 2;
+    if (offset > UINT16_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: loop body too large (%d)\n", offset);
+        return;
+    }
+
+    emit_byte(c, (uint8_t)((offset >> 8) & 0xFF), line, col);
+    emit_byte(c, (uint8_t)(offset & 0xFF), line, col);
+}
+
+/* ---------- Control flow: Conditionals (sniff/esniff/else) ---------- */
+
+static void emit_if(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Compile main condition */
+    emit_node(c, node->if_stmt.condition);
+
+    /* Jump to next branch if false */
+    int then_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+
+    /* Compile then block body (statements without extra scope -- block handles its own) */
+    if (node->if_stmt.then_block != NULL) {
+        emit_block(c, node->if_stmt.then_block);
+    }
+
+    /* We need to track all end-of-chain jumps to patch them at the very end */
+    int end_jumps[256];
+    int end_jump_count = 0;
+
+    /* Jump to end after then block */
+    end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+    /* Patch then_jump to here (false path for main condition) */
+    patch_jump(c, then_jump);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (false path) */
+
+    /* Process each esniff */
+    for (int i = 0; i < node->if_stmt.esniff_count; i++) {
+        /* Compile esniff condition */
+        emit_node(c, node->if_stmt.esniff_conditions[i]);
+
+        int esniff_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+        emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+
+        /* Compile esniff block */
+        if (node->if_stmt.esniff_blocks[i] != NULL) {
+            emit_block(c, node->if_stmt.esniff_blocks[i]);
+        }
+
+        /* Jump to end */
+        end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+        /* Patch esniff false jump to here */
+        patch_jump(c, esniff_jump);
+        emit_byte(c, OP_POP, line, col);  /* Pop condition (false path) */
+    }
+
+    /* Compile else block (if present) */
+    if (node->if_stmt.else_block != NULL) {
+        emit_block(c, node->if_stmt.else_block);
+    }
+
+    /* Patch all end-of-chain jumps to here */
+    for (int i = 0; i < end_jump_count; i++) {
+        patch_jump(c, end_jumps[i]);
+    }
+}
+
+/* ---------- Control flow: Range loop (loop i in start..end) ---------- */
+
+static void emit_loop_range(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    begin_scope(c);
+
+    /* Compile start expression -> becomes loop variable */
+    emit_node(c, node->loop_range.start);
+    add_local(c, node->loop_range.var, false);  /* immutable loop var */
+    int var_slot = c->local_count - 1;
+
+    /* Compile end expression -> hidden local */
+    emit_node(c, node->loop_range.end);
+    /* Create a synthetic token for the hidden _end variable */
+    Token end_token;
+    memset(&end_token, 0, sizeof(Token));
+    end_token.start = "$end";
+    end_token.length = 4;
+    end_token.line = line;
+    end_token.column = col;
+    add_local(c, end_token, false);
+    int end_slot = c->local_count - 1;
+
+    /* Save previous loop context */
+    int saved_loop_start = c->innermost_loop_start;
+    int saved_loop_continue = c->innermost_loop_continue;
+    int saved_loop_scope = c->innermost_loop_scope;
+    int saved_break_count = c->break_count;
+    int saved_continue_count = c->continue_jump_count;
+    bool saved_is_range = c->is_range_loop;
+
+    /* Set new loop context */
+    int loop_start = current_chunk(c)->count;
+    c->innermost_loop_start = loop_start;
+    c->innermost_loop_continue = -1;  /* Will be set after body for range loops */
+    c->innermost_loop_scope = c->scope_depth;
+    c->break_count = 0;
+    c->continue_jump_count = 0;
+    c->is_range_loop = true;
+
+    /* Condition: i < end */
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)var_slot, line, col);
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)end_slot, line, col);
+    emit_byte(c, OP_LESS, line, col);
+
+    /* Exit if false */
+    int exit_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+
+    /* Compile loop body (body is a NODE_BLOCK) */
+    if (node->loop_range.body != NULL) {
+        emit_block(c, node->loop_range.body);
+    }
+
+    /* Patch all pending continue jumps to HERE (before increment) */
+    for (int i = 0; i < c->continue_jump_count; i++) {
+        patch_jump(c, c->continue_jumps[i]);
+    }
+
+    /* Increment: i = i + 1 */
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)var_slot, line, col);
+    emit_constant(c, INT_VAL(1), line, col);
+    emit_byte(c, OP_ADD, line, col);
+    emit_bytes(c, OP_SET_LOCAL, (uint8_t)var_slot, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop the SET result */
+
+    /* Loop back to condition */
+    emit_loop_op(c, loop_start, line, col);
+
+    /* Patch exit jump */
+    patch_jump(c, exit_jump);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (false exit path) */
+
+    /* Patch all pending break jumps to here */
+    for (int i = 0; i < c->break_count; i++) {
+        patch_jump(c, c->break_jumps[i]);
+    }
+
+    /* Restore previous loop context */
+    c->innermost_loop_start = saved_loop_start;
+    c->innermost_loop_continue = saved_loop_continue;
+    c->innermost_loop_scope = saved_loop_scope;
+    c->break_count = saved_break_count;
+    c->continue_jump_count = saved_continue_count;
+    c->is_range_loop = saved_is_range;
+
+    end_scope(c, line, col);
+}
+
+/* ---------- Control flow: While loop (loop while condition:) ---------- */
+
+static void emit_loop_while(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Save previous loop context */
+    int saved_loop_start = c->innermost_loop_start;
+    int saved_loop_continue = c->innermost_loop_continue;
+    int saved_loop_scope = c->innermost_loop_scope;
+    int saved_break_count = c->break_count;
+    int saved_continue_count = c->continue_jump_count;
+    bool saved_is_range = c->is_range_loop;
+
+    /* Record loop start (condition) */
+    int loop_start = current_chunk(c)->count;
+    c->innermost_loop_start = loop_start;
+    c->innermost_loop_continue = loop_start;  /* Continue goes to condition */
+    c->innermost_loop_scope = c->scope_depth;
+    c->break_count = 0;
+    c->continue_jump_count = 0;
+    c->is_range_loop = false;
+
+    /* Compile condition */
+    emit_node(c, node->loop_while.condition);
+
+    /* Exit if false */
+    int exit_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+
+    /* Compile body */
+    if (node->loop_while.body != NULL) {
+        emit_block(c, node->loop_while.body);
+    }
+
+    /* Loop back to condition */
+    emit_loop_op(c, loop_start, line, col);
+
+    /* Patch exit jump */
+    patch_jump(c, exit_jump);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (false path) */
+
+    /* Patch all pending break jumps */
+    for (int i = 0; i < c->break_count; i++) {
+        patch_jump(c, c->break_jumps[i]);
+    }
+
+    /* Restore previous loop context */
+    c->innermost_loop_start = saved_loop_start;
+    c->innermost_loop_continue = saved_loop_continue;
+    c->innermost_loop_scope = saved_loop_scope;
+    c->break_count = saved_break_count;
+    c->continue_jump_count = saved_continue_count;
+    c->is_range_loop = saved_is_range;
+}
+
+/* ---------- Control flow: Break (sit) ---------- */
+
+static void emit_break(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    if (c->innermost_loop_start == -1) {
+        c->had_error = true;
+        fprintf(stderr, "error: 'sit' used outside of a loop at line %d\n", line);
+        return;
+    }
+
+    /* Pop locals between current scope and loop scope to clean up stack */
+    for (int i = c->local_count - 1; i >= 0; i--) {
+        if (c->locals[i].depth <= c->innermost_loop_scope) break;
+        emit_byte(c, OP_POP, line, col);
+    }
+
+    /* Emit forward jump (will be patched when loop ends) */
+    int jump = emit_jump(c, OP_JUMP, line, col);
+
+    if (c->break_count < MAX_BREAK_JUMPS) {
+        c->break_jumps[c->break_count++] = jump;
+    } else {
+        c->had_error = true;
+        fprintf(stderr, "error: too many break statements in one loop at line %d\n", line);
+    }
+}
+
+/* ---------- Control flow: Continue (stay) ---------- */
+
+static void emit_continue(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    if (c->innermost_loop_start == -1) {
+        c->had_error = true;
+        fprintf(stderr, "error: 'stay' used outside of a loop at line %d\n", line);
+        return;
+    }
+
+    /* Pop locals between current scope and loop scope to clean up stack */
+    for (int i = c->local_count - 1; i >= 0; i--) {
+        if (c->locals[i].depth <= c->innermost_loop_scope) break;
+        emit_byte(c, OP_POP, line, col);
+    }
+
+    if (c->is_range_loop) {
+        /* For range loops: emit forward jump to be patched to the increment section */
+        int jump = emit_jump(c, OP_JUMP, line, col);
+        if (c->continue_jump_count < MAX_BREAK_JUMPS) {
+            c->continue_jumps[c->continue_jump_count++] = jump;
+        } else {
+            c->had_error = true;
+            fprintf(stderr, "error: too many continue statements in one loop at line %d\n", line);
+        }
+    } else {
+        /* For while loops: backward jump to condition */
+        emit_loop_op(c, c->innermost_loop_continue, line, col);
+    }
+}
+
+/* ---------- Control flow: Return (fetch) ---------- */
+
+static void emit_fetch(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    if (node->return_stmt.value != NULL) {
+        /* fetch with value */
+        emit_node(c, node->return_stmt.value);
+    } else {
+        /* fetch without value (void) -- push false as sentinel */
+        emit_byte(c, OP_FALSE, line, col);
+    }
+    emit_return_op(c, line, col);
+}
+
 /* ---------- Call compilation ---------- */
 
 static bool is_bark_call(ASTNode* node) {
@@ -354,6 +657,31 @@ static void emit_node(Compiler* c, ASTNode* node) {
             emit_block(c, node);
             break;
 
+        /* Control flow */
+        case NODE_IF:
+            emit_if(c, node);
+            break;
+        case NODE_LOOP_RANGE:
+            emit_loop_range(c, node);
+            break;
+        case NODE_LOOP_WHILE:
+            emit_loop_while(c, node);
+            break;
+        case NODE_BREAK:
+            emit_break(c, node);
+            break;
+        case NODE_CONTINUE:
+            emit_continue(c, node);
+            break;
+        case NODE_RETURN:
+            emit_fetch(c, node);
+            break;
+
+        /* Definitions (function bodies compiled in Plan 02) */
+        case NODE_FN_DEF:
+            /* Skip function definitions for now -- Plan 02 handles compilation */
+            break;
+
         /* Program root */
         case NODE_PROGRAM: {
             for (int i = 0; i < node->program.stmt_count; i++) {
@@ -397,6 +725,8 @@ CompileResult compile(ASTNode* program, const char* source) {
     compiler.innermost_loop_continue = -1;
     compiler.innermost_loop_scope = -1;
     compiler.break_count = 0;
+    compiler.continue_jump_count = 0;
+    compiler.is_range_loop = false;
 
     emit_node(&compiler, program);
 

@@ -35,10 +35,13 @@ struct Compiler {
 
     /* Loop context for break/continue */
     int innermost_loop_start;       /* Bytecode offset of loop condition (-1 = not in loop) */
-    int innermost_loop_continue;    /* Continue target: condition (while) or increment (range) */
+    int innermost_loop_continue;    /* Continue target for while loops (-1 = not in loop) */
     int innermost_loop_scope;       /* Scope depth at loop entry (-1 = not in loop) */
     int break_jumps[MAX_BREAK_JUMPS]; /* Pending break jump offsets to patch */
     int break_count;                /* Number of pending breaks */
+    int continue_jumps[MAX_BREAK_JUMPS]; /* Pending continue forward-jumps (range loops only) */
+    int continue_jump_count;        /* Number of pending continues */
+    bool is_range_loop;             /* true if innermost loop is a range loop */
 };
 
 /* Result of compilation. */

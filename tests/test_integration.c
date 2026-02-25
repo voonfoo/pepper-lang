@@ -321,6 +321,172 @@ void test_hello_world(void) {
     TEST_ASSERT_EQUAL_STRING("Hello, world!\n", captured_output);
 }
 
+/* ========== FLOW-01: sniff/esniff/else ========== */
+
+void test_sniff_true(void) {
+    InterpretResult r = run_program("sniff good:\n    bark(1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+}
+
+void test_sniff_false(void) {
+    InterpretResult r = run_program("sniff bad:\n    bark(1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("", captured_output);
+}
+
+void test_sniff_else_true(void) {
+    InterpretResult r = run_program("sniff good:\n    bark(1)\nelse:\n    bark(2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+}
+
+void test_sniff_else_false(void) {
+    InterpretResult r = run_program("sniff bad:\n    bark(1)\nelse:\n    bark(2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+}
+
+void test_sniff_esniff_else(void) {
+    /* Test esniff chain: first true branch should win */
+    InterpretResult r = run_program(
+        "let x: int = 2\n"
+        "sniff x == 1:\n    bark(10)\n"
+        "esniff x == 2:\n    bark(20)\n"
+        "else:\n    bark(30)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+}
+
+void test_sniff_esniff_else_fallthrough(void) {
+    /* When no sniff/esniff matches, else runs */
+    InterpretResult r = run_program(
+        "let x: int = 5\n"
+        "sniff x == 1:\n    bark(10)\n"
+        "esniff x == 2:\n    bark(20)\n"
+        "else:\n    bark(30)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+}
+
+void test_sniff_with_variable_condition(void) {
+    InterpretResult r = run_program(
+        "let x: int = 5\n"
+        "sniff x > 3:\n    bark(x)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\n", captured_output);
+}
+
+/* ========== FLOW-02: loop range ========== */
+
+void test_loop_range_basic(void) {
+    InterpretResult r = run_program("loop i in 0..3:\n    bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
+void test_loop_range_exclusive(void) {
+    /* 1..5 should iterate 1, 2, 3, 4 (exclusive) */
+    InterpretResult r = run_program("loop i in 1..5:\n    bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n2\n3\n4\n", captured_output);
+}
+
+void test_loop_range_empty(void) {
+    /* 5..3 should not execute (start >= end) */
+    InterpretResult r = run_program("loop i in 5..3:\n    bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("", captured_output);
+}
+
+/* ========== FLOW-03: loop while ========== */
+
+void test_loop_while_basic(void) {
+    InterpretResult r = run_program(
+        "mut x: int = 0\n"
+        "loop while x < 3:\n"
+        "    bark(x)\n"
+        "    x = x + 1\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
+void test_loop_while_false_initially(void) {
+    InterpretResult r = run_program(
+        "loop while bad:\n    bark(1)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("", captured_output);
+}
+
+/* ========== FLOW-04: sit (break) and stay (continue) ========== */
+
+void test_break_exits_loop(void) {
+    InterpretResult r = run_program(
+        "mut x: int = 0\n"
+        "loop while good:\n"
+        "    bark(x)\n"
+        "    x = x + 1\n"
+        "    sniff x == 3:\n"
+        "        sit\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
+void test_break_in_range_loop(void) {
+    InterpretResult r = run_program(
+        "loop i in 0..10:\n"
+        "    sniff i == 3:\n"
+        "        sit\n"
+        "    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
+void test_continue_in_while_loop(void) {
+    InterpretResult r = run_program(
+        "mut x: int = 0\n"
+        "loop while x < 5:\n"
+        "    x = x + 1\n"
+        "    sniff x == 3:\n"
+        "        stay\n"
+        "    bark(x)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n2\n4\n5\n", captured_output);
+}
+
+void test_continue_in_range_loop(void) {
+    /* stay should skip to the increment (i still gets incremented) */
+    InterpretResult r = run_program(
+        "loop i in 0..5:\n"
+        "    sniff i == 2:\n"
+        "        stay\n"
+        "    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n3\n4\n", captured_output);
+}
+
+void test_nested_break_inner_only(void) {
+    /* Break in inner loop should not exit outer loop */
+    InterpretResult r = run_program(
+        "loop i in 0..3:\n"
+        "    loop j in 0..10:\n"
+        "        sniff j == 2:\n"
+        "            sit\n"
+        "    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -378,6 +544,31 @@ int main(void) {
 
     /* End-to-end */
     RUN_TEST(test_hello_world);
+
+    /* FLOW-01: sniff/esniff/else */
+    RUN_TEST(test_sniff_true);
+    RUN_TEST(test_sniff_false);
+    RUN_TEST(test_sniff_else_true);
+    RUN_TEST(test_sniff_else_false);
+    RUN_TEST(test_sniff_esniff_else);
+    RUN_TEST(test_sniff_esniff_else_fallthrough);
+    RUN_TEST(test_sniff_with_variable_condition);
+
+    /* FLOW-02: loop range */
+    RUN_TEST(test_loop_range_basic);
+    RUN_TEST(test_loop_range_exclusive);
+    RUN_TEST(test_loop_range_empty);
+
+    /* FLOW-03: loop while */
+    RUN_TEST(test_loop_while_basic);
+    RUN_TEST(test_loop_while_false_initially);
+
+    /* FLOW-04: sit (break) and stay (continue) */
+    RUN_TEST(test_break_exits_loop);
+    RUN_TEST(test_break_in_range_loop);
+    RUN_TEST(test_continue_in_while_loop);
+    RUN_TEST(test_continue_in_range_loop);
+    RUN_TEST(test_nested_break_inner_only);
 
     return UNITY_END();
 }

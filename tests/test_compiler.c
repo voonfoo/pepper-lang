@@ -543,6 +543,272 @@ void test_checker_sit_inside_nested_loop(void) {
     ));
 }
 
+/* ========== Phase 5 Task 2: Conditional compilation tests ========== */
+
+void test_compile_sniff_true_branch(void) {
+    /* sniff good:
+     *     bark(1)
+     */
+    TestCompileResult r = compile_source("sniff good:\n    bark(1)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Expected bytecode:
+     * 0: OP_TRUE           (condition: good)
+     * 1: OP_JUMP_IF_FALSE  (skip then-block if false)
+     * 2: hi
+     * 3: lo
+     * 4: OP_POP            (pop condition, true path)
+     * 5: OP_CONSTANT       (1)
+     * 6: idx
+     * 7: OP_BARK
+     * 8: OP_JUMP           (jump to end)
+     * 9: hi
+     * 10: lo
+     * 11: OP_POP           (pop condition, false path)
+     * 12: OP_RETURN
+     */
+    TEST_ASSERT_EQUAL_UINT8(OP_TRUE, r.chunk->code[0]);
+    TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[4]);
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[7]);
+    TEST_ASSERT_EQUAL_UINT8(OP_JUMP, r.chunk->code[8]);
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[11]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[12]);
+}
+
+void test_compile_sniff_else(void) {
+    /* sniff bad:
+     *     bark(1)
+     * else:
+     *     bark(2)
+     */
+    TestCompileResult r = compile_source("sniff bad:\n    bark(1)\nelse:\n    bark(2)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Verify key opcodes: condition, jump-if-false, then-body, jump-to-end, pop, else-body */
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[0]);        /* condition: bad */
+    TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[4]);          /* pop condition (true) */
+
+    /* Find the OP_JUMP (end-of-then) */
+    int end_jump_offset = -1;
+    for (int i = 5; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_JUMP) {
+            end_jump_offset = i;
+            break;
+        }
+    }
+    TEST_ASSERT_NOT_EQUAL(-1, end_jump_offset);
+
+    /* After the end-jump there should be OP_POP (false path) then else body */
+    int false_pop = end_jump_offset + 3;
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[false_pop]);
+}
+
+void test_compile_sniff_esniff_else(void) {
+    /* sniff bad:
+     *     bark(1)
+     * esniff bad:
+     *     bark(2)
+     * else:
+     *     bark(3)
+     */
+    TestCompileResult r = compile_source(
+        "sniff bad:\n    bark(1)\nesniff bad:\n    bark(2)\nelse:\n    bark(3)\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Verify the program compiles without error and has two JUMP_IF_FALSE instructions
+     * (one for sniff, one for esniff) */
+    int jif_count = 0;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_JUMP_IF_FALSE) {
+            jif_count++;
+            i += 2;  /* skip the two offset bytes */
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(2, jif_count);
+}
+
+void test_compile_sniff_without_else(void) {
+    /* Standalone sniff (no else) should be valid */
+    TestCompileResult r = compile_source("sniff good:\n    bark(1)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should have JUMP_IF_FALSE and end with OP_RETURN */
+    TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[r.chunk->count - 1]);
+}
+
+/* ========== Phase 5 Task 2: Loop range compilation tests ========== */
+
+void test_compile_loop_range(void) {
+    /* loop i in 0..3:
+     *     bark(i)
+     */
+    TestCompileResult r = compile_source("loop i in 0..3:\n    bark(i)\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* The bytecode should contain:
+     * - OP_CONSTANT for start (0) and end (3)
+     * - OP_GET_LOCAL, OP_GET_LOCAL, OP_LESS (loop condition)
+     * - OP_JUMP_IF_FALSE (exit)
+     * - OP_POP (condition true path)
+     * - body: OP_GET_LOCAL, OP_BARK
+     * - increment: OP_GET_LOCAL, OP_CONSTANT(1), OP_ADD, OP_SET_LOCAL, OP_POP
+     * - OP_LOOP (back to condition)
+     * - OP_POP (condition false path)
+     * - scope cleanup pops for i and $end
+     */
+
+    /* Verify key instruction patterns exist */
+    bool has_less = false;
+    bool has_loop = false;
+    bool has_jif = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_LESS) has_less = true;
+        if (r.chunk->code[i] == OP_LOOP) has_loop = true;
+        if (r.chunk->code[i] == OP_JUMP_IF_FALSE) has_jif = true;
+    }
+    TEST_ASSERT_TRUE(has_less);
+    TEST_ASSERT_TRUE(has_loop);
+    TEST_ASSERT_TRUE(has_jif);
+}
+
+/* ========== Phase 5 Task 2: Loop while compilation tests ========== */
+
+void test_compile_loop_while(void) {
+    /* mut x: int = 0
+     * loop while x < 3:
+     *     x = x + 1
+     */
+    TestCompileResult r = compile_source(
+        "mut x: int = 0\nloop while x < 3:\n    x = x + 1\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should have: condition, JUMP_IF_FALSE, POP, body, LOOP, POP */
+    bool has_loop = false;
+    bool has_jif = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_LOOP) has_loop = true;
+        if (r.chunk->code[i] == OP_JUMP_IF_FALSE) has_jif = true;
+    }
+    TEST_ASSERT_TRUE(has_loop);
+    TEST_ASSERT_TRUE(has_jif);
+}
+
+/* ========== Phase 5 Task 2: Break (sit) compilation tests ========== */
+
+void test_compile_break_in_while(void) {
+    /* loop while good:
+     *     sit
+     */
+    TestCompileResult r = compile_source("loop while good:\n    sit\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* sit emits OP_JUMP (forward) that gets patched past the loop */
+    bool has_jump_forward = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_JUMP) {
+            has_jump_forward = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_jump_forward);
+}
+
+/* ========== Phase 5 Task 2: Continue (stay) compilation tests ========== */
+
+void test_compile_continue_in_while(void) {
+    /* mut x: int = 0
+     * loop while x < 3:
+     *     x = x + 1
+     *     stay
+     */
+    TestCompileResult r = compile_source(
+        "mut x: int = 0\nloop while x < 3:\n    x = x + 1\n    stay\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* stay in while loop emits OP_LOOP (backward jump to condition) */
+    /* Count OP_LOOP instructions - should be at least 2 (one for stay, one for end-of-loop) */
+    int loop_count = 0;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_LOOP) {
+            loop_count++;
+            i += 2;  /* skip offset bytes */
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL(2, loop_count);
+}
+
+void test_compile_continue_in_range(void) {
+    /* loop i in 0..5:
+     *     stay
+     */
+    TestCompileResult r = compile_source("loop i in 0..5:\n    stay\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* stay in range loop emits OP_JUMP (forward to increment, patched) */
+    /* Should have both OP_JUMP (for stay) and OP_LOOP (for backward) */
+    bool has_jump = false;
+    bool has_loop = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_JUMP) has_jump = true;
+        if (r.chunk->code[i] == OP_LOOP) has_loop = true;
+    }
+    TEST_ASSERT_TRUE(has_jump);
+    TEST_ASSERT_TRUE(has_loop);
+}
+
+/* ========== Phase 5 Task 2: Return (fetch) compilation tests ========== */
+
+void test_compile_fetch_with_value(void) {
+    /* fn add(a: int, b: int): int:
+     *     fetch a + b
+     */
+    TestCompileResult r = compile_source(
+        "fn add(a: int, b: int): int:\n    fetch a + b\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+    /* The function definition is skipped at top level (Plan 02 will compile it) */
+    /* But the program should still compile without error */
+}
+
+void test_compile_fetch_void(void) {
+    /* fn greet():
+     *     bark(1)
+     *     fetch
+     */
+    TestCompileResult r = compile_source(
+        "fn greet():\n    bark(1)\n    fetch\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+}
+
+/* ========== Phase 5 Task 2: Nested loops with break ========== */
+
+void test_compile_nested_loop_break(void) {
+    /* Nested loops: break in inner loop should not affect outer */
+    TestCompileResult r = compile_source(
+        "loop i in 0..5:\n    loop j in 0..3:\n        sit\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should compile without error and have multiple OP_LOOP and OP_JUMP instructions */
+    int loop_count = 0;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_LOOP) {
+            loop_count++;
+            i += 2;
+        }
+    }
+    /* Two loops = two OP_LOOP instructions */
+    TEST_ASSERT_EQUAL_INT(2, loop_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -613,6 +879,32 @@ int main(void) {
     RUN_TEST(test_checker_sit_inside_loop_range);
     RUN_TEST(test_checker_stay_inside_loop_while);
     RUN_TEST(test_checker_sit_inside_nested_loop);
+
+    /* Phase 5 Task 2: Conditional compilation */
+    RUN_TEST(test_compile_sniff_true_branch);
+    RUN_TEST(test_compile_sniff_else);
+    RUN_TEST(test_compile_sniff_esniff_else);
+    RUN_TEST(test_compile_sniff_without_else);
+
+    /* Phase 5 Task 2: Loop range compilation */
+    RUN_TEST(test_compile_loop_range);
+
+    /* Phase 5 Task 2: Loop while compilation */
+    RUN_TEST(test_compile_loop_while);
+
+    /* Phase 5 Task 2: Break (sit) compilation */
+    RUN_TEST(test_compile_break_in_while);
+
+    /* Phase 5 Task 2: Continue (stay) compilation */
+    RUN_TEST(test_compile_continue_in_while);
+    RUN_TEST(test_compile_continue_in_range);
+
+    /* Phase 5 Task 2: Return (fetch) compilation */
+    RUN_TEST(test_compile_fetch_with_value);
+    RUN_TEST(test_compile_fetch_void);
+
+    /* Phase 5 Task 2: Nested loops */
+    RUN_TEST(test_compile_nested_loop_break);
 
     return UNITY_END();
 }
