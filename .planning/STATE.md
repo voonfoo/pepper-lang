@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 02 (shared diagnostic module) complete.
+**Current focus:** Phase 7: Modules, Standard Library & Polish. Plan 03 (module system) complete.
 
 ## Current Position
 
 Phase: 7 of 7 (Modules, Standard Library & Polish)
-Plan: 2 of 5 in current phase
+Plan: 3 of 5 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 07-02-PLAN.md
+Last activity: 2026-02-25 -- Completed 07-03-PLAN.md
 
-Progress: [########--] 80%
+Progress: [#########-] 86%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 20
+- Total plans completed: 21
 - Average duration: 9min
-- Total execution time: 2.8 hours
+- Total execution time: 3.6 hours
 
 **By Phase:**
 
@@ -33,11 +33,11 @@ Progress: [########--] 80%
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
 | 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
-| 7. Modules, Stdlib & Polish | 2/5 | 40min | 20min |
+| 7. Modules, Stdlib & Polish | 3/5 | 85min | 28min |
 
 **Recent Trend:**
-- Last 5 plans: 8min, 20min, 5min, 15min, 25min
-- Trend: stable (Plan 07-02 longer due to cross-file migration and test fixes)
+- Last 5 plans: 20min, 5min, 15min, 25min, 45min
+- Trend: increasing (Plan 07-03 required cross-pipeline changes and memory leak fixes)
 
 *Updated after each plan completion*
 
@@ -138,6 +138,12 @@ Recent decisions affecting current work:
 - 07-02: Cross-platform terminal detection: _isatty/_fileno on MSVC, isatty/fileno on POSIX with _POSIX_C_SOURCE 200809L
 - 07-02: format_parse_error/format_type_error preserved with same API signatures, delegating internally to format_diagnostic
 - 07-02: Created separate test_diagnostic.c to avoid freopen stdout capture conflicts in test_integration.c
+- 07-03: Module execution uses fresh temporary VM (mod_vm) to avoid corrupting caller's execution state
+- 07-03: Export table built by walking module AST to map declaration names to stack slot indices
+- 07-03: Imported names registered as TYPE_ERROR (poison) in checker; check_call propagates poison silently
+- 07-03: Module caching via loaded_modules Table keyed by resolved path (prevents re-execution)
+- 07-03: Circular import detection via loading_stack array with formatted dependency chain in error message
+- 07-03: File extension fallback: try as-is, then .pe, then .poodle for module resolution
 
 ### Pending Todos
 
@@ -150,5 +156,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-02-PLAN.md
+Stopped at: Completed 07-03-PLAN.md
 Resume file: None

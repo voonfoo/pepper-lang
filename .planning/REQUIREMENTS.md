@@ -50,7 +50,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **IO-01**: `bark()` prints any type to stdout with automatic string conversion
 - [x] **IO-02**: Input function reads a line from stdin and returns `str`
 - [x] **IO-03**: String interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
-- [ ] **IO-04**: Module system with `retrieve` for importing other Pepper files (file-based modules)
+- [x] **IO-04**: Module system with `retrieve` for importing other Pepper files (file-based modules)
 - [ ] **IO-05**: Standard library modules: `math` (abs, min, max, pow), `str` (utilities), `io` (file read/write)
 
 ### Developer Experience
@@ -134,7 +134,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | IO-01 | Phase 4 | Complete |
 | IO-02 | Phase 7 | Complete |
 | IO-03 | Phase 6 | Complete |
-| IO-04 | Phase 7 | Pending |
+| IO-04 | Phase 7 | Complete |
 | IO-05 | Phase 7 | Pending |
 | DX-01 | Phase 7 | Complete |
 | DX-02 | Phase 4 | Complete |
@@ -148,4 +148,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-02-24*
-*Last updated: 2026-02-24 after roadmap creation*
+*Last updated: 2026-02-25 after 07-03 plan completion*
