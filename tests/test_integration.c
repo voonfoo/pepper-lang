@@ -4,6 +4,7 @@
 #include "compiler/compiler.h"
 #include "vm/vm.h"
 #include "vm/object.h"
+#include "stdlib/stdlib.h"
 #include "common/arena.h"
 
 #include <stdio.h>
@@ -79,6 +80,7 @@ static InterpretResult run_program(const char* source) {
     /* Execute (with stdout capture) */
     VM vm;
     vm_init(&vm);
+    register_builtin_natives(&vm);
 
     capture_start();
     InterpretResult result = vm_interpret(&vm, comp.function, source, "test.poodle");
@@ -1096,6 +1098,45 @@ void test_fn_type_higher_order(void) {
     TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
 }
 
+/* ========== IO-02: input() built-in ========== */
+
+/* Helper: check if a program type-checks successfully (returns true) or fails (false). */
+static bool type_checks_ok(const char* source) {
+    Arena arena = arena_create(1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        arena_destroy(&arena);
+        return false;
+    }
+    CheckResult cr = check(pr.program, source, &arena);
+    arena_destroy(&arena);
+    return !cr.had_error;
+}
+
+void test_input_checker_accepts_str(void) {
+    /* input("Enter: ") should type-check successfully */
+    bool ok = type_checks_ok("let name: str = input(\"Enter name: \")\nbark(name)\n");
+    TEST_ASSERT_TRUE_MESSAGE(ok, "input(str) should type-check successfully");
+}
+
+void test_input_checker_rejects_int(void) {
+    /* input(42) should produce a type error */
+    bool ok = type_checks_ok("let name: str = input(42)\n");
+    TEST_ASSERT_FALSE_MESSAGE(ok, "input(int) should produce a type error");
+}
+
+void test_input_checker_rejects_no_args(void) {
+    /* input() with no arguments should produce a type error */
+    bool ok = type_checks_ok("let name: str = input()\n");
+    TEST_ASSERT_FALSE_MESSAGE(ok, "input() with no args should produce an error");
+}
+
+void test_input_returns_str_type(void) {
+    /* The return value of input() should be str, so assigning to int should fail */
+    bool ok = type_checks_ok("let x: int = input(\"prompt\")\n");
+    TEST_ASSERT_FALSE_MESSAGE(ok, "input() return type (str) assigned to int should fail");
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1260,6 +1301,12 @@ int main(void) {
     /* First-class function types E2E */
     RUN_TEST(test_fn_type_make_adder);
     RUN_TEST(test_fn_type_higher_order);
+
+    /* IO-02: input() built-in */
+    RUN_TEST(test_input_checker_accepts_str);
+    RUN_TEST(test_input_checker_rejects_int);
+    RUN_TEST(test_input_checker_rejects_no_args);
+    RUN_TEST(test_input_returns_str_type);
 
     return UNITY_END();
 }

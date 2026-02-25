@@ -384,6 +384,21 @@ static void register_builtin_bark(Checker* c) {
     table_set(&c->functions, "bark", 4, sig);
 }
 
+static void register_builtin_input(Checker* c) {
+    FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+    sig->name = "input";
+    sig->name_len = 5;
+    sig->param_types = arena_new(c->arena, PepperType, 1);
+    sig->param_types[0] = TYPE_STR_VAL;
+    sig->param_count = 1;
+    sig->return_type = TYPE_STR_VAL;
+    sig->accepts_any = false;
+    sig->decl_line = 0;
+    sig->decl_column = 0;
+
+    table_set(&c->functions, "input", 5, sig);
+}
+
 static FunctionSignature* lookup_function(Checker* c, const char* name,
                                           int name_len) {
     void* val = table_get(&c->functions, name, name_len);
@@ -1652,6 +1667,9 @@ static PepperType check_program(Checker* c, ASTNode* node) {
 
     /* Register built-in: bark() accepts any type, returns void */
     register_builtin_bark(c);
+
+    /* Register built-in: input(str) -> str */
+    register_builtin_input(c);
 
     /* Pass 2: Type-check all statements (including function bodies) */
     for (int i = 0; i < node->program.stmt_count; i++) {

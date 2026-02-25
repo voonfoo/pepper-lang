@@ -2,6 +2,7 @@
 #include "compiler/opcode.h"
 #include "common/memory.h"
 #include "common/strings.h"
+#include "diagnostic/diagnostic.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -46,80 +47,38 @@ static Value peek(VM* vm, int distance) {
 
 /* --- Runtime error reporting --- */
 
-/* Walk source string to find the Nth line (1-based). Returns pointer to start of line. */
-static const char* find_source_line(const char* source, int target_line) {
-    if (source == NULL) return NULL;
-    const char* ptr = source;
-    int current_line = 1;
-    while (current_line < target_line && *ptr != '\0') {
-        if (*ptr == '\n') {
-            current_line++;
-        }
-        ptr++;
-    }
-    return (current_line == target_line) ? ptr : NULL;
-}
-
-/* Find the length of a line (up to newline or end of string). */
-static int line_length(const char* line_start) {
-    if (line_start == NULL) return 0;
-    const char* end = line_start;
-    while (*end != '\0' && *end != '\n' && *end != '\r') {
-        end++;
-    }
-    return (int)(end - line_start);
-}
-
-/* Count digits in a number for alignment. */
-static int count_digits(int n) {
-    if (n <= 0) return 1;
-    int digits = 0;
-    while (n > 0) { digits++; n /= 10; }
-    return digits;
-}
-
 static void runtime_error(VM* vm, const char* format, ...) {
     CallFrame* frame = &vm->frames[vm->frame_count - 1];
     int offset = (int)(frame->ip - frame->chunk->code - 1);
     int line = frame->chunk->lines[offset];
     int col = frame->chunk->columns[offset];
 
-    /* Print error message */
-    fprintf(stderr, "runtime error: ");
+    /* Format the error message into a temporary buffer */
+    char msg_buf[512];
     va_list args;
     va_start(args, format);
-    vfprintf(stderr, format, args);
+    vsnprintf(msg_buf, sizeof(msg_buf), format, args);
     va_end(args);
-    fprintf(stderr, "\n");
 
-    /* Source location with file path */
+    /* Use the diagnostic module for formatted output */
     const char* fpath = frame->file_path ? frame->file_path : "<unknown>";
-    fprintf(stderr, " --> %s:%d:%d\n", fpath, line, col);
-
-    /* Source snippet with caret pointing */
     const char* src = frame->source;
-    if (src != NULL) {
-        const char* line_start = find_source_line(src, line);
-        if (line_start != NULL) {
-            int len = line_length(line_start);
-            int digits = count_digits(line);
 
-            /* Gutter line */
-            fprintf(stderr, "%*s|\n", digits + 1, "");
+    Diagnostic diag;
+    diag.level = DIAG_ERROR;
+    diag.message = msg_buf;
+    diag.suggestion = NULL;
+    diag.line = line;
+    diag.column = col;
+    diag.length = 0;
 
-            /* Source line */
-            fprintf(stderr, "%d | %.*s\n", line, len, line_start);
-
-            /* Caret line */
-            fprintf(stderr, "%*s|", digits + 1, "");
-            for (int i = 0; i < col; i++) {
-                fputc(' ', stderr);
-            }
-            fprintf(stderr, "^\n");
-        }
+    char diag_buf[2048];
+    int written = format_diagnostic(&diag, src, fpath, diag_buf, (int)sizeof(diag_buf));
+    if (written > 0) {
+        fprintf(stderr, "%s", diag_buf);
     }
 
-    /* Stack trace */
+    /* Stack trace (appended after the formatted diagnostic) */
     for (int i = vm->frame_count - 1; i >= 0; i--) {
         CallFrame* f = &vm->frames[i];
         int off = (int)(f->ip - f->chunk->code - 1);
@@ -675,6 +634,20 @@ static InterpretResult run(VM* vm) {
             case OP_SET_LOCAL: {
                 uint8_t slot = READ_BYTE();
                 frame->slots[slot] = peek(vm, 0);
+                break;
+            }
+
+            case OP_GET_GLOBAL: {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+                void* val = table_get(&vm->globals, name->chars, name->length);
+                if (val == NULL) {
+                    runtime_error(vm, "Ruh-roh! Undefined variable '%s', pup!", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                /* The value in globals is an Obj pointer (e.g., ObjNative*). */
+                if (!push(vm, OBJ_VAL((Obj*)val))) return INTERPRET_RUNTIME_ERROR;
                 break;
             }
 

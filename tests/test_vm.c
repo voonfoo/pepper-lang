@@ -4,6 +4,7 @@
 #include "compiler/chunk.h"
 #include "vm/value.h"
 #include "vm/object.h"
+#include "stdlib/stdlib.h"
 #include "common/strings.h"
 #include <string.h>
 #include <stdint.h>
@@ -1089,6 +1090,71 @@ void test_vm_stack_overflow_frames(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
 }
 
+/* ========== Phase 7 Plan 01: ObjNative dispatch ========== */
+
+/* A simple native function for testing: returns INT_VAL(99) */
+static Value test_native_return_99(VM* test_vm, int arg_count, Value* args) {
+    (void)test_vm; (void)arg_count; (void)args;
+    return INT_VAL(99);
+}
+
+void test_vm_native_call_dispatch(void) {
+    /* Register a test-only native that returns 99, then call it. */
+    define_native(&vm, "test_fn", test_native_return_99, 0);
+
+    /* Script: OP_GET_GLOBAL("test_fn"), OP_CALL(0), OP_FALSE, OP_RETURN */
+    Chunk script_chunk;
+    chunk_init(&script_chunk);
+
+    ObjString* name = copy_string("test_fn", 7);
+    int name_idx = chunk_add_constant(&script_chunk, OBJ_VAL(name));
+    chunk_write(&script_chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&script_chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&script_chunk, OP_CALL, 1, 0);
+    chunk_write(&script_chunk, 0, 1, 0);  /* 0 args */
+    chunk_write(&script_chunk, OP_FALSE, 1, 0);  /* void sentinel */
+    chunk_write(&script_chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = run_chunk(&vm, &script_chunk, "test_fn()", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_EQUAL_INT64(99, AS_INT(vm.stack[0]));
+}
+
+void test_vm_native_wrong_arity(void) {
+    /* Register a native with arity 0, call with 1 arg -> runtime error. */
+    define_native(&vm, "no_args", test_native_return_99, 0);
+
+    Chunk script_chunk;
+    chunk_init(&script_chunk);
+
+    ObjString* name = copy_string("no_args", 7);
+    int name_idx = chunk_add_constant(&script_chunk, OBJ_VAL(name));
+    chunk_write(&script_chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&script_chunk, (uint8_t)name_idx, 1, 0);
+    emit_constant(&script_chunk, INT_VAL(42), 1);  /* push extra arg */
+    chunk_write(&script_chunk, OP_CALL, 1, 0);
+    chunk_write(&script_chunk, 1, 1, 0);  /* 1 arg (mismatch!) */
+    chunk_write(&script_chunk, OP_FALSE, 1, 0);
+    chunk_write(&script_chunk, OP_RETURN, 1, 0);
+
+    InterpretResult result = run_chunk(&vm, &script_chunk, "no_args(42)", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+}
+
+void test_vm_input_registered(void) {
+    /* After register_builtin_natives(), "input" should exist in vm.globals. */
+    register_builtin_natives(&vm);
+
+    void* val = table_get(&vm.globals, "input", 5);
+    TEST_ASSERT_NOT_NULL(val);
+
+    /* It should be an ObjNative. */
+    ObjNative* native = (ObjNative*)val;
+    TEST_ASSERT_EQUAL_INT(OBJ_NATIVE, native->obj.type);
+    TEST_ASSERT_EQUAL_INT(1, native->arity);
+    TEST_ASSERT_EQUAL_STRING("input", native->name);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1177,6 +1243,11 @@ int main(void) {
     RUN_TEST(test_vm_call_void_return);
     RUN_TEST(test_vm_call_not_function);
     RUN_TEST(test_vm_stack_overflow_frames);
+
+    /* Phase 7 Plan 01: ObjNative dispatch */
+    RUN_TEST(test_vm_native_call_dispatch);
+    RUN_TEST(test_vm_native_wrong_arity);
+    RUN_TEST(test_vm_input_registered);
 
     return UNITY_END();
 }

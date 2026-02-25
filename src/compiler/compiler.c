@@ -292,6 +292,11 @@ static int resolve_upvalue(Compiler* c, Token* name) {
     return -1;
 }
 
+/* Check if identifier is a known native built-in function (registered in VM globals). */
+static bool is_native_builtin(const char* name, int length) {
+    return (length == 5 && memcmp(name, "input", 5) == 0);
+}
+
 static void emit_identifier(Compiler* c, ASTNode* node) {
     Token name = node->identifier.name;
     int slot = resolve_local(c, &name);
@@ -303,6 +308,14 @@ static void emit_identifier(Compiler* c, ASTNode* node) {
     int upvalue = resolve_upvalue(c, &name);
     if (upvalue != -1) {
         emit_bytes(c, OP_GET_UPVALUE, (uint8_t)upvalue, node->line, node->column);
+        return;
+    }
+
+    /* Check if this is a native built-in function (stored in VM globals). */
+    if (is_native_builtin(name.start, name.length)) {
+        ObjString* str = copy_string(name.start, name.length);
+        int idx = chunk_add_constant(current_chunk(c), OBJ_VAL(str));
+        emit_bytes(c, OP_GET_GLOBAL, (uint8_t)idx, node->line, node->column);
         return;
     }
 

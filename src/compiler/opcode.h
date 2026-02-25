@@ -38,6 +38,7 @@ typedef enum {
     /* Variables */
     OP_GET_LOCAL,       /* Push local variable: [opcode][slot] */
     OP_SET_LOCAL,       /* Store to local variable: [opcode][slot] */
+    OP_GET_GLOBAL,      /* Push global by name: [opcode][name_constant] */
 
     /* Control flow */
     OP_JUMP,            /* Unconditional jump: [opcode][hi][lo] */
