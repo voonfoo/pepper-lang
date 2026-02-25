@@ -1143,9 +1143,19 @@ static PepperType check_call(Checker* c, ASTNode* node) {
     FunctionSignature* sig = lookup_function(c, fn_name, fn_name_len);
 
     /* If not found in function registry, check if it's a variable with
-     * TYPE_FUNCTION type (first-class function / closure) */
+     * TYPE_FUNCTION type (first-class function / closure) or TYPE_ERROR
+     * (imported name whose type is resolved at runtime) */
     if (sig == NULL) {
         Symbol* sym = symtable_lookup(&c->symbols, fn_name, fn_name_len);
+        /* Poison propagation: imported names (TYPE_ERROR) should silently
+         * propagate without reporting "undefined function" errors */
+        if (sym != NULL && sym->type.kind == TYPE_ERROR) {
+            /* Still check arguments for internal errors */
+            for (int i = 0; i < node->call.arg_count; i++) {
+                check_node(c, node->call.args[i], NULL);
+            }
+            return TYPE_ERROR_VAL;
+        }
         if (sym != NULL && sym->type.kind == TYPE_FUNCTION) {
             /* Call through a function-typed variable */
             const PepperType* ft = &sym->type;
@@ -1687,6 +1697,46 @@ static PepperType check_grouping(Checker* c, ASTNode* node) {
     return check_node(c, node->grouping.expr, NULL);
 }
 
+/* ---------- Retrieve (import) type checking ---------- */
+
+/* Known standard library modules and their exported names. */
+static bool is_stdlib_module(const char* name, int len) {
+    return (len == 4 && memcmp(name, "math", 4) == 0) ||
+           (len == 3 && memcmp(name, "str", 3) == 0) ||
+           (len == 2 && memcmp(name, "io", 2) == 0);
+}
+
+static PepperType check_retrieve(Checker* c, ASTNode* node) {
+    /* Extract module path (strip quotes from string token) */
+    Token path_tok = node->retrieve.path;
+    const char* path = path_tok.start + 1; /* skip opening quote */
+    int path_len = path_tok.length - 2;    /* strip both quotes */
+
+    bool is_stdlib = is_stdlib_module(path, path_len);
+
+    /* For stdlib modules, we could validate names here.
+     * For now, just register all imported names. Actual member validation
+     * will happen at runtime when Plan 04 registers stdlib modules. */
+
+    /* Register each imported name in the current scope */
+    for (int i = 0; i < node->retrieve.name_count; i++) {
+        Token name = node->retrieve.names[i];
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
+        /* For file imports and not-yet-registered stdlib, use TYPE_ERROR (poison)
+         * to suppress further type errors until runtime resolves the actual type.
+         * This is the simplest approach: imported names won't cause cascading errors. */
+        sym->type = TYPE_ERROR_VAL;
+        sym->is_mutable = false;
+        sym->decl_line = name.line;
+        sym->decl_column = name.column;
+        symtable_define(&c->symbols, name.start, name.length, sym);
+    }
+
+    (void)is_stdlib; /* Will be used for member validation when stdlib is registered */
+
+    return TYPE_VOID_VAL;
+}
+
 /* ---------- Main dispatch ---------- */
 
 static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
@@ -1712,6 +1762,7 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
         case NODE_RETURN:          return check_return(c, node);
         case NODE_FSTRING:         return check_fstring(c, node);
         case NODE_BREED_DEF:       return check_breed_def(c, node);
+        case NODE_RETRIEVE:        return check_retrieve(c, node);
 
         /* Loop control: sit (break) and stay (continue) */
         case NODE_BREAK:

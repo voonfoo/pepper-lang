@@ -79,6 +79,9 @@ typedef enum {
     OP_GET_PROPERTY,    /* Get instance field: [opcode][name_constant] */
     OP_SET_PROPERTY,    /* Set instance field: [opcode][name_constant] */
     OP_METHOD,          /* Bind method to class: [opcode][name_constant] */
+
+    /* Module imports */
+    OP_IMPORT,          /* Import from module: [opcode][path_constant][name_count][name1_constant]...[nameN_constant] */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

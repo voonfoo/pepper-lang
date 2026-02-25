@@ -2,9 +2,15 @@
 #include "compiler/opcode.h"
 #include "common/memory.h"
 #include "common/strings.h"
+#include "common/arena.h"
 #include "diagnostic/diagnostic.h"
+#include "parser/parser.h"
+#include "checker/checker.h"
+#include "compiler/compiler.h"
+#include "stdlib/stdlib.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <inttypes.h>
@@ -13,6 +19,11 @@
 static void runtime_error(VM* vm, const char* format, ...);
 static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult run(VM* vm);
+static bool vm_is_stdlib_module(const char* name);
+static InterpretResult load_user_module(VM* vm, const char* importer_path,
+                                        const char* module_path_raw,
+                                        const char** names, int name_count);
 
 /* --- Stack operations --- */
 
@@ -1116,6 +1127,48 @@ static InterpretResult run(VM* vm) {
                 break;
             }
 
+            case OP_IMPORT: {
+                uint8_t path_idx = READ_BYTE();
+                uint8_t import_name_count = READ_BYTE();
+                Value path_val = ARRAY_GET(frame->chunk->constants, Value, path_idx);
+                ObjString* path_str = AS_STRING(path_val);
+
+                /* Read name constants */
+                const char* import_names[256];
+                for (int i = 0; i < import_name_count; i++) {
+                    uint8_t name_idx = READ_BYTE();
+                    Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                    import_names[i] = AS_STRING(name_val)->chars;
+                }
+
+                if (vm_is_stdlib_module(path_str->chars)) {
+                    /* Standard library module: look up names in VM globals.
+                     * Plan 04 will register stdlib functions there.
+                     * For now, produce an error if the stdlib module isn't registered yet. */
+                    for (int i = 0; i < import_name_count; i++) {
+                        void* val = table_get(&vm->globals, import_names[i],
+                                              (int)strlen(import_names[i]));
+                        if (val == NULL) {
+                            runtime_error(vm, "Ruh-roh! Standard library module '%s' "
+                                          "has no member '%s' -- it may not be registered yet, pup!",
+                                          path_str->chars, import_names[i]);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                        if (!push(vm, OBJ_VAL((Obj*)val))) return INTERPRET_RUNTIME_ERROR;
+                    }
+                } else {
+                    /* File-based module import */
+                    InterpretResult mod_result = load_user_module(
+                        vm, frame->file_path, path_str->chars,
+                        import_names, import_name_count);
+                    if (mod_result != INTERPRET_OK) {
+                        return mod_result;
+                    }
+                    /* load_user_module pushed the values onto the stack */
+                }
+                break;
+            }
+
             default: {
                 runtime_error(vm, "Ruh-roh! Unknown opcode %d -- bad instruction, pup!", instruction);
                 return INTERPRET_RUNTIME_ERROR;
@@ -1130,12 +1183,349 @@ static InterpretResult run(VM* vm) {
 
 /* --- Public API --- */
 
+/* --- Module system helpers --- */
+
+/* Check if a module path refers to a standard library module. */
+static bool vm_is_stdlib_module(const char* name) {
+    return (strcmp(name, "math") == 0) ||
+           (strcmp(name, "str") == 0) ||
+           (strcmp(name, "io") == 0);
+}
+
+/* Resolve a module path relative to the importing file's directory.
+ * Writes the resolved path into 'resolved' (up to resolved_size bytes).
+ * Returns true on success. */
+static bool resolve_module_path(const char* importer_path, const char* module_path,
+                                char* resolved, int resolved_size) {
+    if (importer_path == NULL) {
+        /* No importer path -- use module_path as-is */
+        int len = (int)strlen(module_path);
+        if (len >= resolved_size) return false;
+        memcpy(resolved, module_path, (size_t)len + 1);
+        return true;
+    }
+
+    /* Find the last directory separator in the importer path */
+    const char* last_sep = NULL;
+    for (const char* p = importer_path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') last_sep = p;
+    }
+
+    if (last_sep == NULL) {
+        /* Importer is in current directory */
+        int len = (int)strlen(module_path);
+        if (len >= resolved_size) return false;
+        memcpy(resolved, module_path, (size_t)len + 1);
+    } else {
+        /* Concatenate importer's directory + module_path */
+        int dir_len = (int)(last_sep - importer_path) + 1; /* include the separator */
+        int mod_len = (int)strlen(module_path);
+        /* Skip "./" prefix in module_path if present */
+        const char* mod_start = module_path;
+        int mod_start_len = mod_len;
+        if (mod_len >= 2 && module_path[0] == '.' && (module_path[1] == '/' || module_path[1] == '\\')) {
+            mod_start = module_path + 2;
+            mod_start_len = mod_len - 2;
+        }
+        if (dir_len + mod_start_len >= resolved_size) return false;
+        memcpy(resolved, importer_path, (size_t)dir_len);
+        memcpy(resolved + dir_len, mod_start, (size_t)mod_start_len);
+        resolved[dir_len + mod_start_len] = '\0';
+    }
+
+    /* Normalize backslashes to forward slashes */
+    for (char* p = resolved; *p != '\0'; p++) {
+        if (*p == '\\') *p = '/';
+    }
+
+    return true;
+}
+
+/* Read a file into a malloc'd null-terminated buffer. Returns NULL on failure. */
+static char* vm_read_file(const char* path) {
+    FILE* file = fopen(path, "rb");
+    if (file == NULL) return NULL;
+
+    fseek(file, 0L, SEEK_END);
+    long file_size = ftell(file);
+    fseek(file, 0L, SEEK_SET);
+
+    if (file_size < 0) {
+        fclose(file);
+        return NULL;
+    }
+
+    char* buffer = (char*)malloc((size_t)file_size + 1);
+    if (buffer == NULL) {
+        fclose(file);
+        return NULL;
+    }
+
+    size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
+    buffer[bytes_read] = '\0';
+    fclose(file);
+
+    return buffer;
+}
+
+/* Try to open a file with extension fallback.
+ * If path doesn't exist as-is and doesn't end with .pe or .poodle,
+ * try appending .pe then .poodle.
+ * Returns the resolved path (static buffer) or NULL. */
+static const char* try_open_module_file(const char* path) {
+    static char path_buf[1024];
+
+    /* Try as-is first */
+    FILE* f = fopen(path, "rb");
+    if (f != NULL) {
+        fclose(f);
+        int len = (int)strlen(path);
+        if (len >= (int)sizeof(path_buf)) return NULL;
+        memcpy(path_buf, path, (size_t)len + 1);
+        return path_buf;
+    }
+
+    /* Check if it already has an extension */
+    const char* dot = strrchr(path, '.');
+    const char* sep = strrchr(path, '/');
+    if (dot != NULL && (sep == NULL || dot > sep)) {
+        /* Has an extension but file not found */
+        return NULL;
+    }
+
+    /* Try .pe */
+    int len = (int)strlen(path);
+    if (len + 3 >= (int)sizeof(path_buf)) return NULL;
+    memcpy(path_buf, path, (size_t)len);
+    memcpy(path_buf + len, ".pe", 4);
+    f = fopen(path_buf, "rb");
+    if (f != NULL) {
+        fclose(f);
+        return path_buf;
+    }
+
+    /* Try .poodle */
+    if (len + 7 >= (int)sizeof(path_buf)) return NULL;
+    memcpy(path_buf + len, ".poodle", 8);
+    f = fopen(path_buf, "rb");
+    if (f != NULL) {
+        fclose(f);
+        return path_buf;
+    }
+
+    return NULL;
+}
+
+/* Load and execute a user module file. Pushes imported values onto the caller VM's stack.
+ * Uses a fresh temporary VM for execution, then extracts exported values by walking
+ * the module's AST to map top-level declaration names to stack slot indices.
+ * Returns INTERPRET_OK on success, error result on failure. */
+static InterpretResult load_user_module(VM* vm, const char* importer_path,
+                                        const char* module_path_raw,
+                                        const char** names, int name_count) {
+    char resolved[1024];
+
+    /* Resolve relative path */
+    if (!resolve_module_path(importer_path, module_path_raw, resolved, (int)sizeof(resolved))) {
+        runtime_error(vm, "Ruh-roh! Module path too long: '%s'", module_path_raw);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Try to find the file (with extension fallback) */
+    const char* actual_path = try_open_module_file(resolved);
+    if (actual_path == NULL) {
+        runtime_error(vm, "Ruh-roh! Cannot find module file '%s', pup!", resolved);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Check for circular imports */
+    for (int i = 0; i < vm->loading_stack_count; i++) {
+        if (strcmp(vm->loading_stack[i], actual_path) == 0) {
+            /* Build circular dependency chain */
+            char chain[2048];
+            int pos = 0;
+            for (int j = i; j < vm->loading_stack_count; j++) {
+                pos += snprintf(chain + pos, sizeof(chain) - (size_t)pos, "%s -> ", vm->loading_stack[j]);
+            }
+            snprintf(chain + pos, sizeof(chain) - (size_t)pos, "%s", actual_path);
+            runtime_error(vm, "Ruh-roh! Circular import detected: %s", chain);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+    }
+
+    /* Check cache */
+    void* cached = table_get(&vm->loaded_modules, actual_path, (int)strlen(actual_path));
+    if (cached != NULL) {
+        /* Module already loaded -- extract requested names from cached globals */
+        Table* mod_globals = (Table*)cached;
+        for (int i = 0; i < name_count; i++) {
+            void* val_ptr = table_get(mod_globals, names[i], (int)strlen(names[i]));
+            if (val_ptr == NULL) {
+                runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
+                              module_path_raw, names[i]);
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            if (!push(vm, *(Value*)val_ptr)) return INTERPRET_RUNTIME_ERROR;
+        }
+        return INTERPRET_OK;
+    }
+
+    /* Read the module file */
+    char* source = vm_read_file(actual_path);
+    if (source == NULL) {
+        runtime_error(vm, "Ruh-roh! Cannot read module file '%s', pup!", actual_path);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Push onto loading stack for circular detection */
+    if (vm->loading_stack_count >= MAX_LOADING_DEPTH) {
+        runtime_error(vm, "Ruh-roh! Module import depth too deep, pup!");
+        free(source);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+    char* loading_path = (char*)malloc(strlen(actual_path) + 1);
+    strcpy(loading_path, actual_path);
+    vm->loading_stack[vm->loading_stack_count++] = loading_path;
+
+    /* Parse -- keep arena alive so we can walk the AST for export names */
+    Arena arena = arena_create(1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        runtime_error(vm, "Ruh-roh! Parse error in module '%s', pup!", actual_path);
+        arena_destroy(&arena);
+        free(source);
+        vm->loading_stack_count--;
+        free(loading_path);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Type check */
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        runtime_error(vm, "Ruh-roh! Type error in module '%s', pup!", actual_path);
+        arena_destroy(&arena);
+        free(source);
+        vm->loading_stack_count--;
+        free(loading_path);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Compile */
+    CompileResult comp = compile(pr.program, source);
+    if (comp.had_error) {
+        runtime_error(vm, "Ruh-roh! Compile error in module '%s', pup!", actual_path);
+        arena_destroy(&arena);
+        free(source);
+        vm->loading_stack_count--;
+        free(loading_path);
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* Execute the module in a fresh temporary VM.
+     * This avoids corrupting the caller's execution state.
+     * The intern table is global (shared automatically). */
+    VM mod_vm;
+    vm_init(&mod_vm);
+    /* Share the loading stack for circular detection in nested imports */
+    mod_vm.loading_stack_count = vm->loading_stack_count;
+    for (int i = 0; i < vm->loading_stack_count; i++) {
+        mod_vm.loading_stack[i] = vm->loading_stack[i];
+    }
+    register_builtin_natives(&mod_vm);
+
+    InterpretResult result = vm_interpret(&mod_vm, comp.function, source, actual_path);
+
+    /* Pop loading stack */
+    vm->loading_stack_count--;
+    free(loading_path);
+
+    if (result != INTERPRET_OK) {
+        vm_free(&mod_vm);
+        arena_destroy(&arena);
+        free(source);
+        return result;
+    }
+
+    /* Build export table by walking the module's AST.
+     * The compiler assigns local slots sequentially for top-level declarations.
+     * After vm_interpret returns, the module's locals remain on mod_vm.stack. */
+    Table* exports = (Table*)malloc(sizeof(Table));
+    table_init(exports);
+
+    ASTNode* program = pr.program;
+    int slot = 0;
+    for (int i = 0; i < program->program.stmt_count; i++) {
+        ASTNode* stmt = program->program.stmts[i];
+        if (stmt == NULL) continue;
+
+        if (stmt->type == NODE_LET_DECL || stmt->type == NODE_MUT_DECL) {
+            Value* heap_val = (Value*)malloc(sizeof(Value));
+            *heap_val = mod_vm.stack[slot];
+            table_set(exports, stmt->var_decl.name.start,
+                      stmt->var_decl.name.length, heap_val);
+            slot++;
+        } else if (stmt->type == NODE_FN_DEF) {
+            Value* heap_val = (Value*)malloc(sizeof(Value));
+            *heap_val = mod_vm.stack[slot];
+            table_set(exports, stmt->fn_def.name.start,
+                      stmt->fn_def.name.length, heap_val);
+            slot++;
+        } else if (stmt->type == NODE_BREED_DEF) {
+            Value* heap_val = (Value*)malloc(sizeof(Value));
+            *heap_val = mod_vm.stack[slot];
+            table_set(exports, stmt->breed_def.name.start,
+                      stmt->breed_def.name.length, heap_val);
+            /* Breed uses 1 slot for class, plus 1 slot per method closure */
+            int method_count = 0;
+            for (int j = 0; j < stmt->breed_def.member_count; j++) {
+                if (stmt->breed_def.members[j]->type == NODE_FN_DEF) method_count++;
+            }
+            slot += 1 + method_count;
+        } else if (stmt->type == NODE_RETRIEVE) {
+            /* Imported names occupy slots */
+            slot += stmt->retrieve.name_count;
+        }
+        /* Expression statements use OP_POP -- no persistent slot */
+    }
+
+    /* Cache the module exports for future imports */
+    ObjString* cache_key = copy_string(actual_path, (int)strlen(actual_path));
+    table_set(&vm->loaded_modules, cache_key->chars, cache_key->length, exports);
+
+    /* Extract requested names and push onto caller VM's stack */
+    for (int i = 0; i < name_count; i++) {
+        void* val_ptr = table_get(exports, names[i], (int)strlen(names[i]));
+        if (val_ptr == NULL) {
+            runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
+                          module_path_raw, names[i]);
+            vm_free(&mod_vm);
+            arena_destroy(&arena);
+            free(source);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (!push(vm, *(Value*)val_ptr)) {
+            vm_free(&mod_vm);
+            arena_destroy(&arena);
+            free(source);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+    }
+
+    vm_free(&mod_vm);
+    arena_destroy(&arena);
+    free(source);
+
+    return INTERPRET_OK;
+}
+
 void vm_init(VM* vm) {
     memset(vm, 0, sizeof(VM));
     vm->stack_top = vm->stack;
     vm->frame_count = 0;
     table_init(&vm->globals);
     table_init(&vm->strings);
+    table_init(&vm->loaded_modules);
+    vm->loading_stack_count = 0;
     vm->open_upvalues = NULL;
     vm->objects = NULL;
     vm->object_count = 0;
@@ -1159,6 +1549,29 @@ void vm_free(VM* vm) {
     table_free(&vm->globals);
     table_free(&vm->strings);
 
+    /* Free cached module export tables and their Value* entries */
+    if (vm->loaded_modules.entries != NULL) {
+        for (int i = 0; i < vm->loaded_modules.capacity; i++) {
+            Entry* entry = &vm->loaded_modules.entries[i];
+            if (entry->is_occupied && entry->value != NULL) {
+                Table* mod_table = (Table*)entry->value;
+                /* Free each malloc'd Value* stored in the module's export table */
+                if (mod_table->entries != NULL) {
+                    for (int j = 0; j < mod_table->capacity; j++) {
+                        Entry* mod_entry = &mod_table->entries[j];
+                        if (mod_entry->is_occupied && mod_entry->value != NULL) {
+                            free(mod_entry->value);
+                        }
+                    }
+                }
+                table_free(mod_table);
+                free(mod_table);
+            }
+        }
+    }
+    table_free(&vm->loaded_modules);
+
+    vm->loading_stack_count = 0;
     vm->stack_top = vm->stack;
     vm->frame_count = 0;
 }

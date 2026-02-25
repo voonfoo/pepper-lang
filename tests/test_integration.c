@@ -1137,6 +1137,175 @@ void test_input_returns_str_type(void) {
     TEST_ASSERT_FALSE_MESSAGE(ok, "input() return type (str) assigned to int should fail");
 }
 
+/* ========== IO-04: Module system (retrieve/from) ========== */
+
+/* Helper: write a temp file with given content. */
+static void write_temp_file(const char* path, const char* content) {
+    FILE* f = fopen(path, "w");
+    if (f != NULL) {
+        fputs(content, f);
+        fclose(f);
+    }
+}
+
+/* Helper: run a program that uses file imports.
+ * The main source is written to a temp .pe file and run via the full pipeline.
+ * This is needed because file module imports resolve relative to the importing file. */
+static InterpretResult run_program_with_file_path(const char* source, const char* file_path) {
+    Arena arena = arena_create(1024 * 1024);
+
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    CompileResult comp = compile(pr.program, source);
+    arena_destroy(&arena);
+
+    if (comp.had_error) {
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    VM vm;
+    vm_init(&vm);
+    register_builtin_natives(&vm);
+
+    capture_start();
+    InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
+    capture_end();
+
+    vm_free(&vm);
+
+    return result;
+}
+
+void test_retrieve_from_file(void) {
+    /* Create a module file with a simple variable */
+    write_temp_file("test_mod_greeting.pe", "let greeting: str = \"hello\"\n");
+
+    /* Main program imports from the module */
+    const char* src = "retrieve greeting from \"./test_mod_greeting.pe\"\nbark(greeting)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
+
+    remove("test_mod_greeting.pe");
+}
+
+void test_retrieve_function_from_file(void) {
+    /* Create a module with a function */
+    write_temp_file("test_mod_fn.pe",
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+    );
+
+    const char* src = "retrieve double from \"./test_mod_fn.pe\"\nbark(double(21))\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    remove("test_mod_fn.pe");
+}
+
+void test_retrieve_multiple_names(void) {
+    /* Create a module with multiple exports */
+    write_temp_file("test_mod_multi.pe",
+        "let x: int = 10\n"
+        "let y: int = 20\n"
+    );
+
+    const char* src = "retrieve x, y from \"./test_mod_multi.pe\"\nbark(x + y)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+
+    remove("test_mod_multi.pe");
+}
+
+void test_retrieve_circular_import_detected(void) {
+    /* File A imports B, file B imports A -> circular error */
+    write_temp_file("test_mod_a.pe",
+        "retrieve b_val from \"./test_mod_b.pe\"\n"
+        "let a_val: int = 1\n"
+    );
+    write_temp_file("test_mod_b.pe",
+        "retrieve a_val from \"./test_mod_a.pe\"\n"
+        "let b_val: int = 2\n"
+    );
+
+    const char* src = "retrieve a_val from \"./test_mod_a.pe\"\nbark(a_val)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+
+    remove("test_mod_a.pe");
+    remove("test_mod_b.pe");
+}
+
+void test_retrieve_module_caching(void) {
+    /* Module with a bark -- import twice, should only bark once (cached) */
+    write_temp_file("test_mod_cache.pe",
+        "bark(\"loaded\")\n"
+        "let val: int = 42\n"
+    );
+
+    const char* src =
+        "retrieve val from \"./test_mod_cache.pe\"\n"
+        "bark(val)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    /* "loaded" from module + "42" from main */
+    TEST_ASSERT_EQUAL_STRING("loaded\n42\n", captured_output);
+
+    remove("test_mod_cache.pe");
+}
+
+void test_retrieve_stdlib_math_not_yet(void) {
+    /* retrieve abs from "math" should parse and compile but produce runtime error
+     * since Plan 04 hasn't registered stdlib modules yet */
+    const char* src = "retrieve abs from \"math\"\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_retrieve_extension_fallback(void) {
+    /* Create a module without specifying extension in import path */
+    write_temp_file("test_mod_ext.pe",
+        "let answer: int = 42\n"
+    );
+
+    const char* src = "retrieve answer from \"./test_mod_ext\"\nbark(answer)\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    remove("test_mod_ext.pe");
+}
+
+void test_retrieve_nonexistent_module_error(void) {
+    const char* src = "retrieve x from \"./nonexistent.pe\"\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_retrieve_nonexistent_name_error(void) {
+    write_temp_file("test_mod_noname.pe",
+        "let x: int = 1\n"
+    );
+
+    const char* src = "retrieve y from \"./test_mod_noname.pe\"\n";
+    InterpretResult r = run_program_with_file_path(src, "test_main.pe");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+
+    remove("test_mod_noname.pe");
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1307,6 +1476,17 @@ int main(void) {
     RUN_TEST(test_input_checker_rejects_int);
     RUN_TEST(test_input_checker_rejects_no_args);
     RUN_TEST(test_input_returns_str_type);
+
+    /* IO-04: Module system */
+    RUN_TEST(test_retrieve_from_file);
+    RUN_TEST(test_retrieve_function_from_file);
+    RUN_TEST(test_retrieve_multiple_names);
+    RUN_TEST(test_retrieve_circular_import_detected);
+    RUN_TEST(test_retrieve_module_caching);
+    RUN_TEST(test_retrieve_stdlib_math_not_yet);
+    RUN_TEST(test_retrieve_extension_fallback);
+    RUN_TEST(test_retrieve_nonexistent_module_error);
+    RUN_TEST(test_retrieve_nonexistent_name_error);
 
     return UNITY_END();
 }

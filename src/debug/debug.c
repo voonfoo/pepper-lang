@@ -177,6 +177,15 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return constant_instruction("OP_SET_PROPERTY", chunk, offset);
         case OP_METHOD:
             return constant_instruction("OP_METHOD", chunk, offset);
+        case OP_IMPORT: {
+            /* OP_IMPORT: [opcode][path_idx][name_count][name_idx...] */
+            uint8_t path_idx = chunk->code[offset + 1];
+            uint8_t name_count = chunk->code[offset + 2];
+            fprintf(stderr, "%-16s %4d '", "OP_IMPORT", path_idx);
+            value_print(ARRAY_GET(chunk->constants, Value, path_idx), stderr);
+            fprintf(stderr, "' (%d names)\n", name_count);
+            return offset + 3 + name_count;
+        }
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

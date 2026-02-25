@@ -1158,6 +1158,36 @@ static void emit_expr_stmt(Compiler* c, ASTNode* node) {
     emit_byte(c, OP_POP, node->line, node->column);
 }
 
+/* ---------- Retrieve (import) compilation ---------- */
+
+static void emit_retrieve(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Add the module path string to the constant pool (strip quotes) */
+    Token path_tok = node->retrieve.path;
+    ObjString* path_str = copy_string(path_tok.start + 1, path_tok.length - 2);
+    int path_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(path_str));
+
+    /* Emit OP_IMPORT with path constant, name count, then each name constant */
+    emit_byte(c, OP_IMPORT, line, col);
+    emit_byte(c, (uint8_t)path_idx, line, col);
+    emit_byte(c, (uint8_t)node->retrieve.name_count, line, col);
+
+    for (int i = 0; i < node->retrieve.name_count; i++) {
+        Token name_tok = node->retrieve.names[i];
+        ObjString* name_str = copy_string(name_tok.start, name_tok.length);
+        int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        emit_byte(c, (uint8_t)name_idx, line, col);
+    }
+
+    /* After OP_IMPORT, the VM pushes each imported value onto the stack.
+     * Add each imported name as a local variable (bound to the stack value). */
+    for (int i = 0; i < node->retrieve.name_count; i++) {
+        add_local(c, node->retrieve.names[i], false);
+    }
+}
+
 /* ---------- Main dispatch ---------- */
 
 static void emit_node(Compiler* c, ASTNode* node) {
@@ -1239,6 +1269,11 @@ static void emit_node(Compiler* c, ASTNode* node) {
         /* Property access (non-call context) */
         case NODE_MEMBER:
             emit_get_property(c, node);
+            break;
+
+        /* Module imports */
+        case NODE_RETRIEVE:
+            emit_retrieve(c, node);
             break;
 
         /* Program root */

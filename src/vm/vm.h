@@ -24,6 +24,9 @@ typedef struct {
 
 /* The Pepper Virtual Machine.
  * Note: struct tag 'VM' matches the forward declaration in object.h. */
+/* Maximum depth of module loading stack (circular import detection). */
+#define MAX_LOADING_DEPTH 64
+
 typedef struct VM {
     CallFrame frames[FRAMES_MAX];
     int frame_count;
@@ -38,6 +41,11 @@ typedef struct VM {
     const char* file_path;
     bool debug_mode;        /* When true, print debug diagnostics to stderr */
     int peak_stack_depth;   /* High-water mark for stack depth */
+
+    /* Module system */
+    Table loaded_modules;           /* resolved_path -> module globals (Table*) */
+    const char* loading_stack[MAX_LOADING_DEPTH]; /* Paths being loaded (circular detection) */
+    int loading_stack_count;
 } VM;
 
 /* Result of interpreting bytecode. */
