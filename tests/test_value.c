@@ -2,11 +2,18 @@
 #include "compiler/opcode.h"
 #include "compiler/chunk.h"
 #include "vm/value.h"
+#include "vm/object.h"
+#include "debug/debug.h"
 #include "common/strings.h"
 #include <string.h>
 
-void setUp(void) {}
-void tearDown(void) {}
+void setUp(void) {
+    intern_table_init();
+}
+
+void tearDown(void) {
+    intern_table_free();
+}
 
 /* ========== Chunk tests ========== */
 
@@ -266,6 +273,144 @@ void test_opcode_enum_values_distinct(void) {
     TEST_ASSERT_NOT_EQUAL((int)OP_BARK, (int)OP_POP);
 }
 
+/* ========== ObjString tests ========== */
+
+void test_copy_string_creates_objstring(void) {
+    ObjString* str = copy_string("hello", 5);
+    TEST_ASSERT_NOT_NULL(str);
+    TEST_ASSERT_EQUAL_INT(OBJ_STRING, str->obj.type);
+    TEST_ASSERT_EQUAL_INT(5, str->length);
+    TEST_ASSERT_EQUAL_STRING("hello", str->chars);
+    TEST_ASSERT_EQUAL_INT(1, str->obj.ref_count);
+}
+
+void test_copy_string_interning_returns_same_pointer(void) {
+    ObjString* a = copy_string("hello", 5);
+    ObjString* b = copy_string("hello", 5);
+    /* Interning: same content should return same object */
+    TEST_ASSERT_EQUAL_PTR(a, b);
+    /* Ref count should be 2 (initial 1 + one retain) */
+    TEST_ASSERT_EQUAL_INT(2, a->obj.ref_count);
+}
+
+void test_copy_string_different_content_different_pointer(void) {
+    ObjString* a = copy_string("hello", 5);
+    ObjString* b = copy_string("world", 5);
+    TEST_ASSERT_NOT_EQUAL(a, b);
+}
+
+void test_obj_retain_increments_ref_count(void) {
+    ObjString* str = copy_string("test", 4);
+    TEST_ASSERT_EQUAL_INT(1, str->obj.ref_count);
+    obj_retain((Obj*)str);
+    TEST_ASSERT_EQUAL_INT(2, str->obj.ref_count);
+    obj_retain((Obj*)str);
+    TEST_ASSERT_EQUAL_INT(3, str->obj.ref_count);
+}
+
+void test_obj_release_decrements_ref_count(void) {
+    ObjString* str = copy_string("test", 4);
+    obj_retain((Obj*)str);  /* ref_count = 2 */
+    TEST_ASSERT_EQUAL_INT(2, str->obj.ref_count);
+    obj_release((Obj*)str);  /* ref_count = 1 */
+    TEST_ASSERT_EQUAL_INT(1, str->obj.ref_count);
+    /* Don't release to 0 here -- tearDown handles cleanup */
+}
+
+void test_is_string_macro(void) {
+    ObjString* str = copy_string("hello", 5);
+    Value val = OBJ_VAL(str);
+    TEST_ASSERT_TRUE(IS_STRING(val));
+    TEST_ASSERT_FALSE(IS_STRING(INT_VAL(42)));
+    TEST_ASSERT_FALSE(IS_STRING(BOOL_VAL(true)));
+}
+
+void test_as_string_macro(void) {
+    ObjString* str = copy_string("hello", 5);
+    Value val = OBJ_VAL(str);
+    TEST_ASSERT_EQUAL_PTR(str, AS_STRING(val));
+}
+
+void test_as_cstring_macro(void) {
+    ObjString* str = copy_string("hello", 5);
+    Value val = OBJ_VAL(str);
+    TEST_ASSERT_EQUAL_STRING("hello", AS_CSTRING(val));
+}
+
+void test_values_equal_interned_strings(void) {
+    ObjString* a = copy_string("hello", 5);
+    ObjString* b = copy_string("hello", 5);
+    /* Interned strings: pointer equality optimization */
+    Value va = OBJ_VAL(a);
+    Value vb = OBJ_VAL(b);
+    TEST_ASSERT_TRUE(values_equal(va, vb));
+}
+
+void test_value_to_string_obj_string(void) {
+    ObjString* str = copy_string("woof", 4);
+    StringBuffer buf;
+    string_buffer_init(&buf);
+    value_to_string(OBJ_VAL(str), &buf);
+    const char* result = string_buffer_to_cstr(&buf);
+    TEST_ASSERT_EQUAL_STRING("woof", result);
+    string_buffer_free(&buf);
+}
+
+/* ========== Disassembler tests ========== */
+
+void test_disassemble_simple_instruction_returns_offset_plus_1(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    int next = disassemble_instruction(&chunk, 0);
+    TEST_ASSERT_EQUAL_INT(1, next);
+    chunk_free(&chunk);
+}
+
+void test_disassemble_constant_instruction_returns_offset_plus_2(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    int idx = chunk_add_constant(&chunk, INT_VAL(42));
+    chunk_write(&chunk, OP_CONSTANT, 1, 0);
+    chunk_write(&chunk, (uint8_t)idx, 1, 0);
+    int next = disassemble_instruction(&chunk, 0);
+    TEST_ASSERT_EQUAL_INT(2, next);
+    chunk_free(&chunk);
+}
+
+void test_disassemble_byte_instruction_returns_offset_plus_2(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_GET_LOCAL, 1, 0);
+    chunk_write(&chunk, 3, 1, 0);  /* slot 3 */
+    int next = disassemble_instruction(&chunk, 0);
+    TEST_ASSERT_EQUAL_INT(2, next);
+    chunk_free(&chunk);
+}
+
+void test_disassemble_jump_instruction_returns_offset_plus_3(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    chunk_write(&chunk, OP_JUMP, 1, 0);
+    chunk_write(&chunk, 0, 1, 0);   /* hi byte */
+    chunk_write(&chunk, 10, 1, 0);  /* lo byte */
+    int next = disassemble_instruction(&chunk, 0);
+    TEST_ASSERT_EQUAL_INT(3, next);
+    chunk_free(&chunk);
+}
+
+void test_disassemble_constant_long_returns_offset_plus_3(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    int idx = chunk_add_constant(&chunk, FLOAT_VAL(2.718));
+    chunk_write(&chunk, OP_CONSTANT_LONG, 1, 0);
+    chunk_write(&chunk, (uint8_t)((idx >> 8) & 0xFF), 1, 0);
+    chunk_write(&chunk, (uint8_t)(idx & 0xFF), 1, 0);
+    int next = disassemble_instruction(&chunk, 0);
+    TEST_ASSERT_EQUAL_INT(3, next);
+    chunk_free(&chunk);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -309,6 +454,25 @@ int main(void) {
 
     /* Opcode enum tests */
     RUN_TEST(test_opcode_enum_values_distinct);
+
+    /* ObjString tests */
+    RUN_TEST(test_copy_string_creates_objstring);
+    RUN_TEST(test_copy_string_interning_returns_same_pointer);
+    RUN_TEST(test_copy_string_different_content_different_pointer);
+    RUN_TEST(test_obj_retain_increments_ref_count);
+    RUN_TEST(test_obj_release_decrements_ref_count);
+    RUN_TEST(test_is_string_macro);
+    RUN_TEST(test_as_string_macro);
+    RUN_TEST(test_as_cstring_macro);
+    RUN_TEST(test_values_equal_interned_strings);
+    RUN_TEST(test_value_to_string_obj_string);
+
+    /* Disassembler tests */
+    RUN_TEST(test_disassemble_simple_instruction_returns_offset_plus_1);
+    RUN_TEST(test_disassemble_constant_instruction_returns_offset_plus_2);
+    RUN_TEST(test_disassemble_byte_instruction_returns_offset_plus_2);
+    RUN_TEST(test_disassemble_jump_instruction_returns_offset_plus_3);
+    RUN_TEST(test_disassemble_constant_long_returns_offset_plus_3);
 
     return UNITY_END();
 }

@@ -10,6 +10,8 @@ add_library(pepper_lib STATIC
     checker/checker.c
     compiler/chunk.c
     vm/value.c
+    vm/object.c
+    debug/debug.c
 )
 
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -1,8 +1,17 @@
 #include "vm/value.h"
+#include "vm/object.h"
 #include "common/strings.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+
+static void print_object(Value value, FILE* stream) {
+    switch (OBJ_TYPE(value)) {
+        case OBJ_STRING:
+            fprintf(stream, "%s", AS_CSTRING(value));
+            break;
+    }
+}
 
 void value_print(Value value, FILE* stream) {
     switch (value.type) {
@@ -16,8 +25,7 @@ void value_print(Value value, FILE* stream) {
             fprintf(stream, "%g", AS_FLOAT(value));
             break;
         case VAL_OBJ:
-            /* Object printing handled in object.c; for now just print <obj> */
-            fprintf(stream, "<obj>");
+            print_object(value, stream);
             break;
     }
 }
@@ -55,8 +63,10 @@ void value_to_string(Value value, StringBuffer* buf) {
             string_buffer_append(buf, tmp, len);
             break;
         case VAL_OBJ:
-            /* Object to_string handled in object.c; for now just append <obj> */
-            string_buffer_append(buf, "<obj>", 5);
+            if (OBJ_TYPE(value) == OBJ_STRING) {
+                ObjString* str = AS_STRING(value);
+                string_buffer_append(buf, str->chars, str->length);
+            }
             break;
     }
 }
