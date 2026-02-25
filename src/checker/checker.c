@@ -21,6 +21,7 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_VOID:  return "void";
         case TYPE_ERROR: return "<error>";
         case TYPE_ARRAY: return "[?]";
+        case TYPE_BREED: return "<breed>";
     }
     return "<unknown>";
 }
@@ -37,6 +38,13 @@ const char* type_name_full(const PepperType* type) {
         buf[2 + inner_len] = '\0';
         return buf;
     }
+    if (type->kind == TYPE_BREED && type->breed.name != NULL) {
+        int len = type->breed.name_len;
+        if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
+        memcpy(buf, type->breed.name, (size_t)len);
+        buf[len] = '\0';
+        return buf;
+    }
     return type_name(type->kind);
 }
 
@@ -47,6 +55,10 @@ bool types_equal(const PepperType* a, const PepperType* b) {
             return a->array.element_type == b->array.element_type;
         }
         return types_equal(a->array.element_type, b->array.element_type);
+    }
+    if (a->kind == TYPE_BREED) {
+        return a->breed.name_len == b->breed.name_len &&
+               memcmp(a->breed.name, b->breed.name, (size_t)a->breed.name_len) == 0;
     }
     return true;  /* Simple types: equal if kind matches */
 }
@@ -150,6 +162,19 @@ static void symtable_free(SymbolTable* st) {
     st->scope_capacity = 0;
 }
 
+/* ---------- Internal: BreedInfo ---------- */
+
+typedef struct {
+    const char* name;
+    int name_len;
+    PepperType* field_types;   /* Arena-allocated array of field types */
+    const char** field_names;  /* Arena-allocated array of field name pointers */
+    int* field_name_lens;      /* Arena-allocated array of field name lengths */
+    int field_count;
+    /* Methods are stored as FunctionSignature entries in the functions table
+     * with prefix "BreedName.methodName" */
+} BreedInfo;
+
 /* ---------- Internal: Checker state ---------- */
 
 typedef struct {
@@ -158,12 +183,16 @@ typedef struct {
     Arena* arena;
     SymbolTable symbols;
     Table functions;
+    Table breeds;              /* breed name -> BreedInfo* */
     DynArray errors;
     int error_count;
     bool had_error;
     PepperType current_fn_return;
     bool in_function;
-    int loop_depth;        /* 0 = not in loop, >0 = nested loop depth */
+    bool in_method;            /* true when checking a breed method */
+    const char* current_breed; /* breed name if in_method is true */
+    int current_breed_len;
+    int loop_depth;            /* 0 = not in loop, >0 = nested loop depth */
 } Checker;
 
 /* ---------- Error reporting ---------- */
@@ -221,6 +250,18 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
         case TOKEN_STR_TYPE:   return TYPE_STR_VAL;
         case TOKEN_BOOL_TYPE:  return TYPE_BOOL_VAL;
         default: break;
+    }
+
+    /* Check if it's a registered breed name */
+    if (name.type == TOKEN_IDENTIFIER) {
+        BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, name.start, name.length);
+        if (bi != NULL) {
+            PepperType result;
+            result.kind = TYPE_BREED;
+            result.breed.name = bi->name;
+            result.breed.name_len = bi->name_len;
+            return result;
+        }
     }
 
     type_error(c, type_ann, "unknown type '%.*s'", name.length, name.start);
@@ -343,6 +384,22 @@ static PepperType check_literal(Checker* c, ASTNode* node) {
 
 static PepperType check_identifier(Checker* c, ASTNode* node) {
     Token name = node->identifier.name;
+
+    /* "paw" is valid only inside breed methods */
+    if (name.type == TOKEN_PAW ||
+        (name.length == 3 && memcmp(name.start, "paw", 3) == 0)) {
+        if (!c->in_method) {
+            type_error(c, node, "'paw' can only be used inside breed methods");
+            return TYPE_ERROR_VAL;
+        }
+        /* Return the current breed type */
+        PepperType result;
+        result.kind = TYPE_BREED;
+        result.breed.name = c->current_breed;
+        result.breed.name_len = c->current_breed_len;
+        return result;
+    }
+
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
     if (sym == NULL) {
         type_error(c, node, "undefined variable '%.*s'", name.length, name.start);
@@ -570,6 +627,53 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
         return TYPE_VOID_VAL;
     }
 
+    /* Member assignment: obj.field = val */
+    if (node->assign.target != NULL &&
+        node->assign.target->type == NODE_MEMBER) {
+        PepperType obj_type = check_node(c, node->assign.target->member.object);
+        PepperType val_type = check_node(c, node->assign.value);
+
+        if (obj_type.kind == TYPE_ERROR || val_type.kind == TYPE_ERROR) {
+            return TYPE_VOID_VAL;
+        }
+
+        if (obj_type.kind == TYPE_BREED) {
+            Token field_name = node->assign.target->member.name;
+            BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
+                                                   obj_type.breed.name,
+                                                   obj_type.breed.name_len);
+            if (bi != NULL) {
+                int field_idx = -1;
+                for (int i = 0; i < bi->field_count; i++) {
+                    if (bi->field_name_lens[i] == field_name.length &&
+                        memcmp(bi->field_names[i], field_name.start,
+                               (size_t)field_name.length) == 0) {
+                        field_idx = i;
+                        break;
+                    }
+                }
+                if (field_idx == -1) {
+                    type_error(c, node, "breed '%.*s' has no field '%.*s'",
+                               bi->name_len, bi->name,
+                               field_name.length, field_name.start);
+                    return TYPE_ERROR_VAL;
+                }
+                if (val_type.kind != TYPE_ERROR &&
+                    bi->field_types[field_idx].kind != TYPE_ERROR &&
+                    !types_equal(&val_type, &bi->field_types[field_idx])) {
+                    type_error(c, node, "type error: expected %s, got %s",
+                               type_name_full(&bi->field_types[field_idx]),
+                               type_name_full(&val_type));
+                }
+                return TYPE_VOID_VAL;
+            }
+        }
+
+        type_error(c, node, "type '%s' does not support field assignment",
+                   type_name_full(&obj_type));
+        return TYPE_ERROR_VAL;
+    }
+
     /* The target must be an identifier */
     if (node->assign.target == NULL ||
         node->assign.target->type != NODE_IDENTIFIER) {
@@ -753,8 +857,67 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (recv_type.kind == TYPE_BREED) {
+        /* Breed instance method call */
+        BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
+                                               recv_type.breed.name,
+                                               recv_type.breed.name_len);
+        if (bi == NULL) {
+            type_error(c, node, "unknown breed '%.*s'",
+                       recv_type.breed.name_len, recv_type.breed.name);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Look up method in functions table with "BreedName.methodName" key */
+        int key_len = bi->name_len + 1 + method_name.length;
+        char key_buf[256];
+        if (key_len >= (int)sizeof(key_buf)) {
+            type_error(c, node, "method name too long");
+            return TYPE_ERROR_VAL;
+        }
+        memcpy(key_buf, bi->name, (size_t)bi->name_len);
+        key_buf[bi->name_len] = '.';
+        memcpy(key_buf + bi->name_len + 1, method_name.start, (size_t)method_name.length);
+        key_buf[key_len] = '\0';
+
+        FunctionSignature* sig = (FunctionSignature*)table_get(&c->functions, key_buf, key_len);
+        if (sig == NULL) {
+            type_error(c, node, "breed '%.*s' has no method '%.*s'",
+                       bi->name_len, bi->name,
+                       method_name.length, method_name.start);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Check argument count */
+        if (node->call.arg_count != sig->param_count) {
+            type_error(c, node, "'%.*s.%.*s' expects %d argument(s), got %d",
+                       bi->name_len, bi->name,
+                       method_name.length, method_name.start,
+                       sig->param_count, node->call.arg_count);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Check argument types */
+        for (int i = 0; i < node->call.arg_count; i++) {
+            PepperType arg_type = check_node(c, node->call.args[i]);
+            if (arg_type.kind != TYPE_ERROR &&
+                sig->param_types != NULL &&
+                sig->param_types[i].kind != TYPE_ERROR &&
+                !types_equal(&arg_type, &sig->param_types[i])) {
+                type_error(c, node->call.args[i],
+                           "argument %d of '%.*s.%.*s': expected %s, got %s",
+                           i + 1, bi->name_len, bi->name,
+                           method_name.length, method_name.start,
+                           type_name_full(&sig->param_types[i]),
+                           type_name_full(&arg_type));
+            }
+        }
+
+        return sig->return_type;
+    }
+
     type_error(c, node, "type '%s' has no methods, pup!",
-               type_name(recv_type.kind));
+               type_name_full(&recv_type));
     return TYPE_ERROR_VAL;
 }
 
@@ -820,6 +983,79 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    /* Check if this is a breed construction call */
+    BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, fn_name, fn_name_len);
+    if (bi != NULL) {
+        /* Breed construction: validate named arguments */
+        if (node->call.arg_count != bi->field_count) {
+            type_error(c, node, "'%.*s' expects %d field(s), got %d",
+                       fn_name_len, fn_name,
+                       bi->field_count, node->call.arg_count);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Validate named arguments */
+        if (node->call.arg_names != NULL) {
+            /* Check that all required fields are provided and types match */
+            for (int i = 0; i < node->call.arg_count; i++) {
+                Token arg_name = node->call.arg_names[i];
+                if (arg_name.start == NULL || arg_name.length == 0) {
+                    type_error(c, node, "breed construction requires named arguments");
+                    return TYPE_ERROR_VAL;
+                }
+
+                /* Find the field index */
+                int field_idx = -1;
+                for (int f = 0; f < bi->field_count; f++) {
+                    if (bi->field_name_lens[f] == arg_name.length &&
+                        memcmp(bi->field_names[f], arg_name.start, (size_t)arg_name.length) == 0) {
+                        field_idx = f;
+                        break;
+                    }
+                }
+                if (field_idx == -1) {
+                    type_error(c, node, "breed '%.*s' has no field '%.*s'",
+                               fn_name_len, fn_name,
+                               arg_name.length, arg_name.start);
+                    return TYPE_ERROR_VAL;
+                }
+
+                /* Type check the argument */
+                PepperType arg_type = check_node(c, node->call.args[i]);
+                if (arg_type.kind != TYPE_ERROR &&
+                    bi->field_types[field_idx].kind != TYPE_ERROR &&
+                    !types_equal(&arg_type, &bi->field_types[field_idx])) {
+                    type_error(c, node->call.args[i],
+                               "field '%.*s': expected %s, got %s",
+                               arg_name.length, arg_name.start,
+                               type_name_full(&bi->field_types[field_idx]),
+                               type_name_full(&arg_type));
+                }
+            }
+        } else {
+            /* Positional arguments -- just check types in order */
+            for (int i = 0; i < node->call.arg_count; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i]);
+                if (arg_type.kind != TYPE_ERROR &&
+                    bi->field_types[i].kind != TYPE_ERROR &&
+                    !types_equal(&arg_type, &bi->field_types[i])) {
+                    type_error(c, node->call.args[i],
+                               "field '%.*s': expected %s, got %s",
+                               bi->field_name_lens[i], bi->field_names[i],
+                               type_name_full(&bi->field_types[i]),
+                               type_name_full(&arg_type));
+                }
+            }
+        }
+
+        /* Return the breed type */
+        PepperType result;
+        result.kind = TYPE_BREED;
+        result.breed.name = bi->name;
+        result.breed.name_len = bi->name_len;
+        return result;
+    }
+
     /* Look up function in registry */
     FunctionSignature* sig = lookup_function(c, fn_name, fn_name_len);
     if (sig == NULL) {
@@ -862,12 +1098,12 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             continue;
         }
         if (sig->param_types[i].kind != TYPE_ERROR &&
-            arg_type.kind != sig->param_types[i].kind) {
+            !types_equal(&arg_type, &sig->param_types[i])) {
             type_error(c, node->call.args[i],
                        "argument %d of '%.*s': expected %s, got %s",
                        i + 1, fn_name_len, fn_name,
-                       type_name(sig->param_types[i].kind),
-                       type_name(arg_type.kind));
+                       type_name_full(&sig->param_types[i]),
+                       type_name_full(&arg_type));
         }
     }
 
@@ -1137,14 +1373,152 @@ static PepperType check_array_literal(Checker* c, ASTNode* node) {
     return result;
 }
 
-/* ---------- Breed definition type checking (minimal for Phase 3) ---------- */
+/* ---------- Breed registration (Pass 1) ---------- */
+
+static void register_breed(Checker* c, ASTNode* node) {
+    Token name = node->breed_def.name;
+
+    /* Count fields and methods */
+    int field_count = 0;
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_PARAM) {
+            field_count++;
+        }
+    }
+
+    /* Build BreedInfo */
+    BreedInfo* bi = arena_new(c->arena, BreedInfo, 1);
+    bi->name = name.start;
+    bi->name_len = name.length;
+    bi->field_count = field_count;
+    bi->field_types = field_count > 0 ? arena_new(c->arena, PepperType, field_count) : NULL;
+    bi->field_names = field_count > 0 ? arena_new(c->arena, const char*, field_count) : NULL;
+    bi->field_name_lens = field_count > 0 ? arena_new(c->arena, int, field_count) : NULL;
+
+    int fi = 0;
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_PARAM) {
+            bi->field_names[fi] = member->param.name.start;
+            bi->field_name_lens[fi] = member->param.name.length;
+            bi->field_types[fi] = resolve_type(c, member->param.type_ann);
+            fi++;
+        }
+    }
+
+    table_set(&c->breeds, name.start, name.length, bi);
+
+    /* Register method signatures with "BreedName.methodName" keys */
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_FN_DEF) {
+            Token method_name = member->fn_def.name;
+
+            /* Build composite key */
+            int key_len = name.length + 1 + method_name.length;
+            char* key = arena_alloc(c->arena, (size_t)(key_len + 1), 1);
+            memcpy(key, name.start, (size_t)name.length);
+            key[name.length] = '.';
+            memcpy(key + name.length + 1, method_name.start, (size_t)method_name.length);
+            key[key_len] = '\0';
+
+            /* Resolve return type */
+            PepperType return_type = resolve_type(c, member->fn_def.return_type);
+
+            /* Resolve parameter types */
+            int param_count = member->fn_def.param_count;
+            PepperType* param_types = NULL;
+            if (param_count > 0) {
+                param_types = arena_new(c->arena, PepperType, param_count);
+                for (int j = 0; j < param_count; j++) {
+                    ASTNode* param = member->fn_def.params[j];
+                    param_types[j] = resolve_type(c, param->param.type_ann);
+                }
+            }
+
+            FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+            sig->name = key;
+            sig->name_len = key_len;
+            sig->param_types = param_types;
+            sig->param_count = param_count;
+            sig->return_type = return_type;
+            sig->accepts_any = false;
+            sig->decl_line = member->line;
+            sig->decl_column = member->column;
+
+            table_set(&c->functions, key, key_len, sig);
+        }
+    }
+}
+
+/* ---------- Breed definition type checking (Pass 2) ---------- */
 
 static PepperType check_breed_def(Checker* c, ASTNode* node) {
-    symtable_push_scope(&c->symbols);
+    Token name = node->breed_def.name;
+
+    /* Check method bodies */
     for (int i = 0; i < node->breed_def.member_count; i++) {
-        check_node(c, node->breed_def.members[i]);
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_FN_DEF) {
+            /* Save state */
+            PepperType saved_return = c->current_fn_return;
+            bool saved_in_function = c->in_function;
+            bool saved_in_method = c->in_method;
+            const char* saved_breed = c->current_breed;
+            int saved_breed_len = c->current_breed_len;
+
+            /* Set method context */
+            c->in_function = true;
+            c->in_method = true;
+            c->current_breed = name.start;
+            c->current_breed_len = name.length;
+            c->current_fn_return = resolve_type(c, member->fn_def.return_type);
+
+            /* Push scope for method body */
+            symtable_push_scope(&c->symbols);
+
+            /* Define parameters in scope */
+            for (int j = 0; j < member->fn_def.param_count; j++) {
+                ASTNode* param = member->fn_def.params[j];
+                Token param_name = param->param.name;
+                PepperType param_type = resolve_type(c, param->param.type_ann);
+
+                Symbol* sym = arena_new(c->arena, Symbol, 1);
+                sym->type = param_type;
+                sym->is_mutable = false;
+                sym->decl_line = param->line;
+                sym->decl_column = param->column;
+                symtable_define(&c->symbols, param_name.start, param_name.length, sym);
+            }
+
+            /* Check body */
+            if (member->fn_def.body != NULL) {
+                check_block_stmts(c, member->fn_def.body);
+            }
+
+            /* Check all-paths-return for non-void methods */
+            PepperType return_type = c->current_fn_return;
+            if (return_type.kind != TYPE_VOID && return_type.kind != TYPE_ERROR) {
+                if (member->fn_def.body == NULL || !all_paths_return(member->fn_def.body)) {
+                    type_error(c, member,
+                               "method '%.*s' must return a value on all code paths",
+                               member->fn_def.name.length, member->fn_def.name.start);
+                }
+            }
+
+            symtable_pop_scope(&c->symbols);
+
+            /* Restore state */
+            c->current_fn_return = saved_return;
+            c->in_function = saved_in_function;
+            c->in_method = saved_in_method;
+            c->current_breed = saved_breed;
+            c->current_breed_len = saved_breed_len;
+        }
+        /* NODE_PARAM fields don't need Pass 2 checking beyond what register_breed did */
     }
-    symtable_pop_scope(&c->symbols);
+
     return TYPE_VOID_VAL;
 }
 
@@ -1153,11 +1527,14 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
 static PepperType check_program(Checker* c, ASTNode* node) {
     symtable_push_scope(&c->symbols);
 
-    /* Pass 1: Collect all function signatures */
+    /* Pass 1: Collect all function signatures and breed definitions */
     for (int i = 0; i < node->program.stmt_count; i++) {
         ASTNode* stmt = node->program.stmts[i];
         if (stmt != NULL && stmt->type == NODE_FN_DEF) {
             register_function_signature(c, stmt);
+        }
+        if (stmt != NULL && stmt->type == NODE_BREED_DEF) {
+            register_breed(c, stmt);
         }
     }
 
@@ -1220,9 +1597,35 @@ static PepperType check_node(Checker* c, ASTNode* node) {
         /* Indexing and member access */
         case NODE_INDEX:
             return check_index_expr(c, node);
-        case NODE_MEMBER:
-            /* Standalone member access (not method call) -- not yet supported */
-            return TYPE_VOID_VAL;
+        case NODE_MEMBER: {
+            /* Standalone member access: expr.field */
+            PepperType obj_type = check_node(c, node->member.object);
+            if (obj_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+            if (obj_type.kind == TYPE_BREED) {
+                Token field_name = node->member.name;
+                BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
+                                                       obj_type.breed.name,
+                                                       obj_type.breed.name_len);
+                if (bi != NULL) {
+                    for (int i = 0; i < bi->field_count; i++) {
+                        if (bi->field_name_lens[i] == field_name.length &&
+                            memcmp(bi->field_names[i], field_name.start,
+                                   (size_t)field_name.length) == 0) {
+                            return bi->field_types[i];
+                        }
+                    }
+                    type_error(c, node, "breed '%.*s' has no field '%.*s'",
+                               bi->name_len, bi->name,
+                               field_name.length, field_name.start);
+                    return TYPE_ERROR_VAL;
+                }
+            }
+
+            type_error(c, node, "type '%s' has no fields, pup!",
+                       type_name_full(&obj_type));
+            return TYPE_ERROR_VAL;
+        }
 
         case NODE_ARRAY_LITERAL:
             return check_array_literal(c, node);
@@ -1248,10 +1651,14 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     c.had_error = false;
     c.current_fn_return = TYPE_VOID_VAL;
     c.in_function = false;
+    c.in_method = false;
+    c.current_breed = NULL;
+    c.current_breed_len = 0;
     c.loop_depth = 0;
 
     symtable_init(&c.symbols);
     table_init(&c.functions);
+    table_init(&c.breeds);
     ARRAY_INIT(c.errors, TypeErrorInfo);
 
     if (program != NULL) {
@@ -1276,6 +1683,7 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     /* Cleanup */
     symtable_free(&c.symbols);
     table_free(&c.functions);
+    table_free(&c.breeds);
     ARRAY_FREE(c.errors);
 
     return result;

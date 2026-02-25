@@ -59,7 +59,7 @@ struct ASTNode {
         struct { Token name; } identifier;
         struct { TokenType op; ASTNode* operand; } unary;
         struct { TokenType op; ASTNode* left; ASTNode* right; } binary;
-        struct { ASTNode* callee; ASTNode** args; int arg_count; } call;
+        struct { ASTNode* callee; ASTNode** args; int arg_count; Token* arg_names; } call;
         struct { ASTNode* object; ASTNode* index; } index_expr;
         struct { ASTNode* object; Token name; } member;
         struct { ASTNode* expr; } grouping;

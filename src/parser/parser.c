@@ -414,8 +414,56 @@ static ASTNode* call(Parser* p, ASTNode* left) {
     DynArray args;
     ARRAY_INIT(args, ASTNode*);
 
+    DynArray names;
+    ARRAY_INIT(names, Token);
+    bool has_named_args = false;
+
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
+            /* Check for named argument: identifier ':' expr */
+            if (check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_PAW)) {
+                /* Peek: if next-next is ':', this is a named arg.
+                 * We need to be careful: parse the identifier, then check for ':'.
+                 * But if it's not followed by ':', we need to use it as an expression. */
+                /* Try: advance to get the identifier, then check for colon */
+                advance(p);
+                Token name_tok = p->previous;
+
+                if (check(p, TOKEN_COLON)) {
+                    /* Named argument */
+                    advance(p); /* consume ':' */
+                    has_named_args = true;
+                    ARRAY_PUSH(names, Token, name_tok);
+                    ASTNode* arg = expression(p);
+                    ARRAY_PUSH(args, ASTNode*, arg);
+                    continue;
+                } else {
+                    /* Not a named argument -- backtrack.
+                     * We already advanced past the identifier. The identifier is now
+                     * in p->previous. We need to produce a variable node for it and
+                     * continue parsing as an expression. */
+                    /* Build the identifier node from p->previous and parse rest of expression. */
+                    ASTNode* id_node = make_node(p, NODE_IDENTIFIER);
+                    id_node->identifier.name = name_tok;
+
+                    /* Continue parsing infix if applicable */
+                    while (PREC_OR <= get_rule(p->current.type)->precedence) {
+                        advance(p);
+                        InfixFn infix_rule = get_rule(p->previous.type)->infix;
+                        id_node = infix_rule(p, id_node);
+                    }
+
+                    Token empty_name;
+                    memset(&empty_name, 0, sizeof(Token));
+                    ARRAY_PUSH(names, Token, empty_name);
+                    ARRAY_PUSH(args, ASTNode*, id_node);
+                    continue;
+                }
+            }
+
+            Token empty_name;
+            memset(&empty_name, 0, sizeof(Token));
+            ARRAY_PUSH(names, Token, empty_name);
             ASTNode* arg = expression(p);
             ARRAY_PUSH(args, ASTNode*, arg);
         } while (match(p, TOKEN_COMMA));
@@ -425,13 +473,21 @@ static ASTNode* call(Parser* p, ASTNode* left) {
 
     int count = args.count;
     ASTNode** arena_args = NULL;
+    Token* arena_names = NULL;
     if (count > 0) {
         arena_args = arena_new(p->arena, ASTNode*, count);
         for (int i = 0; i < count; i++) {
             arena_args[i] = ARRAY_GET(args, ASTNode*, i);
         }
+        if (has_named_args) {
+            arena_names = arena_new(p->arena, Token, count);
+            for (int i = 0; i < count; i++) {
+                arena_names[i] = ARRAY_GET(names, Token, i);
+            }
+        }
     }
     ARRAY_FREE(args);
+    ARRAY_FREE(names);
 
     ASTNode* node = arena_new(p->arena, ASTNode, 1);
     node->type = NODE_CALL;
@@ -440,6 +496,7 @@ static ASTNode* call(Parser* p, ASTNode* left) {
     node->call.callee = left;
     node->call.args = arena_args;
     node->call.arg_count = count;
+    node->call.arg_names = arena_names;
     return node;
 }
 
@@ -487,6 +544,9 @@ static ParseRule rules[TOKEN_COUNT] = {
 
     /* bark acts as an identifier in expression context */
     [TOKEN_BARK]          = { variable,  NULL,       PREC_NONE },
+
+    /* paw acts as an identifier (self-reference in breed methods) */
+    [TOKEN_PAW]           = { variable,  NULL,       PREC_NONE },
 
     /* Arithmetic */
     [TOKEN_PLUS]          = { NULL,      binary,     PREC_TERM },
@@ -897,6 +957,89 @@ static ASTNode* parse_fn(Parser* p) {
     return node;
 }
 
+/* --- Breed field declaration: name: type --- */
+
+static ASTNode* parse_breed_field(Parser* p) {
+    /* Identifier already consumed (TOKEN_IDENTIFIER in p->previous) */
+    Token name = p->previous;
+
+    consume(p, TOKEN_COLON, "expected ':' after field name");
+    ASTNode* type_ann = parse_type_annotation(p);
+
+    consume_newline(p);
+
+    ASTNode* node = make_node(p, NODE_PARAM);
+    node->param.name = name;
+    node->param.type_ann = type_ann;
+    return node;
+}
+
+/* --- Breed method: trick method_name(params) -> return_type: body --- */
+
+static ASTNode* parse_trick(Parser* p) {
+    /* TOKEN_TRICK already consumed */
+    consume(p, TOKEN_IDENTIFIER, "expected method name after 'trick'");
+    Token name = p->previous;
+
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after method name");
+
+    /* Parse parameter list */
+    DynArray params;
+    ARRAY_INIT(params, ASTNode*);
+
+    if (!check(p, TOKEN_RIGHT_PAREN)) {
+        do {
+            consume(p, TOKEN_IDENTIFIER, "expected parameter name");
+            Token pname = p->previous;
+            consume(p, TOKEN_COLON, "expected ':' after parameter name");
+            ASTNode* ptype = parse_type_annotation(p);
+
+            ASTNode* param = make_node(p, NODE_PARAM);
+            param->param.name = pname;
+            param->param.type_ann = ptype;
+            ARRAY_PUSH(params, ASTNode*, param);
+        } while (match(p, TOKEN_COMMA));
+    }
+
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after parameters");
+
+    /* Optional return type: -> type */
+    ASTNode* ret_type = NULL;
+    if (match(p, TOKEN_COLON)) {
+        /* Check what follows the colon */
+        if (!check(p, TOKEN_NEWLINE) && !check(p, TOKEN_INDENT) &&
+            !check(p, TOKEN_EOF)) {
+            /* This colon introduces a return type annotation */
+            ret_type = parse_type_annotation(p);
+            /* Now expect the block-starting colon */
+            consume(p, TOKEN_COLON, "expected ':' before method body");
+        }
+        /* else: this colon IS the block-start colon, no return type */
+    }
+
+    consume_newline(p);
+    ASTNode* body = parse_block(p);
+
+    /* Copy params to arena */
+    int param_count = params.count;
+    ASTNode** arena_params = NULL;
+    if (param_count > 0) {
+        arena_params = arena_new(p->arena, ASTNode*, param_count);
+        for (int i = 0; i < param_count; i++) {
+            arena_params[i] = ARRAY_GET(params, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(params);
+
+    ASTNode* node = make_node(p, NODE_FN_DEF);
+    node->fn_def.name = name;
+    node->fn_def.params = arena_params;
+    node->fn_def.param_count = param_count;
+    node->fn_def.return_type = ret_type;
+    node->fn_def.body = body;
+    return node;
+}
+
 /* --- Breed definition --- */
 
 static ASTNode* parse_breed(Parser* p) {
@@ -907,14 +1050,52 @@ static ASTNode* parse_breed(Parser* p) {
     consume(p, TOKEN_COLON, "expected ':' after breed name");
     consume_newline(p);
 
-    /* Parse body as a block -- members are let/mut/fn declarations */
-    ASTNode* body = parse_block(p);
+    /* Parse body: INDENT members DEDENT */
+    consume(p, TOKEN_INDENT, "expected indented block");
 
-    /* The block's statements become the breed's members */
+    DynArray members;
+    ARRAY_INIT(members, ASTNode*);
+
+    skip_newlines(p);
+
+    while (!check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
+        if (match(p, TOKEN_TRICK)) {
+            /* Method definition */
+            ASTNode* method = parse_trick(p);
+            if (method != NULL) {
+                ARRAY_PUSH(members, ASTNode*, method);
+            }
+        } else if (check(p, TOKEN_IDENTIFIER)) {
+            /* Field declaration: name: type */
+            advance(p); /* consume the identifier */
+            ASTNode* field = parse_breed_field(p);
+            if (field != NULL) {
+                ARRAY_PUSH(members, ASTNode*, field);
+            }
+        } else {
+            error_at_current(p, "expected field declaration or 'trick' method");
+            if (p->panic_mode) synchronize(p);
+        }
+        skip_newlines(p);
+    }
+
+    consume(p, TOKEN_DEDENT, "expected end of breed body");
+
+    /* Copy to arena */
+    int count = members.count;
+    ASTNode** arena_members = NULL;
+    if (count > 0) {
+        arena_members = arena_new(p->arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) {
+            arena_members[i] = ARRAY_GET(members, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(members);
+
     ASTNode* node = make_node(p, NODE_BREED_DEF);
     node->breed_def.name = name;
-    node->breed_def.members = body->block.stmts;
-    node->breed_def.member_count = body->block.stmt_count;
+    node->breed_def.members = arena_members;
+    node->breed_def.member_count = count;
     return node;
 }
 

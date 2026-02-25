@@ -65,6 +65,38 @@ ObjUpvalue* new_upvalue(Value* slot) {
     return upvalue;
 }
 
+ObjClass* new_class(ObjString* name) {
+    ObjClass* klass = ALLOC(ObjClass, 1);
+    if (klass == NULL) return NULL;
+
+    klass->obj.type = OBJ_CLASS;
+    klass->obj.ref_count = 1;
+    klass->obj.next = objects;
+    objects = (Obj*)klass;
+
+    klass->name = name;
+    table_init(&klass->methods);
+    klass->field_names = NULL;
+    klass->field_count = 0;
+
+    return klass;
+}
+
+ObjInstance* new_instance(ObjClass* klass) {
+    ObjInstance* instance = ALLOC(ObjInstance, 1);
+    if (instance == NULL) return NULL;
+
+    instance->obj.type = OBJ_INSTANCE;
+    instance->obj.ref_count = 1;
+    instance->obj.next = objects;
+    objects = (Obj*)instance;
+
+    instance->klass = klass;
+    table_init(&instance->fields);
+
+    return instance;
+}
+
 ObjArray* new_array(ElemTypeKind elem_type) {
     ObjArray* arr = ALLOC(ObjArray, 1);
     if (arr == NULL) return NULL;
@@ -276,6 +308,21 @@ void obj_free(Obj* obj) {
             ObjArray* arr = (ObjArray*)obj;
             ARRAY_FREE(arr->elements);
             FREE(arr);
+            break;
+        }
+        case OBJ_CLASS: {
+            ObjClass* klass = (ObjClass*)obj;
+            table_free(&klass->methods);
+            if (klass->field_names != NULL) {
+                FREE(klass->field_names);
+            }
+            FREE(klass);
+            break;
+        }
+        case OBJ_INSTANCE: {
+            ObjInstance* instance = (ObjInstance*)obj;
+            table_free(&instance->fields);
+            FREE(instance);
             break;
         }
     }

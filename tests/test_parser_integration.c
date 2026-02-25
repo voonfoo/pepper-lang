@@ -264,7 +264,7 @@ void test_error_formatting(void) {
  * ================================================================ */
 
 void test_breed_definition(void) {
-    const char* src = "breed Dog:\n    let name: str\n    let age: int\n";
+    const char* src = "breed Dog:\n    name: str\n    age: int\n";
     ParseResult r = parse(src, &arena);
     TEST_ASSERT_NOT_NULL(r.program);
     TEST_ASSERT_EQUAL_INT(1, r.program->program.stmt_count);
@@ -274,8 +274,8 @@ void test_breed_definition(void) {
     TEST_ASSERT_EQUAL_INT(NODE_BREED_DEF, breed->type);
     assert_token_eq("Dog", breed->breed_def.name);
     TEST_ASSERT_EQUAL_INT(2, breed->breed_def.member_count);
-    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, breed->breed_def.members[0]->type);
-    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, breed->breed_def.members[1]->type);
+    TEST_ASSERT_EQUAL_INT(NODE_PARAM, breed->breed_def.members[0]->type);
+    TEST_ASSERT_EQUAL_INT(NODE_PARAM, breed->breed_def.members[1]->type);
 }
 
 /* ================================================================

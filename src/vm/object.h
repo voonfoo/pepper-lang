@@ -23,6 +23,8 @@ typedef enum {
     OBJ_CLOSURE,
     OBJ_UPVALUE,
     OBJ_ARRAY,
+    OBJ_CLASS,
+    OBJ_INSTANCE,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -77,6 +79,22 @@ typedef struct {
     DynArray elements;      /* DynArray of Value */
 } ObjArray;
 
+/* Heap-allocated breed class (struct definition). */
+typedef struct {
+    Obj obj;                /* Base object (must be first field) */
+    ObjString* name;        /* Breed name */
+    Table methods;          /* Method name -> ObjClosure* */
+    ObjString** field_names; /* Ordered array of field name strings */
+    int field_count;
+} ObjClass;
+
+/* Heap-allocated breed instance. */
+typedef struct {
+    Obj obj;                /* Base object (must be first field) */
+    ObjClass* klass;        /* Pointer to the breed definition */
+    Table fields;           /* Field name -> Value */
+} ObjInstance;
+
 /* --- Type check macros --- */
 #define OBJ_TYPE(value)      (AS_OBJ(value)->type)
 #define IS_STRING(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
@@ -90,6 +108,10 @@ typedef struct {
 #define AS_UPVALUE(value)    ((ObjUpvalue*)AS_OBJ(value))
 #define IS_ARRAY(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_ARRAY)
 #define AS_ARRAY(value)      ((ObjArray*)AS_OBJ(value))
+#define IS_CLASS(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLASS)
+#define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
+#define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
+#define AS_INSTANCE(value)   ((ObjInstance*)AS_OBJ(value))
 
 /* Allocate a new ObjFunction. Initializes chunk, sets arity=0, upvalue_count=0, name=NULL. */
 ObjFunction* new_function(void);
@@ -107,6 +129,15 @@ ObjUpvalue* new_upvalue(Value* slot);
 /* Allocate a new ObjArray. Initializes empty DynArray, sets element_type.
  * Registered in the object linked list. */
 ObjArray* new_array(ElemTypeKind elem_type);
+
+/* Allocate a new ObjClass with the given name.
+ * Initializes methods table, sets field_names=NULL, field_count=0.
+ * Registered in the object linked list. */
+ObjClass* new_class(ObjString* name);
+
+/* Allocate a new ObjInstance for the given class.
+ * Initializes fields table. Registered in the object linked list. */
+ObjInstance* new_instance(ObjClass* klass);
 
 /* --- UTF-8 codepoint helpers --- */
 

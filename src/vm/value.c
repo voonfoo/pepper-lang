@@ -49,6 +49,16 @@ static void print_object(Value value, FILE* stream) {
             fprintf(stream, "]");
             break;
         }
+        case OBJ_CLASS: {
+            ObjClass* klass = AS_CLASS(value);
+            fprintf(stream, "<breed %s>", klass->name->chars);
+            break;
+        }
+        case OBJ_INSTANCE: {
+            ObjInstance* instance = AS_INSTANCE(value);
+            fprintf(stream, "<%s instance>", instance->klass->name->chars);
+            break;
+        }
     }
 }
 
@@ -126,6 +136,16 @@ void value_to_string(Value value, StringBuffer* buf) {
                 }
             } else if (OBJ_TYPE(value) == OBJ_UPVALUE) {
                 string_buffer_append(buf, "upvalue", 7);
+            } else if (OBJ_TYPE(value) == OBJ_CLASS) {
+                ObjClass* klass = AS_CLASS(value);
+                string_buffer_append(buf, "<breed ", 7);
+                string_buffer_append(buf, klass->name->chars, klass->name->length);
+                string_buffer_append(buf, ">", 1);
+            } else if (OBJ_TYPE(value) == OBJ_INSTANCE) {
+                ObjInstance* instance = AS_INSTANCE(value);
+                string_buffer_append(buf, "<", 1);
+                string_buffer_append(buf, instance->klass->name->chars, instance->klass->name->length);
+                string_buffer_append(buf, " instance>", 10);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);

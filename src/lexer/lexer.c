@@ -194,6 +194,7 @@ static TokenType identifier_type(Scanner* s) {
         case 'm': return check_keyword(s, 1, 2, "ut", TOKEN_MUT);
         case 'n': return check_keyword(s, 1, 2, "ot", TOKEN_NOT);
         case 'o': return check_keyword(s, 1, 1, "r", TOKEN_OR);
+        case 'p': return check_keyword(s, 1, 2, "aw", TOKEN_PAW);
         case 'r': return check_keyword(s, 1, 7, "etrieve", TOKEN_RETRIEVE);
         case 's':
             if (word_len > 1) {
@@ -211,6 +212,7 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
+        case 't': return check_keyword(s, 1, 4, "rick", TOKEN_TRICK);
     }
     return TOKEN_IDENTIFIER;
 }

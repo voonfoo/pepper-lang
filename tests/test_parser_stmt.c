@@ -273,14 +273,14 @@ void test_fn_no_params_no_return(void) {
  * ================================================================ */
 
 void test_breed_def(void) {
-    /* breed Dog:\n    let name: str\n    let age: int\n */
-    const char* src = "breed Dog:\n    let name: str\n    let age: int\n";
+    /* breed Dog:\n    name: str\n    age: int\n */
+    const char* src = "breed Dog:\n    name: str\n    age: int\n";
     ASTNode* n = parse_stmt(src);
     TEST_ASSERT_EQUAL_INT(NODE_BREED_DEF, n->type);
     assert_token_eq("Dog", n->breed_def.name);
     TEST_ASSERT_EQUAL_INT(2, n->breed_def.member_count);
-    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, n->breed_def.members[0]->type);
-    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, n->breed_def.members[1]->type);
+    TEST_ASSERT_EQUAL_INT(NODE_PARAM, n->breed_def.members[0]->type);
+    TEST_ASSERT_EQUAL_INT(NODE_PARAM, n->breed_def.members[1]->type);
 }
 
 /* ================================================================

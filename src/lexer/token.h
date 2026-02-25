@@ -54,6 +54,10 @@ typedef enum {
     TOKEN_BAD,              /* false */
     TOKEN_BREED,            /* class/struct */
 
+    /* Breed-specific keywords */
+    TOKEN_PAW,              /* self-reference in breed methods */
+    TOKEN_TRICK,            /* method definition in breeds */
+
     /* Conventional keywords */
     TOKEN_FN,               /* function definition */
     TOKEN_LET,              /* immutable variable */

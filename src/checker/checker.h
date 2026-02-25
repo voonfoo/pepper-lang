@@ -15,6 +15,7 @@ typedef enum PepperTypeKind {
     TYPE_VOID,      /* void (no value -- functions without return type) */
     TYPE_ERROR,     /* poison type -- suppresses cascading errors */
     TYPE_ARRAY,     /* array type [T] -- element_type gives T */
+    TYPE_BREED,     /* breed (user-defined struct type) */
 } PepperTypeKind;
 
 typedef struct PepperType PepperType;
@@ -22,6 +23,7 @@ struct PepperType {
     PepperTypeKind kind;
     union {
         struct { PepperType* element_type; } array;  /* For TYPE_ARRAY */
+        struct { const char* name; int name_len; } breed; /* For TYPE_BREED */
     };
 };
 
