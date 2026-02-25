@@ -50,8 +50,8 @@ void vm_init(VM* vm);
 /* Free the VM (free all tracked objects, free tables). */
 void vm_free(VM* vm);
 
-/* Set up the initial CallFrame and run the bytecode in the given chunk.
+/* Set up the initial CallFrame from an ObjFunction and run.
  * source and file_path are used for runtime error reporting. */
-InterpretResult vm_interpret(VM* vm, Chunk* chunk, const char* source, const char* file_path);
+InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, const char* file_path);
 
 #endif /* PEPPER_VM_H */

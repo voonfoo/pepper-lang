@@ -770,7 +770,8 @@ static void emit_node(Compiler* c, ASTNode* node) {
             for (int i = 0; i < node->program.stmt_count; i++) {
                 emit_node(c, node->program.stmts[i]);
             }
-            /* Emit OP_RETURN at end of program */
+            /* Emit implicit void return at end of program:
+             * OP_FALSE (void sentinel) + OP_RETURN */
             int line = node->line;
             int col = node->column;
             if (node->program.stmt_count > 0) {
@@ -778,6 +779,7 @@ static void emit_node(Compiler* c, ASTNode* node) {
                 line = last->line;
                 col = last->column;
             }
+            emit_byte(c, OP_FALSE, line, col);
             emit_return_op(c, line, col);
             break;
         }

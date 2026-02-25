@@ -158,7 +158,7 @@ int main(int argc, char* argv[]) {
     vm_init(&vm);
     vm.debug_mode = flag_debug;
 
-    InterpretResult result = vm_interpret(&vm, &comp.function->chunk, source, file_path);
+    InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
 
     /* Step 8: Cleanup */
     vm_free(&vm);

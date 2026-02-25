@@ -155,6 +155,22 @@ static bool int_mul_overflow(int64_t a, int64_t b) {
     }
 }
 
+/* --- Stack overflow reporting --- */
+
+static void runtime_error_overflow(VM* vm) {
+    fprintf(stderr, "runtime error: Stack overflow! (%d frames)\n", vm->frame_count);
+    fprintf(stderr, "Last 5 calls:\n");
+    int start = vm->frame_count > 5 ? vm->frame_count - 5 : 0;
+    for (int i = vm->frame_count - 1; i >= start; i--) {
+        CallFrame* f = &vm->frames[i];
+        int off = (int)(f->ip - f->chunk->code);
+        if (off > 0) off--;
+        int ln = f->chunk->lines[off];
+        const char* name = f->fn_name ? f->fn_name : "script";
+        fprintf(stderr, "  at %s (line %d)\n", name, ln);
+    }
+}
+
 /* --- The main execution loop --- */
 
 static InterpretResult run(VM* vm) {
@@ -441,20 +457,63 @@ static InterpretResult run(VM* vm) {
             }
 
             case OP_CALL: {
-                /* Placeholder for Phase 5 function calls */
-                (void)READ_BYTE(); /* arg_count */
-                runtime_error(vm, "Ruh-roh! Function calls not yet implemented, pup!");
-                return INTERPRET_RUNTIME_ERROR;
+                uint8_t arg_count = READ_BYTE();
+                Value callee = peek(vm, arg_count);
+
+                if (!IS_FUNCTION(callee)) {
+                    runtime_error(vm, "Ruh-roh! Can only call functions, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjFunction* fn = AS_FUNCTION(callee);
+
+                if (arg_count != fn->arity) {
+                    runtime_error(vm, "Ruh-roh! Expected %d arguments but got %d, pup!",
+                                  fn->arity, arg_count);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                if (vm->frame_count >= FRAMES_MAX) {
+                    runtime_error_overflow(vm);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                CallFrame* new_frame = &vm->frames[vm->frame_count++];
+                new_frame->chunk = &fn->chunk;
+                new_frame->ip = fn->chunk.code;
+                new_frame->slots = vm->stack_top - arg_count - 1;
+                new_frame->fn_name = fn->name ? fn->name->chars : "script";
+                new_frame->source = frame->source;
+                new_frame->file_path = frame->file_path;
+
+                frame = new_frame;
+                break;
             }
 
             case OP_RETURN: {
-                if (vm->debug_mode) {
-                    fprintf(stderr, "[debug] Objects allocated: %d\n", vm->object_count);
-                    fprintf(stderr, "[debug] Stack depth at exit: %d\n",
-                            (int)(vm->stack_top - vm->stack));
-                    fprintf(stderr, "[debug] Peak stack depth: %d\n", vm->peak_stack_depth);
+                Value result = pop(vm);
+                vm->frame_count--;
+
+                if (vm->frame_count == 0) {
+                    /* Returning from top-level script */
+                    if (vm->debug_mode) {
+                        fprintf(stderr, "[debug] Objects allocated: %d\n", vm->object_count);
+                        fprintf(stderr, "[debug] Stack depth at exit: %d\n",
+                                (int)(vm->stack_top - vm->stack));
+                        fprintf(stderr, "[debug] Peak stack depth: %d\n", vm->peak_stack_depth);
+                    }
+                    return INTERPRET_OK;
                 }
-                return INTERPRET_OK;
+
+                /* Returning from a function call:
+                 * discard all locals + function value from caller's stack,
+                 * then push the return value back */
+                vm->stack_top = frame->slots;
+                if (!push(vm, result)) return INTERPRET_RUNTIME_ERROR;
+
+                /* Restore caller's frame */
+                frame = &vm->frames[vm->frame_count - 1];
+                break;
             }
 
             default: {
@@ -503,22 +562,22 @@ void vm_free(VM* vm) {
     vm->frame_count = 0;
 }
 
-InterpretResult vm_interpret(VM* vm, Chunk* chunk, const char* source, const char* file_path) {
+InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, const char* file_path) {
     vm->source = source;
     vm->file_path = file_path;
 
+    /* Reset stack */
+    vm->stack_top = vm->stack;
+
     /* Set up the initial call frame (script-level) */
     CallFrame* frame = &vm->frames[0];
-    frame->chunk = chunk;
-    frame->ip = chunk->code;
+    frame->chunk = &function->chunk;
+    frame->ip = function->chunk.code;
     frame->slots = vm->stack;
     frame->fn_name = "script";
     frame->source = source;
     frame->file_path = file_path;
     vm->frame_count = 1;
-
-    /* Reset stack */
-    vm->stack_top = vm->stack;
 
     return run(vm);
 }

@@ -325,8 +325,9 @@ void test_compile_let_declaration(void) {
     TEST_ASSERT_EQUAL_INT64(42, AS_INT(v));
 
     /* No OP_POP -- the value stays on stack as the local's slot */
-    /* Next should be OP_RETURN (end of program) */
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[2]);
+    /* Next should be OP_FALSE + OP_RETURN (end of program with void sentinel) */
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[2]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[3]);
 }
 
 void test_compile_variable_access(void) {
@@ -336,13 +337,15 @@ void test_compile_variable_access(void) {
     /* OP_CONSTANT(42) at [0,1] -- declare x (slot 0)
      * OP_GET_LOCAL(0) at [2,3] -- access x
      * OP_POP at [4] -- expression statement pop
-     * OP_RETURN at [5]
+     * OP_FALSE at [5] -- void sentinel
+     * OP_RETURN at [6]
      */
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, r.chunk->code[2]);
     TEST_ASSERT_EQUAL_UINT8(0, r.chunk->code[3]);  /* slot 0 */
     TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[4]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[6]);
 }
 
 void test_compile_mut_assignment(void) {
@@ -353,14 +356,16 @@ void test_compile_mut_assignment(void) {
      * OP_CONSTANT(2) at [2,3] -- push new value
      * OP_SET_LOCAL(0) at [4,5] -- assign to x (leaves value on stack)
      * OP_POP at [6] -- assignment is a statement, pop the result
-     * OP_RETURN at [7]
+     * OP_FALSE at [7] -- void sentinel
+     * OP_RETURN at [8]
      */
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[2]);
     TEST_ASSERT_EQUAL_UINT8(OP_SET_LOCAL, r.chunk->code[4]);
     TEST_ASSERT_EQUAL_UINT8(0, r.chunk->code[5]);  /* slot 0 */
     TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[6]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[7]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[7]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[8]);
 }
 
 /* ========== Task 2: bark() tests ========== */
@@ -369,10 +374,11 @@ void test_compile_bark(void) {
     TestCompileResult r = compile_source("bark(42)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* OP_CONSTANT(42) at [0,1], OP_BARK at [2], OP_RETURN at [3] */
+    /* OP_CONSTANT(42) at [0,1], OP_BARK at [2], OP_FALSE at [3], OP_RETURN at [4] */
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[2]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[3]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[3]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[4]);
 }
 
 void test_compile_bark_no_extra_pop(void) {
@@ -380,10 +386,11 @@ void test_compile_bark_no_extra_pop(void) {
     TEST_ASSERT_FALSE(r.had_error);
 
     /* bark should NOT emit OP_POP after OP_BARK */
-    /* OP_CONSTANT(1) at [0,1], OP_BARK at [2], OP_RETURN at [3] */
+    /* OP_CONSTANT(1) at [0,1], OP_BARK at [2], OP_FALSE at [3], OP_RETURN at [4] */
     TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[2]);
-    /* No OP_POP between OP_BARK and OP_RETURN */
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[3]);
+    /* No OP_POP between OP_BARK and OP_FALSE+OP_RETURN */
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[3]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[4]);
 }
 
 /* ========== Task 2: Expression statement pop tests ========== */
@@ -392,10 +399,11 @@ void test_compile_expr_stmt_pops(void) {
     TestCompileResult r = compile_source("1 + 2\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* OP_CONSTANT, OP_CONSTANT, OP_ADD, OP_POP, OP_RETURN */
+    /* OP_CONSTANT, OP_CONSTANT, OP_ADD, OP_POP, OP_FALSE, OP_RETURN */
     TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk->code[4]);
     TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[5]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[6]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[6]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[7]);
 }
 
 /* ========== Task 2: Multiple variables with correct slot indices ========== */
@@ -460,12 +468,13 @@ void test_compile_obj_function_bytecode_intact(void) {
     TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_NOT_NULL(r.function);
 
-    /* OP_CONSTANT(10) at [0,1], OP_GET_LOCAL(0) at [2,3], OP_BARK at [4], OP_RETURN at [5] */
+    /* OP_CONSTANT(10) at [0,1], OP_GET_LOCAL(0) at [2,3], OP_BARK at [4], OP_FALSE at [5], OP_RETURN at [6] */
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_GET_LOCAL, r.chunk->code[2]);
     TEST_ASSERT_EQUAL_UINT8(0, r.chunk->code[3]);
     TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[4]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[5]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[6]);
 }
 
 /* ========== Phase 5 Task 1: Checker sit/stay validation ========== */
@@ -565,7 +574,8 @@ void test_compile_sniff_true_branch(void) {
      * 9: hi
      * 10: lo
      * 11: OP_POP           (pop condition, false path)
-     * 12: OP_RETURN
+     * 12: OP_FALSE          (void sentinel)
+     * 13: OP_RETURN
      */
     TEST_ASSERT_EQUAL_UINT8(OP_TRUE, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
@@ -574,7 +584,8 @@ void test_compile_sniff_true_branch(void) {
     TEST_ASSERT_EQUAL_UINT8(OP_BARK, r.chunk->code[7]);
     TEST_ASSERT_EQUAL_UINT8(OP_JUMP, r.chunk->code[8]);
     TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[11]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[12]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[12]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[13]);
 }
 
 void test_compile_sniff_else(void) {
@@ -636,9 +647,10 @@ void test_compile_sniff_without_else(void) {
     TestCompileResult r = compile_source("sniff good:\n    bark(1)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* Should have JUMP_IF_FALSE and end with OP_RETURN */
+    /* Should have JUMP_IF_FALSE and end with OP_FALSE + OP_RETURN */
     TEST_ASSERT_EQUAL_UINT8(OP_JUMP_IF_FALSE, r.chunk->code[1]);
     TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[r.chunk->count - 1]);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[r.chunk->count - 2]);
 }
 
 /* ========== Phase 5 Task 2: Loop range compilation tests ========== */

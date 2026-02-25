@@ -81,7 +81,7 @@ static InterpretResult run_program(const char* source) {
     vm_init(&vm);
 
     capture_start();
-    InterpretResult result = vm_interpret(&vm, &comp.function->chunk, source, "test.poodle");
+    InterpretResult result = vm_interpret(&vm, comp.function, source, "test.poodle");
     capture_end();
 
     vm_free(&vm);
@@ -487,6 +487,155 @@ void test_nested_break_inner_only(void) {
     TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
 }
 
+/* ========== FUNC-01: Function definitions and calls ========== */
+
+void test_fn_simple_call(void) {
+    InterpretResult r = run_program(
+        "fn greet():\n    bark(\"hello\")\ngreet()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
+}
+
+void test_fn_with_params(void) {
+    InterpretResult r = run_program(
+        "fn add(a: int, b: int): int:\n    fetch a + b\nbark(add(3, 4))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+}
+
+void test_fn_void(void) {
+    InterpretResult r = run_program(
+        "fn side_effect():\n    bark(\"side effect\")\nside_effect()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("side effect\n", captured_output);
+}
+
+void test_fn_return_value(void) {
+    InterpretResult r = run_program(
+        "fn square(x: int): int:\n    fetch x * x\nbark(square(5))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("25\n", captured_output);
+}
+
+void test_fn_multiple_calls(void) {
+    InterpretResult r = run_program(
+        "fn double(x: int): int:\n    fetch x * 2\n"
+        "bark(double(3))\nbark(double(7))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("6\n14\n", captured_output);
+}
+
+/* ========== FUNC-03: Recursion ========== */
+
+void test_fn_recursive_factorial(void) {
+    InterpretResult r = run_program(
+        "fn fact(n: int): int:\n"
+        "    sniff n <= 1:\n"
+        "        fetch 1\n"
+        "    else:\n"
+        "        fetch n * fact(n - 1)\n"
+        "bark(fact(5))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("120\n", captured_output);
+}
+
+void test_fn_recursive_fibonacci(void) {
+    InterpretResult r = run_program(
+        "fn fib(n: int): int:\n"
+        "    sniff n <= 1:\n"
+        "        fetch n\n"
+        "    else:\n"
+        "        fetch fib(n - 1) + fib(n - 2)\n"
+        "bark(fib(10))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("55\n", captured_output);
+}
+
+void test_fn_stack_overflow(void) {
+    InterpretResult r = run_program(
+        "fn boom():\n    boom()\nboom()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+/* ========== Control flow end-to-end (with functions) ========== */
+
+void test_sniff_esniff_else_end_to_end(void) {
+    InterpretResult r = run_program(
+        "sniff good:\n    bark(\"yes\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("yes\n", captured_output);
+}
+
+void test_loop_range_end_to_end(void) {
+    InterpretResult r = run_program(
+        "loop i in 1..4:\n    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n2\n3\n", captured_output);
+}
+
+void test_loop_while_end_to_end(void) {
+    InterpretResult r = run_program(
+        "mut x: int = 5\nloop while x > 0:\n    bark(x)\n    x = x - 1\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\n4\n3\n2\n1\n", captured_output);
+}
+
+void test_sit_break_end_to_end(void) {
+    InterpretResult r = run_program(
+        "loop i in 0..10:\n"
+        "    sniff i == 3:\n"
+        "        sit\n"
+        "    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n", captured_output);
+}
+
+void test_stay_continue_end_to_end(void) {
+    InterpretResult r = run_program(
+        "loop i in 0..5:\n"
+        "    sniff i == 2:\n"
+        "        stay\n"
+        "    bark(i)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n1\n3\n4\n", captured_output);
+}
+
+/* ========== FizzBuzz acceptance test ========== */
+
+void test_fizzbuzz(void) {
+    InterpretResult r = run_program(
+        "fn fizzbuzz(n: int):\n"
+        "    loop i in 1..n:\n"
+        "        sniff i % 15 == 0:\n"
+        "            bark(\"FizzBuzz\")\n"
+        "        esniff i % 3 == 0:\n"
+        "            bark(\"Fizz\")\n"
+        "        esniff i % 5 == 0:\n"
+        "            bark(\"Buzz\")\n"
+        "        else:\n"
+        "            bark(i)\n"
+        "fizzbuzz(16)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING(
+        "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n",
+        captured_output
+    );
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -569,6 +718,28 @@ int main(void) {
     RUN_TEST(test_continue_in_while_loop);
     RUN_TEST(test_continue_in_range_loop);
     RUN_TEST(test_nested_break_inner_only);
+
+    /* FUNC-01: Function definitions and calls */
+    RUN_TEST(test_fn_simple_call);
+    RUN_TEST(test_fn_with_params);
+    RUN_TEST(test_fn_void);
+    RUN_TEST(test_fn_return_value);
+    RUN_TEST(test_fn_multiple_calls);
+
+    /* FUNC-03: Recursion */
+    RUN_TEST(test_fn_recursive_factorial);
+    RUN_TEST(test_fn_recursive_fibonacci);
+    RUN_TEST(test_fn_stack_overflow);
+
+    /* Control flow end-to-end */
+    RUN_TEST(test_sniff_esniff_else_end_to_end);
+    RUN_TEST(test_loop_range_end_to_end);
+    RUN_TEST(test_loop_while_end_to_end);
+    RUN_TEST(test_sit_break_end_to_end);
+    RUN_TEST(test_stay_continue_end_to_end);
+
+    /* FizzBuzz acceptance test */
+    RUN_TEST(test_fizzbuzz);
 
     return UNITY_END();
 }
