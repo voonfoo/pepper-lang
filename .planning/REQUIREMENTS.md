@@ -41,7 +41,7 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Data Structures
 
-- [ ] **DATA-01**: Dynamic arrays with typed elements (`[int]`), indexing, push, pop, length
+- [x] **DATA-01**: Dynamic arrays with typed elements (`[int]`), indexing, push, pop, length
 - [x] **DATA-02**: String operations: length, indexing, slicing, contains, split, join, concatenation
 - [ ] **DATA-03**: `breed` definitions with named fields, methods, and instantiation
 
@@ -128,7 +128,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | FUNC-02 | Phase 5 | Complete |
 | FUNC-03 | Phase 5 | Complete |
 | FUNC-04 | Phase 6 | Pending |
-| DATA-01 | Phase 6 | Pending |
+| DATA-01 | Phase 6 | Complete |
 | DATA-02 | Phase 6 | Complete |
 | DATA-03 | Phase 6 | Pending |
 | IO-01 | Phase 4 | Complete |

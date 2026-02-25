@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 6 of 7 (Collections, Closures & Breed)
-Plan: 1 of 4 in current phase
+Plan: 2 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 06-01-PLAN.md
+Last activity: 2026-02-25 -- Completed 06-02-PLAN.md
 
-Progress: [########..] 86%
+Progress: [#########.] 89%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 15
+- Total plans completed: 16
 - Average duration: 7min
-- Total execution time: 1.91 hours
+- Total execution time: 2.04 hours
 
 **By Phase:**
 
@@ -32,10 +32,10 @@ Progress: [########..] 86%
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
-| 6. Collections, Closures & Breed | 1/4 | 5min | 5min |
+| 6. Collections, Closures & Breed | 2/4 | 13min | 7min |
 
 **Recent Trend:**
-- Last 5 plans: 7min, 4min, 11min, 7min, 5min
+- Last 5 plans: 4min, 11min, 7min, 5min, 8min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -115,6 +115,12 @@ Recent decisions affecting current work:
 - 06-01: split() deferred to Plan 02 (needs ObjArray); runtime error if called now
 - 06-01: UTF-8 codepoint indexing is O(n) per access -- acceptable for v1 per user decision
 - 06-01: F-string expression sources arena-allocated to prevent dangling pointers (bug fix from Phase 2)
+- 06-02: ElemTypeKind enum in object.h mirrors PepperTypeKind to avoid circular header dependency
+- 06-02: Compound PepperType uses union with element_type pointer for TYPE_ARRAY
+- 06-02: Empty array literal returns TYPE_ARRAY with NULL element_type; resolved from annotation in check_var_decl
+- 06-02: Parser stores TOKEN_LEFT_BRACKET in type_ann.name + inner_type node for array type annotations
+- 06-02: Array push() returns array for stack consistency (result OP_POP'd anyway)
+- 06-02: OP_ARRAY_NEW byte operand limits literal to 255 elements (sufficient for v1)
 
 ### Pending Todos
 
@@ -127,5 +133,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-01-PLAN.md
+Stopped at: Completed 06-02-PLAN.md
 Resume file: None
