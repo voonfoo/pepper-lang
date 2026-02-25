@@ -13,7 +13,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **COMP-02**: Parser produces AST from indentation-based syntax with INDENT/DEDENT tokens
 - [x] **COMP-03**: Type checker validates all types at compile time with clear error messages
 - [x] **COMP-04**: Bytecode compiler generates Pepper bytecode from typed AST
-- [ ] **COMP-05**: Stack-based VM executes Pepper bytecode with separate value and call stacks
+- [x] **COMP-05**: Stack-based VM executes Pepper bytecode with separate value and call stacks
 
 ### Primitives
 
@@ -47,7 +47,7 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### I/O & Standard Library
 
-- [ ] **IO-01**: `bark()` prints any type to stdout with automatic string conversion
+- [x] **IO-01**: `bark()` prints any type to stdout with automatic string conversion
 - [ ] **IO-02**: Input function reads a line from stdin and returns `str`
 - [ ] **IO-03**: String interpolation with f-string syntax (e.g., `bark(f"Found {count} bones")`)
 - [ ] **IO-04**: Module system with `retrieve` for importing other Pepper files (file-based modules)
@@ -112,7 +112,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | COMP-02 | Phase 2 | Complete |
 | COMP-03 | Phase 3 | Complete |
 | COMP-04 | Phase 4 | Complete |
-| COMP-05 | Phase 4 | Pending |
+| COMP-05 | Phase 4 | Complete |
 | PRIM-01 | Phase 4 | Complete |
 | PRIM-02 | Phase 4 | Complete |
 | PRIM-03 | Phase 4 | Complete |
@@ -131,7 +131,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DATA-01 | Phase 6 | Pending |
 | DATA-02 | Phase 6 | Pending |
 | DATA-03 | Phase 6 | Pending |
-| IO-01 | Phase 4 | Pending |
+| IO-01 | Phase 4 | Complete |
 | IO-02 | Phase 7 | Pending |
 | IO-03 | Phase 6 | Pending |
 | IO-04 | Phase 7 | Pending |

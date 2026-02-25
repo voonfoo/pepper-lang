@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 4 of 7 (Bytecode Compiler & VM)
-Plan: 2 of 4 in current phase
+Plan: 3 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 04-02-PLAN.md
+Last activity: 2026-02-25 -- Completed 04-03-PLAN.md
 
-Progress: [######....] 50%
+Progress: [#######...] 65%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 10
+- Total plans completed: 11
 - Average duration: 8min
-- Total execution time: 1.35 hours
+- Total execution time: 1.47 hours
 
 **By Phase:**
 
@@ -30,10 +30,10 @@ Progress: [######....] 50%
 | 1. Foundation & Lexer | 3/3 | 30min | 10min |
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
-| 4. Bytecode Compiler & VM | 2/4 | 13min | 7min |
+| 4. Bytecode Compiler & VM | 3/4 | 20min | 7min |
 
 **Recent Trend:**
-- Last 5 plans: 9min, 4min, 5min, 7min, 6min
+- Last 5 plans: 4min, 5min, 7min, 6min, 7min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -88,6 +88,10 @@ Recent decisions affecting current work:
 - 04-02: bark() detected by name matching in emit_call, compiles to OP_BARK opcode (no general call mechanism in Phase 4)
 - 04-02: Expression statements emit OP_POP except after bark() (OP_BARK already consumes its argument)
 - 04-02: Local variables tracked in flat array with slot indices mirroring runtime stack layout
+- 04-03: Pre-condition overflow checks (no UB) for int add/sub/mul/negate
+- 04-03: OP_JUMP_IF_FALSE peeks without popping (short-circuit needs value on stack)
+- 04-03: Source line extraction walks source string counting newlines (matches format_parse_error pattern)
+- 04-03: Debug mode diagnostics to stderr; bark output to stdout
 
 ### Pending Todos
 
@@ -100,5 +104,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 04-02-PLAN.md
+Stopped at: Completed 04-03-PLAN.md
 Resume file: None
