@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 6: Collections, Closures & Breed in progress. F-strings and string operations complete. Arrays, closures, breeds remaining.
+**Current focus:** Phase 6: Collections, Closures & Breed complete. All 4 plans (f-strings/methods, arrays, closures, breeds) implemented.
 
 ## Current Position
 
 Phase: 6 of 7 (Collections, Closures & Breed)
-Plan: 3 of 4 in current phase
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 06-03-PLAN.md
+Plan: 4 of 4 in current phase
+Status: Phase Complete
+Last activity: 2026-02-25 -- Completed 06-04-PLAN.md
 
-Progress: [#########.] 92%
+Progress: [##########] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 17
+- Total plans completed: 18
 - Average duration: 8min
-- Total execution time: 2.37 hours
+- Total execution time: 2.45 hours
 
 **By Phase:**
 
@@ -32,11 +32,11 @@ Progress: [#########.] 92%
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
-| 6. Collections, Closures & Breed | 3/4 | 33min | 11min |
+| 6. Collections, Closures & Breed | 4/4 | 38min | 10min |
 
 **Recent Trend:**
-- Last 5 plans: 11min, 7min, 5min, 8min, 20min
-- Trend: stable (closure plan longer due to cross-cutting checker fix)
+- Last 5 plans: 7min, 5min, 8min, 20min, 5min
+- Trend: stable (breed plan fast due to strong foundation from prior plans)
 
 *Updated after each plan completion*
 
@@ -124,6 +124,11 @@ Recent decisions affecting current work:
 - 06-03: Top-level script closure NOT pushed on stack (backward compat with slot indices, ref counting makes GC roots unnecessary)
 - 06-03: Checker two-pass extended to nested function bodies (register nested fn signatures before checking body)
 - 06-03: Lambda expressions and function type annotations deferred (not needed for core closure capture)
+- 06-04: Breed methods compiled as closures with slot 0 reserved for paw (instance), following clox this pattern
+- 06-04: Named argument reordering done at compile time via breed field registry; VM receives args in declaration order
+- 06-04: Instance fields stored as heap-allocated Value* in Table for flexible field mutation
+- 06-04: OP_CLASS carries inline field count and field name constant indices in bytecode stream
+- 06-04: Breed field syntax uses bare `name: type` (not `let name: type`), parsed as NODE_PARAM
 
 ### Pending Todos
 
@@ -136,5 +141,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-03-PLAN.md
+Stopped at: Completed 06-04-PLAN.md (Phase 6 complete)
 Resume file: None
