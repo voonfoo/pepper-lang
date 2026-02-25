@@ -26,11 +26,11 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Control Flow
 
-- [ ] **FLOW-01**: Conditionals with `sniff`/`esniff`/`else` branching
-- [ ] **FLOW-02**: Range-based loops with `loop i in 1..n` syntax
-- [ ] **FLOW-03**: While-style loops with `loop while condition:` syntax
-- [ ] **FLOW-04**: `sit` (break) and `stay` (continue) for loop control
-- [ ] **FLOW-05**: Early return from functions with `fetch`
+- [x] **FLOW-01**: Conditionals with `sniff`/`esniff`/`else` branching
+- [x] **FLOW-02**: Range-based loops with `loop i in 1..n` syntax
+- [x] **FLOW-03**: While-style loops with `loop while condition:` syntax
+- [x] **FLOW-04**: `sit` (break) and `stay` (continue) for loop control
+- [x] **FLOW-05**: Early return from functions with `fetch`
 
 ### Functions
 
@@ -119,11 +119,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | PRIM-04 | Phase 4 | Complete |
 | PRIM-05 | Phase 4 | Complete |
 | PRIM-06 | Phase 4 | Complete |
-| FLOW-01 | Phase 5 | Pending |
-| FLOW-02 | Phase 5 | Pending |
-| FLOW-03 | Phase 5 | Pending |
-| FLOW-04 | Phase 5 | Pending |
-| FLOW-05 | Phase 5 | Pending |
+| FLOW-01 | Phase 5 | Complete |
+| FLOW-02 | Phase 5 | Complete |
+| FLOW-03 | Phase 5 | Complete |
+| FLOW-04 | Phase 5 | Complete |
+| FLOW-05 | Phase 5 | Complete |
 | FUNC-01 | Phase 5 | Pending |
 | FUNC-02 | Phase 5 | Pending |
 | FUNC-03 | Phase 5 | Pending |

@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 4 complete: Bytecode Compiler & VM. Ready for Phase 5.
+**Current focus:** Phase 5: Control Flow & Functions. Plan 01 complete, starting Plan 02.
 
 ## Current Position
 
-Phase: 4 of 7 (Bytecode Compiler & VM)
-Plan: 4 of 4 in current phase
-Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 04-04-PLAN.md
+Phase: 5 of 7 (Control Flow & Functions)
+Plan: 1 of 2 in current phase
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 05-01-PLAN.md
 
-Progress: [########..] 70%
+Progress: [########..] 76%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 12
+- Total plans completed: 13
 - Average duration: 7min
-- Total execution time: 1.53 hours
+- Total execution time: 1.72 hours
 
 **By Phase:**
 
@@ -31,9 +31,10 @@ Progress: [########..] 70%
 | 2. Parser & AST | 3/3 | 29min | 10min |
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
+| 5. Control Flow & Functions | 1/2 | 11min | 11min |
 
 **Recent Trend:**
-- Last 5 plans: 5min, 7min, 6min, 7min, 4min
+- Last 5 plans: 7min, 6min, 7min, 4min, 11min
 - Trend: stable
 
 *Updated after each plan completion*
@@ -95,6 +96,13 @@ Recent decisions affecting current work:
 - 04-04: pepper executable uses separate target pepper_exe with OUTPUT_NAME pepper to avoid CMake name collision
 - 04-04: Integration test output capture uses freopen with platform-specific stdout restore (CON on Windows, /dev/tty on Unix)
 - 04-04: intern_table_init/free called in main.c for string interning lifecycle management
+- 05-01: ObjFunction allocated through Obj system with per-function Chunk (clox pattern)
+- 05-01: CompileResult returns ObjFunction* instead of Chunk (function-based compilation)
+- 05-01: Range loop continue uses forward-jump patching (OP_JUMP to increment) to ensure increment always executes
+- 05-01: While loop continue uses backward OP_LOOP to condition (standard pattern)
+- 05-01: emit_fetch uses OP_FALSE as void sentinel before OP_RETURN for void functions
+- 05-01: Hidden loop end variable uses $end synthetic name to avoid user-name collisions
+- 05-01: Checker loop_depth tracking validates sit/stay only inside loops
 
 ### Pending Todos
 
@@ -107,5 +115,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 04-04-PLAN.md (Phase 4 complete)
+Stopped at: Completed 05-01-PLAN.md
 Resume file: None
