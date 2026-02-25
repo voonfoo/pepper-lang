@@ -1,0 +1,385 @@
+#include "unity.h"
+#include "parser/parser.h"
+#include "checker/checker.h"
+#include "compiler/compiler.h"
+#include "vm/vm.h"
+#include "vm/object.h"
+#include "common/arena.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- Output capture infrastructure ---------- */
+
+/* Temporary file path for capturing stdout */
+static const char* CAPTURE_FILE = "test_output_capture.tmp";
+
+/* Captured output buffer */
+static char captured_output[4096];
+
+/* Start capturing stdout to a temp file. */
+static void capture_start(void) {
+    fflush(stdout);
+    freopen(CAPTURE_FILE, "w", stdout);
+}
+
+/* Stop capturing stdout and read the result into captured_output.
+ * Restores stdout to the console. */
+static void capture_end(void) {
+    fflush(stdout);
+    /* Restore stdout */
+#ifdef _WIN32
+    freopen("CON", "w", stdout);
+#else
+    freopen("/dev/tty", "w", stdout);
+#endif
+
+    /* Read captured output */
+    FILE* f = fopen(CAPTURE_FILE, "r");
+    if (f != NULL) {
+        size_t n = fread(captured_output, 1, sizeof(captured_output) - 1, f);
+        captured_output[n] = '\0';
+        fclose(f);
+    } else {
+        captured_output[0] = '\0';
+    }
+    remove(CAPTURE_FILE);
+}
+
+/* ---------- Pipeline helper ---------- */
+
+/* Run a complete Pepper program through the full pipeline.
+ * Returns the InterpretResult. Captures bark() output into captured_output. */
+static InterpretResult run_program(const char* source) {
+    Arena arena = arena_create(1024 * 1024);
+
+    /* Parse */
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    /* Type check */
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    /* Compile */
+    CompileResult comp = compile(pr.program, source);
+    arena_destroy(&arena);
+
+    if (comp.had_error) {
+        chunk_free(&comp.chunk);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    /* Execute (with stdout capture) */
+    VM vm;
+    vm_init(&vm);
+
+    capture_start();
+    InterpretResult result = vm_interpret(&vm, &comp.chunk, source, "test.poodle");
+    capture_end();
+
+    vm_free(&vm);
+    chunk_free(&comp.chunk);
+
+    return result;
+}
+
+/* ---------- Unity hooks ---------- */
+
+void setUp(void) {
+    intern_table_init();
+    captured_output[0] = '\0';
+}
+
+void tearDown(void) {
+    intern_table_free();
+}
+
+/* ========== PRIM-01: let/mut variables ========== */
+
+void test_let_variable(void) {
+    InterpretResult r = run_program("let x: int = 42\nbark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_mut_variable(void) {
+    InterpretResult r = run_program("mut x: int = 1\nx = 2\nbark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+}
+
+/* ========== PRIM-02: all primitive types ========== */
+
+void test_bark_int(void) {
+    InterpretResult r = run_program("bark(42)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_bark_float(void) {
+    InterpretResult r = run_program("bark(3.14)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3.14\n", captured_output);
+}
+
+void test_bark_bool_good(void) {
+    InterpretResult r = run_program("bark(good)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_bark_bool_bad(void) {
+    InterpretResult r = run_program("bark(bad)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+void test_bark_string(void) {
+    InterpretResult r = run_program("bark(\"hello\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
+}
+
+/* ========== PRIM-03: arithmetic ========== */
+
+void test_add_int(void) {
+    InterpretResult r = run_program("bark(1 + 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_subtract_int(void) {
+    InterpretResult r = run_program("bark(10 - 4)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("6\n", captured_output);
+}
+
+void test_multiply_int(void) {
+    InterpretResult r = run_program("bark(3 * 7)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("21\n", captured_output);
+}
+
+void test_divide_int(void) {
+    InterpretResult r = run_program("bark(10 / 3)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_modulo_int(void) {
+    InterpretResult r = run_program("bark(10 % 3)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+}
+
+void test_add_float(void) {
+    InterpretResult r = run_program("bark(1.5 + 2.5)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("4\n", captured_output);
+}
+
+void test_string_concat(void) {
+    InterpretResult r = run_program("bark(\"hello\" + \" world\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
+}
+
+/* ========== PRIM-04: comparison ========== */
+
+void test_less_than(void) {
+    InterpretResult r = run_program("bark(1 < 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_greater_than(void) {
+    InterpretResult r = run_program("bark(2 > 1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_equal(void) {
+    InterpretResult r = run_program("bark(1 == 1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_not_equal(void) {
+    InterpretResult r = run_program("bark(1 != 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_greater_equal(void) {
+    InterpretResult r = run_program("bark(1 >= 1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_less_equal_false(void) {
+    InterpretResult r = run_program("bark(2 <= 1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+/* ========== PRIM-05: logical with short-circuit ========== */
+
+void test_and_true(void) {
+    InterpretResult r = run_program("bark(good and good)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_and_false(void) {
+    InterpretResult r = run_program("bark(good and bad)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+void test_or_true(void) {
+    InterpretResult r = run_program("bark(bad or good)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_or_false(void) {
+    InterpretResult r = run_program("bark(bad or bad)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+void test_not(void) {
+    InterpretResult r = run_program("bark(not good)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+/* ========== PRIM-06: comments ========== */
+
+void test_comment_ignored(void) {
+    InterpretResult r = run_program("# this is a comment\nbark(42)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+/* ========== DX-03: runtime errors ========== */
+
+void test_division_by_zero(void) {
+    InterpretResult r = run_program("bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+/* ========== Multiple statements ========== */
+
+void test_multiple_statements(void) {
+    InterpretResult r = run_program("let x: int = 10\nlet y: int = 20\nbark(x + y)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+}
+
+/* ========== Variable scoping ========== */
+
+void test_multiple_barks(void) {
+    InterpretResult r = run_program("let x: int = 1\nbark(x)\nlet y: int = 2\nbark(y)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n2\n", captured_output);
+}
+
+/* ========== Negation ========== */
+
+void test_negate(void) {
+    InterpretResult r = run_program("bark(-5)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("-5\n", captured_output);
+}
+
+/* ========== Complex expressions ========== */
+
+void test_complex_expression(void) {
+    InterpretResult r = run_program("bark(2 + 3 * 4)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("14\n", captured_output);
+}
+
+void test_grouped_expression(void) {
+    InterpretResult r = run_program("bark((2 + 3) * 4)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+}
+
+/* ========== End-to-end hello world ========== */
+
+void test_hello_world(void) {
+    InterpretResult r = run_program("bark(\"Hello, world!\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Hello, world!\n", captured_output);
+}
+
+/* ========== Unity main ========== */
+
+int main(void) {
+    UNITY_BEGIN();
+
+    /* PRIM-01: let/mut variables */
+    RUN_TEST(test_let_variable);
+    RUN_TEST(test_mut_variable);
+
+    /* PRIM-02: all primitive types */
+    RUN_TEST(test_bark_int);
+    RUN_TEST(test_bark_float);
+    RUN_TEST(test_bark_bool_good);
+    RUN_TEST(test_bark_bool_bad);
+    RUN_TEST(test_bark_string);
+
+    /* PRIM-03: arithmetic */
+    RUN_TEST(test_add_int);
+    RUN_TEST(test_subtract_int);
+    RUN_TEST(test_multiply_int);
+    RUN_TEST(test_divide_int);
+    RUN_TEST(test_modulo_int);
+    RUN_TEST(test_add_float);
+    RUN_TEST(test_string_concat);
+
+    /* PRIM-04: comparison */
+    RUN_TEST(test_less_than);
+    RUN_TEST(test_greater_than);
+    RUN_TEST(test_equal);
+    RUN_TEST(test_not_equal);
+    RUN_TEST(test_greater_equal);
+    RUN_TEST(test_less_equal_false);
+
+    /* PRIM-05: logical */
+    RUN_TEST(test_and_true);
+    RUN_TEST(test_and_false);
+    RUN_TEST(test_or_true);
+    RUN_TEST(test_or_false);
+    RUN_TEST(test_not);
+
+    /* PRIM-06: comments */
+    RUN_TEST(test_comment_ignored);
+
+    /* DX-03: runtime errors */
+    RUN_TEST(test_division_by_zero);
+
+    /* Multiple statements & scoping */
+    RUN_TEST(test_multiple_statements);
+    RUN_TEST(test_multiple_barks);
+
+    /* Operators */
+    RUN_TEST(test_negate);
+    RUN_TEST(test_complex_expression);
+    RUN_TEST(test_grouped_expression);
+
+    /* End-to-end */
+    RUN_TEST(test_hello_world);
+
+    return UNITY_END();
+}
