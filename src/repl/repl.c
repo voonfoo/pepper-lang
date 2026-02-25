@@ -39,8 +39,9 @@ static char* linenoise(const char* prompt) {
     /* Strip trailing newline */
     size_t len = strlen(repl_buf);
     if (len > 0 && repl_buf[len - 1] == '\n') repl_buf[len - 1] = '\0';
-    char* copy = malloc(strlen(repl_buf) + 1);
-    if (copy) strcpy(copy, repl_buf);
+    size_t slen = strlen(repl_buf);
+    char* copy = malloc(slen + 1);
+    if (copy) memcpy(copy, repl_buf, slen + 1);
     return copy;
 }
 

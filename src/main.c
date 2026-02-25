@@ -18,7 +18,12 @@
  * Opens in binary mode for cross-platform consistency (Pitfall 6).
  * Returns NULL on failure (prints error to stderr). */
 static char* read_file(const char* path) {
-    FILE* file = fopen(path, "rb");
+    FILE* file = NULL;
+#ifdef _MSC_VER
+    fopen_s(&file, path, "rb");
+#else
+    file = fopen(path, "rb");
+#endif
     if (file == NULL) {
         fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", path);
         return NULL;

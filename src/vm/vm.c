@@ -1263,7 +1263,12 @@ static bool resolve_module_path(const char* importer_path, const char* module_pa
 
 /* Read a file into a malloc'd null-terminated buffer. Returns NULL on failure. */
 static char* vm_read_file(const char* path) {
-    FILE* file = fopen(path, "rb");
+    FILE* file = NULL;
+#ifdef _MSC_VER
+    fopen_s(&file, path, "rb");
+#else
+    file = fopen(path, "rb");
+#endif
     if (file == NULL) return NULL;
 
     fseek(file, 0L, SEEK_END);
@@ -1296,7 +1301,12 @@ static const char* try_open_module_file(const char* path) {
     static char path_buf[1024];
 
     /* Try as-is first */
-    FILE* f = fopen(path, "rb");
+    FILE* f = NULL;
+#ifdef _MSC_VER
+    fopen_s(&f, path, "rb");
+#else
+    f = fopen(path, "rb");
+#endif
     if (f != NULL) {
         fclose(f);
         int len = (int)strlen(path);
@@ -1318,7 +1328,11 @@ static const char* try_open_module_file(const char* path) {
     if (len + 7 >= (int)sizeof(path_buf)) return NULL;
     memcpy(path_buf, path, (size_t)len);
     memcpy(path_buf + len, ".poodle", 8);
+#ifdef _MSC_VER
+    fopen_s(&f, path_buf, "rb");
+#else
     f = fopen(path_buf, "rb");
+#endif
     if (f != NULL) {
         fclose(f);
         return path_buf;
@@ -1394,8 +1408,9 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         free(source);
         return INTERPRET_RUNTIME_ERROR;
     }
-    char* loading_path = (char*)malloc(strlen(actual_path) + 1);
-    strcpy(loading_path, actual_path);
+    size_t ap_len = strlen(actual_path) + 1;
+    char* loading_path = (char*)malloc(ap_len);
+    memcpy(loading_path, actual_path, ap_len);
     vm->loading_stack[vm->loading_stack_count++] = loading_path;
 
     /* Parse -- keep arena alive so we can walk the AST for export names */

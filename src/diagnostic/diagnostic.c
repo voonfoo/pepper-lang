@@ -38,7 +38,15 @@ void diagnostic_init(void) {
         return;
     }
     /* Auto-detect: stderr must be a terminal and NO_COLOR must not be set */
+#ifdef _MSC_VER
+    char* no_color = NULL;
+    size_t nc_len = 0;
+    _dupenv_s(&no_color, &nc_len, "NO_COLOR");
+    use_color = isatty(fileno(stderr)) && (no_color == NULL);
+    free(no_color);
+#else
     use_color = isatty(fileno(stderr)) && (getenv("NO_COLOR") == NULL);
+#endif
 }
 
 bool diagnostic_supports_color(void) {
@@ -49,7 +57,15 @@ void diagnostic_set_color(int on) {
     if (on < 0) {
         color_forced = -1;
         /* Re-detect */
+#ifdef _MSC_VER
+        char* no_color = NULL;
+        size_t nc_len = 0;
+        _dupenv_s(&no_color, &nc_len, "NO_COLOR");
+        use_color = isatty(fileno(stderr)) && (no_color == NULL);
+        free(no_color);
+#else
         use_color = isatty(fileno(stderr)) && (getenv("NO_COLOR") == NULL);
+#endif
     } else {
         color_forced = on;
         use_color = on;
