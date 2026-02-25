@@ -1142,19 +1142,37 @@ static InterpretResult run(VM* vm) {
                 }
 
                 if (vm_is_stdlib_module(path_str->chars)) {
-                    /* Standard library module: look up names in VM globals.
-                     * Plan 04 will register stdlib functions there.
-                     * For now, produce an error if the stdlib module isn't registered yet. */
+                    /* Standard library module: look up names in module registry. */
+                    const NativeModule* mod = get_stdlib_module(path_str->chars);
+                    if (mod == NULL) {
+                        runtime_error(vm, "Ruh-roh! Standard library module '%s' "
+                                      "is not registered, pup!",
+                                      path_str->chars);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     for (int i = 0; i < import_name_count; i++) {
-                        void* val = table_get(&vm->globals, import_names[i],
-                                              (int)strlen(import_names[i]));
-                        if (val == NULL) {
-                            runtime_error(vm, "Ruh-roh! Standard library module '%s' "
-                                          "has no member '%s' -- it may not be registered yet, pup!",
+                        /* Find the entry in the module */
+                        const NativeEntry* entry = NULL;
+                        for (int j = 0; j < mod->entry_count; j++) {
+                            if (strcmp(mod->entries[j].name, import_names[i]) == 0) {
+                                entry = &mod->entries[j];
+                                break;
+                            }
+                        }
+                        if (entry == NULL) {
+                            runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s' "
+                                          "-- check your spelling, pup!",
                                           path_str->chars, import_names[i]);
                             return INTERPRET_RUNTIME_ERROR;
                         }
-                        if (!push(vm, OBJ_VAL((Obj*)val))) return INTERPRET_RUNTIME_ERROR;
+                        if (entry->is_constant) {
+                            /* Push constant value directly */
+                            if (!push(vm, entry->constant_value)) return INTERPRET_RUNTIME_ERROR;
+                        } else {
+                            /* Create ObjNative and push */
+                            ObjNative* native = new_native(entry->function, entry->arity, entry->name);
+                            if (!push(vm, OBJ_VAL(native))) return INTERPRET_RUNTIME_ERROR;
+                        }
                     }
                 } else {
                     /* File-based module import */

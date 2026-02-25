@@ -177,6 +177,7 @@ int main(int argc, char* argv[]) {
     vm_init(&vm);
     vm.debug_mode = flag_debug;
     register_builtin_natives(&vm);
+    register_all_stdlib();
 
     InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
 

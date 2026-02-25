@@ -1706,6 +1706,37 @@ static bool is_stdlib_module(const char* name, int len) {
            (len == 2 && memcmp(name, "io", 2) == 0);
 }
 
+/* Known names for each stdlib module. Used for compile-time validation. */
+static const char* math_names[] = {
+    "abs", "min", "max", "pow", "sqrt", "floor", "ceil",
+    "sin", "cos", "tan", "PI", "E", "random", "clamp", NULL
+};
+static const char* str_names[] = {
+    "trim", "upper", "lower", "contains", "starts_with", "ends_with",
+    "replace", "repeat", "to_int", "to_float", "is_numeric",
+    "pad_left", "pad_right", NULL
+};
+static const char* io_names[] = {
+    "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
+};
+
+/* Check if a name is a known member of a stdlib module. */
+static bool is_known_stdlib_member(const char* module, int module_len,
+                                    const char* member, int member_len) {
+    const char** names = NULL;
+    if (module_len == 4 && memcmp(module, "math", 4) == 0) names = math_names;
+    else if (module_len == 3 && memcmp(module, "str", 3) == 0) names = str_names;
+    else if (module_len == 2 && memcmp(module, "io", 2) == 0) names = io_names;
+    if (names == NULL) return false;
+    for (int i = 0; names[i] != NULL; i++) {
+        if ((int)strlen(names[i]) == member_len &&
+            memcmp(names[i], member, (size_t)member_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static PepperType check_retrieve(Checker* c, ASTNode* node) {
     /* Extract module path (strip quotes from string token) */
     Token path_tok = node->retrieve.path;
@@ -1714,25 +1745,26 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
 
     bool is_stdlib = is_stdlib_module(path, path_len);
 
-    /* For stdlib modules, we could validate names here.
-     * For now, just register all imported names. Actual member validation
-     * will happen at runtime when Plan 04 registers stdlib modules. */
-
     /* Register each imported name in the current scope */
     for (int i = 0; i < node->retrieve.name_count; i++) {
         Token name = node->retrieve.names[i];
+
+        /* For stdlib modules, validate that the name is a known member */
+        if (is_stdlib && !is_known_stdlib_member(path, path_len, name.start, name.length)) {
+            type_error(c, node,
+                       "Module \"%.*s\" has no member '%.*s' -- check your spelling, pup!",
+                       path_len, path, name.length, name.start);
+        }
+
         Symbol* sym = arena_new(c->arena, Symbol, 1);
-        /* For file imports and not-yet-registered stdlib, use TYPE_ERROR (poison)
-         * to suppress further type errors until runtime resolves the actual type.
-         * This is the simplest approach: imported names won't cause cascading errors. */
+        /* Use TYPE_ERROR (poison) to suppress further type errors.
+         * Runtime validates actual types. */
         sym->type = TYPE_ERROR_VAL;
         sym->is_mutable = false;
         sym->decl_line = name.line;
         sym->decl_column = name.column;
         symtable_define(&c->symbols, name.start, name.length, sym);
     }
-
-    (void)is_stdlib; /* Will be used for member validation when stdlib is registered */
 
     return TYPE_VOID_VAL;
 }

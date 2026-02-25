@@ -81,6 +81,7 @@ static InterpretResult run_program(const char* source) {
     VM vm;
     vm_init(&vm);
     register_builtin_natives(&vm);
+    register_all_stdlib();
 
     capture_start();
     InterpretResult result = vm_interpret(&vm, comp.function, source, "test.poodle");
@@ -1176,6 +1177,7 @@ static InterpretResult run_program_with_file_path(const char* source, const char
     VM vm;
     vm_init(&vm);
     register_builtin_natives(&vm);
+    register_all_stdlib();
 
     capture_start();
     InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
@@ -1266,12 +1268,64 @@ void test_retrieve_module_caching(void) {
     remove("test_mod_cache.pe");
 }
 
-void test_retrieve_stdlib_math_not_yet(void) {
-    /* retrieve abs from "math" should parse and compile but produce runtime error
-     * since Plan 04 hasn't registered stdlib modules yet */
-    const char* src = "retrieve abs from \"math\"\n";
+void test_retrieve_stdlib_math_abs(void) {
+    /* retrieve abs from "math" should work now that stdlib modules are registered */
+    const char* src = "retrieve abs from \"math\"\nbark(abs(-5))\n";
     InterpretResult r = run_program(src);
-    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\n", captured_output);
+}
+
+void test_retrieve_stdlib_math_max(void) {
+    const char* src = "retrieve max from \"math\"\nbark(max(3, 7))\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+}
+
+void test_retrieve_stdlib_math_pi(void) {
+    /* PI is a constant, not a function -- should be pushed as float directly */
+    const char* src = "retrieve PI from \"math\"\nbark(PI)\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    /* Verify output starts with "3.14" */
+    TEST_ASSERT_TRUE_MESSAGE(
+        strncmp(captured_output, "3.14", 4) == 0,
+        "PI should start with 3.14");
+}
+
+void test_retrieve_stdlib_str_upper(void) {
+    const char* src = "retrieve upper from \"str\"\nbark(upper(\"hello\"))\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("HELLO\n", captured_output);
+}
+
+void test_retrieve_stdlib_str_to_int(void) {
+    const char* src = "retrieve to_int from \"str\"\nbark(to_int(\"42\"))\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_retrieve_stdlib_io_roundtrip(void) {
+    /* Write a temp file and read it back using io module */
+    const char* src =
+        "retrieve write_file, read_file from \"io\"\n"
+        "write_file(\"test_io_roundtrip.tmp\", \"hello pup\")\n"
+        "let content: str = read_file(\"test_io_roundtrip.tmp\")\n"
+        "bark(content)\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello pup\n", captured_output);
+    remove("test_io_roundtrip.tmp");
+}
+
+void test_retrieve_stdlib_unknown_name_error(void) {
+    /* Importing unknown name from stdlib should produce a compile error */
+    const char* src = "retrieve foo from \"math\"\n";
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
 void test_retrieve_extension_fallback(void) {
@@ -1483,10 +1537,18 @@ int main(void) {
     RUN_TEST(test_retrieve_multiple_names);
     RUN_TEST(test_retrieve_circular_import_detected);
     RUN_TEST(test_retrieve_module_caching);
-    RUN_TEST(test_retrieve_stdlib_math_not_yet);
     RUN_TEST(test_retrieve_extension_fallback);
     RUN_TEST(test_retrieve_nonexistent_module_error);
     RUN_TEST(test_retrieve_nonexistent_name_error);
+
+    /* IO-05: Standard library modules (math, str, io) */
+    RUN_TEST(test_retrieve_stdlib_math_abs);
+    RUN_TEST(test_retrieve_stdlib_math_max);
+    RUN_TEST(test_retrieve_stdlib_math_pi);
+    RUN_TEST(test_retrieve_stdlib_str_upper);
+    RUN_TEST(test_retrieve_stdlib_str_to_int);
+    RUN_TEST(test_retrieve_stdlib_io_roundtrip);
+    RUN_TEST(test_retrieve_stdlib_unknown_name_error);
 
     return UNITY_END();
 }
