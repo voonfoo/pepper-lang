@@ -3,13 +3,24 @@
 
 #include "vm/value.h"
 #include "common/table.h"
+#include "common/array.h"
 #include "compiler/chunk.h"
 #include <stdint.h>
+
+/* Element type tag for arrays at the runtime level.
+ * Mirrors PepperTypeKind but defined here to avoid circular dependencies. */
+typedef enum {
+    ELEM_INT,
+    ELEM_FLOAT,
+    ELEM_BOOL,
+    ELEM_STR,
+} ElemTypeKind;
 
 /* Object types for the heap-allocated object system. */
 typedef enum {
     OBJ_STRING,
     OBJ_FUNCTION,
+    OBJ_ARRAY,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -36,6 +47,13 @@ typedef struct {
     ObjString* name;   /* Function name (NULL for top-level script) */
 } ObjFunction;
 
+/* Heap-allocated dynamic array object. */
+typedef struct {
+    Obj obj;                /* Base object (must be first field) */
+    ElemTypeKind element_type; /* Type of elements stored */
+    DynArray elements;      /* DynArray of Value */
+} ObjArray;
+
 /* --- Type check macros --- */
 #define OBJ_TYPE(value)      (AS_OBJ(value)->type)
 #define IS_STRING(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
@@ -43,9 +61,15 @@ typedef struct {
 #define AS_CSTRING(value)    (((ObjString*)AS_OBJ(value))->chars)
 #define IS_FUNCTION(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_FUNCTION)
 #define AS_FUNCTION(value)   ((ObjFunction*)AS_OBJ(value))
+#define IS_ARRAY(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_ARRAY)
+#define AS_ARRAY(value)      ((ObjArray*)AS_OBJ(value))
 
 /* Allocate a new ObjFunction. Initializes chunk, sets arity=0, name=NULL. */
 ObjFunction* new_function(void);
+
+/* Allocate a new ObjArray. Initializes empty DynArray, sets element_type.
+ * Registered in the object linked list. */
+ObjArray* new_array(ElemTypeKind elem_type);
 
 /* --- UTF-8 codepoint helpers --- */
 

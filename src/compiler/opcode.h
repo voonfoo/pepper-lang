@@ -62,6 +62,10 @@ typedef enum {
 
     /* Indexing */
     OP_INDEX_GET,       /* Pop index, pop object, push element */
+    OP_INDEX_SET,       /* Pop value, pop index, peek array, set element, push value */
+
+    /* Arrays */
+    OP_ARRAY_NEW,       /* Create array from stack: [opcode][count] -- pop count values, push ObjArray */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

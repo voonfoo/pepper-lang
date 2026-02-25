@@ -155,21 +155,22 @@ static ASTNode* parse_type_annotation(Parser* p) {
     /* Array type: [type] */
     if (check(p, TOKEN_LEFT_BRACKET)) {
         advance(p);
-        int line = p->previous.line;
-        int col = p->previous.column;
+        Token bracket = p->previous;
+        int line = bracket.line;
+        int col = bracket.column;
 
         /* Parse inner type */
         ASTNode* inner = parse_type_annotation(p);
-        (void)inner; /* Array type annotation stores name token */
         consume(p, TOKEN_RIGHT_BRACKET, "expected ']' after array type");
 
-        /* For now, create a type annotation with the bracket token */
+        /* Create a type annotation with TOKEN_LEFT_BRACKET as name type
+         * to signal "array type". The inner_type node carries the element type. */
         ASTNode* node = arena_new(p->arena, ASTNode, 1);
         node->type = NODE_TYPE_ANNOTATION;
         node->line = line;
         node->column = col;
-        /* Store a synthetic token for array type */
-        node->type_ann.name = p->previous;
+        node->type_ann.name = bracket;
+        node->type_ann.inner_type = inner;
         return node;
     }
 

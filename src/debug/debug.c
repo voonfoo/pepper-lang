@@ -133,6 +133,10 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return invoke_instruction("OP_INVOKE", chunk, offset);
         case OP_INDEX_GET:
             return simple_instruction("OP_INDEX_GET", offset);
+        case OP_INDEX_SET:
+            return simple_instruction("OP_INDEX_SET", offset);
+        case OP_ARRAY_NEW:
+            return byte_instruction("OP_ARRAY_NEW", chunk, offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

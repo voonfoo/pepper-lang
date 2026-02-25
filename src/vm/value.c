@@ -19,6 +19,23 @@ static void print_object(Value value, FILE* stream) {
             }
             break;
         }
+        case OBJ_ARRAY: {
+            ObjArray* arr = AS_ARRAY(value);
+            fprintf(stream, "[");
+            for (int i = 0; i < arr->elements.count; i++) {
+                if (i > 0) fprintf(stream, ", ");
+                Value elem = ARRAY_GET(arr->elements, Value, i);
+                if (IS_STRING(elem)) {
+                    fprintf(stream, "\"");
+                    value_print(elem, stream);
+                    fprintf(stream, "\"");
+                } else {
+                    value_print(elem, stream);
+                }
+            }
+            fprintf(stream, "]");
+            break;
+        }
     }
 }
 
@@ -84,6 +101,21 @@ void value_to_string(Value value, StringBuffer* buf) {
                 } else {
                     string_buffer_append(buf, "<fn script>", 11);
                 }
+            } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
+                ObjArray* arr = AS_ARRAY(value);
+                string_buffer_append(buf, "[", 1);
+                for (int i = 0; i < arr->elements.count; i++) {
+                    if (i > 0) string_buffer_append(buf, ", ", 2);
+                    Value elem = ARRAY_GET(arr->elements, Value, i);
+                    if (IS_STRING(elem)) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(elem, buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(elem, buf);
+                    }
+                }
+                string_buffer_append(buf, "]", 1);
             }
             break;
     }

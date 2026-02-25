@@ -20,8 +20,42 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_STR:   return "str";
         case TYPE_VOID:  return "void";
         case TYPE_ERROR: return "<error>";
+        case TYPE_ARRAY: return "[?]";
     }
     return "<unknown>";
+}
+
+const char* type_name_full(const PepperType* type) {
+    static char buf[256];
+    if (type->kind == TYPE_ARRAY && type->array.element_type != NULL) {
+        const char* inner = type_name_full(type->array.element_type);
+        size_t inner_len = strlen(inner);
+        if (inner_len + 3 > sizeof(buf)) inner_len = sizeof(buf) - 3;
+        buf[0] = '[';
+        memcpy(buf + 1, inner, inner_len);
+        buf[1 + inner_len] = ']';
+        buf[2 + inner_len] = '\0';
+        return buf;
+    }
+    return type_name(type->kind);
+}
+
+bool types_equal(const PepperType* a, const PepperType* b) {
+    if (a->kind != b->kind) return false;
+    if (a->kind == TYPE_ARRAY) {
+        if (a->array.element_type == NULL || b->array.element_type == NULL) {
+            return a->array.element_type == b->array.element_type;
+        }
+        return types_equal(a->array.element_type, b->array.element_type);
+    }
+    return true;  /* Simple types: equal if kind matches */
+}
+
+/* Helper to clone a PepperType onto the arena (for compound types). */
+static PepperType* clone_type(const PepperType* src, Arena* arena) {
+    PepperType* t = arena_new(arena, PepperType, 1);
+    *t = *src;
+    return t;
 }
 
 /* ---------- Internal: Symbol ---------- */
@@ -161,6 +195,24 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
     if (type_ann == NULL) return TYPE_VOID_VAL;
 
     Token name = type_ann->type_ann.name;
+
+    /* Array type: [T] -- parser stores TOKEN_LEFT_BRACKET as name type */
+    if (name.type == TOKEN_LEFT_BRACKET) {
+        ASTNode* inner = type_ann->type_ann.inner_type;
+        if (inner == NULL) {
+            type_error(c, type_ann, "missing element type in array type annotation");
+            return TYPE_ERROR_VAL;
+        }
+        PepperType inner_type = resolve_type(c, inner);
+        if (inner_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+        /* Build compound TYPE_ARRAY */
+        PepperType* elem = clone_type(&inner_type, c->arena);
+        PepperType result;
+        result.kind = TYPE_ARRAY;
+        result.array.element_type = elem;
+        return result;
+    }
 
     /* Match token type directly for known type keywords */
     switch (name.type) {
@@ -441,14 +493,23 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
     if (node->var_decl.type_ann != NULL) {
         /* Explicit type annotation -- initializer must match exactly */
         var_type = resolve_type(c, node->var_decl.type_ann);
-        if (var_type.kind != TYPE_ERROR && init_type.kind != TYPE_ERROR &&
-            var_type.kind != init_type.kind) {
+
+        /* Special case: empty array literal [] with annotation [T] */
+        if (var_type.kind == TYPE_ARRAY && init_type.kind == TYPE_ARRAY &&
+            init_type.array.element_type == NULL) {
+            /* Empty array -- use annotation's element type. OK. */
+        } else if (var_type.kind != TYPE_ERROR && init_type.kind != TYPE_ERROR &&
+            !types_equal(&var_type, &init_type)) {
             type_error(c, node, "type error: expected %s, got %s",
-                       type_name(var_type.kind), type_name(init_type.kind));
+                       type_name_full(&var_type), type_name_full(&init_type));
             return TYPE_ERROR_VAL;
         }
     } else {
         /* No annotation -- infer from initializer */
+        if (init_type.kind == TYPE_ARRAY && init_type.array.element_type == NULL) {
+            type_error(c, node, "cannot infer type of empty array, pup! Add a type annotation");
+            return TYPE_ERROR_VAL;
+        }
         var_type = init_type;
     }
 
@@ -479,7 +540,37 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
 /* ---------- Assignment type checking ---------- */
 
 static PepperType check_assign(Checker* c, ASTNode* node) {
-    /* The target must be an identifier (for Phase 3) */
+    /* Index assignment: arr[i] = val */
+    if (node->assign.target != NULL &&
+        node->assign.target->type == NODE_INDEX) {
+        PepperType obj_type = check_node(c, node->assign.target->index_expr.object);
+        PepperType idx_type = check_node(c, node->assign.target->index_expr.index);
+        PepperType val_type = check_node(c, node->assign.value);
+
+        if (obj_type.kind == TYPE_ERROR || idx_type.kind == TYPE_ERROR ||
+            val_type.kind == TYPE_ERROR) {
+            return TYPE_VOID_VAL;
+        }
+
+        if (obj_type.kind != TYPE_ARRAY) {
+            type_error(c, node, "only arrays support index assignment, pup!");
+            return TYPE_ERROR_VAL;
+        }
+        if (idx_type.kind != TYPE_INT) {
+            type_error(c, node, "array index must be int, got %s",
+                       type_name(idx_type.kind));
+            return TYPE_ERROR_VAL;
+        }
+        if (obj_type.array.element_type != NULL &&
+            !types_equal(&val_type, obj_type.array.element_type)) {
+            type_error(c, node, "type error: expected %s, got %s",
+                       type_name_full(obj_type.array.element_type),
+                       type_name_full(&val_type));
+        }
+        return TYPE_VOID_VAL;
+    }
+
+    /* The target must be an identifier */
     if (node->assign.target == NULL ||
         node->assign.target->type != NODE_IDENTIFIER) {
         type_error(c, node, "invalid assignment target");
@@ -504,9 +595,9 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     /* Check the assigned value's type matches the variable's type */
     PepperType value_type = check_node(c, node->assign.value);
     if (value_type.kind != TYPE_ERROR && sym->type.kind != TYPE_ERROR &&
-        value_type.kind != sym->type.kind) {
+        !types_equal(&value_type, &sym->type)) {
         type_error(c, node, "type error: expected %s, got %s",
-                   type_name(sym->type.kind), type_name(value_type.kind));
+                   type_name_full(&sym->type), type_name_full(&value_type));
     }
 
     return TYPE_VOID_VAL;
@@ -593,14 +684,71 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                            type_name(arg_type.kind));
                 return TYPE_ERROR_VAL;
             }
-            /* Returns str for now; Plan 02 will change to [str] after arrays exist */
-            return TYPE_STR_VAL;
+            /* Returns [str] -- array of strings */
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = clone_type(&TYPE_STR_VAL, c->arena);
+            return result;
         }
         if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
             type_error(c, node, "join() is not available on strings, pup! (use on arrays)");
             return TYPE_ERROR_VAL;
         }
         type_error(c, node, "string has no method '%.*s', pup!",
+                   method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
+    if (recv_type.kind == TYPE_ARRAY) {
+        /* Array methods */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        if (method_name.length == 4 && memcmp(method_name.start, "push", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "push() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0]);
+            if (arg_type.kind != TYPE_ERROR && recv_type.array.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.array.element_type)) {
+                type_error(c, node->call.args[0],
+                           "push() argument must be %s, got %s",
+                           type_name_full(recv_type.array.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "pop() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                return *recv_type.array.element_type;
+            }
+            return TYPE_ERROR_VAL;
+        }
+        if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "join() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0]);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "join() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_STR_VAL;
+        }
+        type_error(c, node, "array has no method '%.*s', pup!",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -627,6 +775,18 @@ static PepperType check_index_expr(Checker* c, ASTNode* node) {
             return TYPE_ERROR_VAL;
         }
         return TYPE_STR_VAL;
+    }
+
+    if (obj_type.kind == TYPE_ARRAY) {
+        if (idx_type.kind != TYPE_INT) {
+            type_error(c, node, "array index must be int, got %s",
+                       type_name(idx_type.kind));
+            return TYPE_ERROR_VAL;
+        }
+        if (obj_type.array.element_type != NULL) {
+            return *obj_type.array.element_type;
+        }
+        return TYPE_ERROR_VAL;
     }
 
     type_error(c, node, "type '%s' is not indexable, pup!",
@@ -928,6 +1088,44 @@ static PepperType check_fstring(Checker* c, ASTNode* node) {
     return TYPE_STR_VAL;
 }
 
+/* ---------- Array literal type checking ---------- */
+
+static PepperType check_array_literal(Checker* c, ASTNode* node) {
+    int count = node->array_literal.element_count;
+
+    if (count == 0) {
+        /* Empty array literal -- return TYPE_ARRAY with NULL element_type.
+         * check_var_decl will fill in element type from annotation context.
+         * If used without annotation context, the NULL element_type signals
+         * "unknown element type" which can be reported as an error. */
+        PepperType result;
+        result.kind = TYPE_ARRAY;
+        result.array.element_type = NULL;
+        return result;
+    }
+
+    /* Check first element to determine array type */
+    PepperType first_type = check_node(c, node->array_literal.elements[0]);
+    if (first_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    /* All elements must have the same type */
+    for (int i = 1; i < count; i++) {
+        PepperType elem_type = check_node(c, node->array_literal.elements[i]);
+        if (elem_type.kind == TYPE_ERROR) continue;
+        if (!types_equal(&first_type, &elem_type)) {
+            type_error(c, node->array_literal.elements[i],
+                       "array elements must all be the same type: expected %s, got %s",
+                       type_name_full(&first_type), type_name_full(&elem_type));
+        }
+    }
+
+    /* Build TYPE_ARRAY with element type */
+    PepperType result;
+    result.kind = TYPE_ARRAY;
+    result.array.element_type = clone_type(&first_type, c->arena);
+    return result;
+}
+
 /* ---------- Breed definition type checking (minimal for Phase 3) ---------- */
 
 static PepperType check_breed_def(Checker* c, ASTNode* node) {
@@ -1015,8 +1213,10 @@ static PepperType check_node(Checker* c, ASTNode* node) {
             /* Standalone member access (not method call) -- not yet supported */
             return TYPE_VOID_VAL;
 
-        /* Nodes not yet type-checked (Phase 6+) */
         case NODE_ARRAY_LITERAL:
+            return check_array_literal(c, node);
+
+        /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:
         case NODE_TYPE_ANNOTATION:
             return TYPE_VOID_VAL;

@@ -7,30 +7,45 @@
 
 /* ---------- Type representation ---------- */
 
-typedef enum {
+typedef enum PepperTypeKind {
     TYPE_INT,       /* int (64-bit signed integer) */
     TYPE_FLOAT,     /* float (64-bit IEEE 754) */
     TYPE_BOOL,      /* bool (good/bad) */
     TYPE_STR,       /* str (immutable string) */
     TYPE_VOID,      /* void (no value -- functions without return type) */
     TYPE_ERROR,     /* poison type -- suppresses cascading errors */
+    TYPE_ARRAY,     /* array type [T] -- element_type gives T */
 } PepperTypeKind;
 
-typedef struct {
+typedef struct PepperType PepperType;
+struct PepperType {
     PepperTypeKind kind;
-} PepperType;
+    union {
+        struct { PepperType* element_type; } array;  /* For TYPE_ARRAY */
+    };
+};
 
-/* Predefined type constants (compare by kind, not pointer) */
-static const PepperType TYPE_INT_VAL   = { TYPE_INT };
-static const PepperType TYPE_FLOAT_VAL = { TYPE_FLOAT };
-static const PepperType TYPE_BOOL_VAL  = { TYPE_BOOL };
-static const PepperType TYPE_STR_VAL   = { TYPE_STR };
-static const PepperType TYPE_VOID_VAL  = { TYPE_VOID };
-static const PepperType TYPE_ERROR_VAL = { TYPE_ERROR };
+/* Predefined type constants (compare by kind, not pointer).
+ * Simple types only use 'kind', so the union is left zero-initialized. */
+static const PepperType TYPE_INT_VAL   = { TYPE_INT, {{0}} };
+static const PepperType TYPE_FLOAT_VAL = { TYPE_FLOAT, {{0}} };
+static const PepperType TYPE_BOOL_VAL  = { TYPE_BOOL, {{0}} };
+static const PepperType TYPE_STR_VAL   = { TYPE_STR, {{0}} };
+static const PepperType TYPE_VOID_VAL  = { TYPE_VOID, {{0}} };
+static const PepperType TYPE_ERROR_VAL = { TYPE_ERROR, {{0}} };
 
-/* Return a human-readable name for a type kind.
+/* Return a human-readable name for a type.
+ * For simple types: "int", "str", etc.
+ * For array types: "[int]", "[str]", etc. (uses static buffer). */
+const char* type_name_full(const PepperType* type);
+
+/* Return a human-readable name for a type kind (simple types only).
  * E.g. TYPE_INT -> "int", TYPE_ERROR -> "<error>" */
 const char* type_name(PepperTypeKind kind);
+
+/* Compare two types for structural equality.
+ * For TYPE_ARRAY, recursively compares element types. */
+bool types_equal(const PepperType* a, const PepperType* b);
 
 /* ---------- Type error ---------- */
 

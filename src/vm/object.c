@@ -26,6 +26,21 @@ ObjFunction* new_function(void) {
     return fn;
 }
 
+ObjArray* new_array(ElemTypeKind elem_type) {
+    ObjArray* arr = ALLOC(ObjArray, 1);
+    if (arr == NULL) return NULL;
+
+    arr->obj.type = OBJ_ARRAY;
+    arr->obj.ref_count = 1;
+    arr->obj.next = objects;
+    objects = (Obj*)arr;
+
+    arr->element_type = elem_type;
+    ARRAY_INIT(arr->elements, Value);
+
+    return arr;
+}
+
 void intern_table_init(void) {
     table_init(&intern_table);
     objects = NULL;
@@ -202,6 +217,12 @@ void obj_free(Obj* obj) {
             ObjFunction* fn = (ObjFunction*)obj;
             chunk_free(&fn->chunk);
             FREE(fn);
+            break;
+        }
+        case OBJ_ARRAY: {
+            ObjArray* arr = (ObjArray*)obj;
+            ARRAY_FREE(arr->elements);
+            FREE(arr);
             break;
         }
     }
