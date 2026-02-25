@@ -147,8 +147,8 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
 |-------|----------------|--------|-----------|
 | 1. Foundation & Lexer | 3/3 | Complete | 2026-02-24 |
 | 2. Parser & AST | 3/3 | Complete | 2026-02-25 |
-| 3. Type Checker | 1/2 | Complete    | 2026-02-25 |
-| 4. Bytecode Compiler & VM | 0/4 | Planned | - |
-| 5. Control Flow & Functions | 0/0 | Complete    | 2026-02-25 |
-| 6. Collections, Closures & Breed | 0/4 | Planned | - |
-| 7. Modules, Standard Library & Polish | 0/0 | Not started | - |
+| 3. Type Checker | 2/2 | Complete | 2026-02-25 |
+| 4. Bytecode Compiler & VM | 4/4 | Complete | 2026-02-25 |
+| 5. Control Flow & Functions | 2/2 | Complete | 2026-02-25 |
+| 6. Collections, Closures & Breed | 3/4 | In Progress | - |
+| 7. Modules, Standard Library & Polish | 0/3 | Not started | - |

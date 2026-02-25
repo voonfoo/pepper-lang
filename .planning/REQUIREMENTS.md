@@ -37,7 +37,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **FUNC-01**: Function definitions with `fn`, typed parameters, and return type annotations
 - [x] **FUNC-02**: Function calls with compile-time argument count and type validation
 - [x] **FUNC-03**: Recursion via call stack with stack overflow protection
-- [ ] **FUNC-04**: Closures that capture variables from enclosing scope via upvalue tracking
+- [x] **FUNC-04**: Closures that capture variables from enclosing scope via upvalue tracking
 
 ### Data Structures
 
@@ -127,7 +127,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | FUNC-01 | Phase 5 | Complete |
 | FUNC-02 | Phase 5 | Complete |
 | FUNC-03 | Phase 5 | Complete |
-| FUNC-04 | Phase 6 | Pending |
+| FUNC-04 | Phase 6 | Complete |
 | DATA-01 | Phase 6 | Complete |
 | DATA-02 | Phase 6 | Complete |
 | DATA-03 | Phase 6 | Pending |

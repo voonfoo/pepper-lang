@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 6 of 7 (Collections, Closures & Breed)
-Plan: 2 of 4 in current phase
+Plan: 3 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 06-02-PLAN.md
+Last activity: 2026-02-25 -- Completed 06-03-PLAN.md
 
-Progress: [#########.] 89%
+Progress: [#########.] 92%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 16
-- Average duration: 7min
-- Total execution time: 2.04 hours
+- Total plans completed: 17
+- Average duration: 8min
+- Total execution time: 2.37 hours
 
 **By Phase:**
 
@@ -32,11 +32,11 @@ Progress: [#########.] 89%
 | 3. Type Checker | 2/2 | 9min | 5min |
 | 4. Bytecode Compiler & VM | 4/4 | 24min | 6min |
 | 5. Control Flow & Functions | 2/2 | 18min | 9min |
-| 6. Collections, Closures & Breed | 2/4 | 13min | 7min |
+| 6. Collections, Closures & Breed | 3/4 | 33min | 11min |
 
 **Recent Trend:**
-- Last 5 plans: 4min, 11min, 7min, 5min, 8min
-- Trend: stable
+- Last 5 plans: 11min, 7min, 5min, 8min, 20min
+- Trend: stable (closure plan longer due to cross-cutting checker fix)
 
 *Updated after each plan completion*
 
@@ -121,6 +121,9 @@ Recent decisions affecting current work:
 - 06-02: Parser stores TOKEN_LEFT_BRACKET in type_ann.name + inner_type node for array type annotations
 - 06-02: Array push() returns array for stack consistency (result OP_POP'd anyway)
 - 06-02: OP_ARRAY_NEW byte operand limits literal to 255 elements (sufficient for v1)
+- 06-03: Top-level script closure NOT pushed on stack (backward compat with slot indices, ref counting makes GC roots unnecessary)
+- 06-03: Checker two-pass extended to nested function bodies (register nested fn signatures before checking body)
+- 06-03: Lambda expressions and function type annotations deferred (not needed for core closure capture)
 
 ### Pending Todos
 
@@ -133,5 +136,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-02-PLAN.md
+Stopped at: Completed 06-03-PLAN.md
 Resume file: None
