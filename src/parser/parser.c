@@ -311,9 +311,11 @@ static ASTNode* fstring(Parser* p) {
             /* Parse the expression between { and } */
             int expr_len = end - start;
             if (expr_len > 0) {
-                /* Create a temporary source string for the expression */
-                char* expr_src = (char*)malloc(expr_len + 1);
-                memcpy(expr_src, content + start, expr_len);
+                /* Create an arena-allocated source string for the expression.
+                 * Tokens in the sub-parser's AST will reference this memory,
+                 * so it must live as long as the arena (not be freed early). */
+                char* expr_src = arena_alloc(p->arena, (size_t)(expr_len + 1), 1);
+                memcpy(expr_src, content + start, (size_t)expr_len);
                 expr_src[expr_len] = '\0';
 
                 /* Create a sub-lexer and sub-parser for the expression */
@@ -334,7 +336,7 @@ static ASTNode* fstring(Parser* p) {
                 }
 
                 ARRAY_FREE(sub_parser.errors);
-                free(expr_src);
+                /* expr_src is arena-allocated; freed when arena is destroyed */
             }
 
             i = end + 1; /* skip past } */

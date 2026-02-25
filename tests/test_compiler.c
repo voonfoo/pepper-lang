@@ -936,6 +936,157 @@ void test_compile_nested_loop_break(void) {
     TEST_ASSERT_EQUAL_INT(2, loop_count);
 }
 
+/* ========== Phase 6 Plan 01: F-string compilation tests ========== */
+
+void test_compile_fstring_simple(void) {
+    /* f"hello {name}" with name as a string variable */
+    TestCompileResult r = compile_source(
+        "let name: str = \"world\"\nbark(f\"hello {name}\")\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* The fstring should produce:
+     * constant "hello " + OP_GET_LOCAL(name) + OP_TO_STRING + OP_ADD
+     */
+    bool has_to_string = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_TO_STRING) {
+            has_to_string = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_to_string);
+}
+
+void test_compile_fstring_expression(void) {
+    /* f"{x + 1}" where x is an int */
+    TestCompileResult r = compile_source(
+        "let x: int = 41\nbark(f\"{x + 1}\")\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should have OP_ADD (for x+1), then OP_TO_STRING */
+    bool has_add = false;
+    bool has_to_string = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_ADD) has_add = true;
+        if (r.chunk->code[i] == OP_TO_STRING) has_to_string = true;
+    }
+    TEST_ASSERT_TRUE(has_add);
+    TEST_ASSERT_TRUE(has_to_string);
+}
+
+void test_compile_fstring_empty(void) {
+    /* f"" -> should produce empty string constant */
+    TestCompileResult r = compile_source("bark(f\"\")\n");
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should produce a constant "" followed by OP_BARK */
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
+    uint8_t idx = r.chunk->code[1];
+    Value v = ARRAY_GET(r.chunk->constants, Value, idx);
+    TEST_ASSERT_TRUE(IS_STRING(v));
+    TEST_ASSERT_EQUAL_STRING("", AS_CSTRING(v));
+}
+
+void test_compile_method_call(void) {
+    /* name.length() -> OP_GET_LOCAL + OP_INVOKE(length, 0) */
+    TestCompileResult r = compile_source(
+        "let name: str = \"hello\"\nname.length()\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    /* Should contain OP_INVOKE */
+    bool has_invoke = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_INVOKE) {
+            has_invoke = true;
+            /* arg_count should be 0 */
+            uint8_t arg_count = r.chunk->code[i + 2];
+            TEST_ASSERT_EQUAL_UINT8(0, arg_count);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_invoke);
+}
+
+void test_compile_method_call_with_arg(void) {
+    /* name.contains("dog") -> OP_GET_LOCAL + constant "dog" + OP_INVOKE(contains, 1) */
+    TestCompileResult r = compile_source(
+        "let name: str = \"hotdog\"\nname.contains(\"dog\")\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    bool has_invoke = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_INVOKE) {
+            has_invoke = true;
+            /* arg_count should be 1 */
+            uint8_t arg_count = r.chunk->code[i + 2];
+            TEST_ASSERT_EQUAL_UINT8(1, arg_count);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_invoke);
+}
+
+void test_compile_string_index(void) {
+    /* name[0] -> OP_GET_LOCAL + OP_CONSTANT(0) + OP_INDEX_GET */
+    TestCompileResult r = compile_source(
+        "let name: str = \"hello\"\nname[0]\n"
+    );
+    TEST_ASSERT_FALSE(r.had_error);
+
+    bool has_index_get = false;
+    for (int i = 0; i < r.chunk->count; i++) {
+        if (r.chunk->code[i] == OP_INDEX_GET) {
+            has_index_get = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(has_index_get);
+}
+
+/* ========== Phase 6 Plan 01: Checker method/index validation ========== */
+
+void test_checker_string_method_length(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let s: str = \"hello\"\nbark(s.length())\n"
+    ));
+}
+
+void test_checker_string_method_contains(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let s: str = \"hello\"\nbark(s.contains(\"ell\"))\n"
+    ));
+}
+
+void test_checker_string_method_slice(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let s: str = \"hello\"\nbark(s.slice(0, 3))\n"
+    ));
+}
+
+void test_checker_string_method_unknown(void) {
+    TEST_ASSERT_TRUE(checker_has_error(
+        "let s: str = \"hello\"\ns.foo()\n",
+        "string has no method 'foo'"
+    ));
+}
+
+void test_checker_string_index_valid(void) {
+    TEST_ASSERT_TRUE(checker_passes(
+        "let s: str = \"hello\"\nbark(s[0])\n"
+    ));
+}
+
+void test_checker_string_index_wrong_type(void) {
+    TEST_ASSERT_TRUE(checker_has_error(
+        "let s: str = \"hello\"\ns[\"a\"]\n",
+        "string index must be int"
+    ));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1040,6 +1191,26 @@ int main(void) {
     RUN_TEST(test_compile_fn_void_implicit_return);
     RUN_TEST(test_compile_fn_explicit_return);
     RUN_TEST(test_compile_bark_still_uses_op_bark);
+
+    /* Phase 6 Plan 01: F-string compilation */
+    RUN_TEST(test_compile_fstring_simple);
+    RUN_TEST(test_compile_fstring_expression);
+    RUN_TEST(test_compile_fstring_empty);
+
+    /* Phase 6 Plan 01: Method call compilation */
+    RUN_TEST(test_compile_method_call);
+    RUN_TEST(test_compile_method_call_with_arg);
+
+    /* Phase 6 Plan 01: String index compilation */
+    RUN_TEST(test_compile_string_index);
+
+    /* Phase 6 Plan 01: Checker method/index validation */
+    RUN_TEST(test_checker_string_method_length);
+    RUN_TEST(test_checker_string_method_contains);
+    RUN_TEST(test_checker_string_method_slice);
+    RUN_TEST(test_checker_string_method_unknown);
+    RUN_TEST(test_checker_string_index_valid);
+    RUN_TEST(test_checker_string_index_wrong_type);
 
     return UNITY_END();
 }

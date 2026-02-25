@@ -636,6 +636,135 @@ void test_fizzbuzz(void) {
     );
 }
 
+/* ========== IO-03: F-string interpolation ========== */
+
+void test_fstring_basic(void) {
+    InterpretResult r = run_program(
+        "let name: str = \"Pepper\"\nbark(f\"Hello, {name}!\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Hello, Pepper!\n", captured_output);
+}
+
+void test_fstring_expression(void) {
+    InterpretResult r = run_program(
+        "let x: int = 42\nbark(f\"Value: {x + 1}\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Value: 43\n", captured_output);
+}
+
+void test_fstring_multiple_parts(void) {
+    InterpretResult r = run_program(
+        "let a: int = 1\nlet b: int = 2\nbark(f\"{a} + {b} = {a + b}\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1 + 2 = 3\n", captured_output);
+}
+
+void test_fstring_nested_method(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello\"\nbark(f\"Length: {s.length()}\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Length: 5\n", captured_output);
+}
+
+void test_fstring_bool_value(void) {
+    InterpretResult r = run_program(
+        "let v: bool = good\nbark(f\"Result: {v}\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Result: good\n", captured_output);
+}
+
+void test_fstring_empty(void) {
+    InterpretResult r = run_program("bark(f\"\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("\n", captured_output);
+}
+
+/* ========== DATA-02: String methods ========== */
+
+void test_string_length(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello\"\nbark(s.length())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\n", captured_output);
+}
+
+void test_string_length_empty(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"\"\nbark(s.length())\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+void test_string_contains_true(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello world\"\nbark(s.contains(\"world\"))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("good\n", captured_output);
+}
+
+void test_string_contains_false(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello\"\nbark(s.contains(\"xyz\"))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("bad\n", captured_output);
+}
+
+void test_string_index_first(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello\"\nbark(s[0])\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("h\n", captured_output);
+}
+
+void test_string_index_last(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello\"\nbark(s[4])\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("o\n", captured_output);
+}
+
+void test_string_index_bounds_error(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hi\"\nbark(s[5])\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_string_slice(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello world\"\nbark(s.slice(0, 5))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
+}
+
+void test_string_slice_middle(void) {
+    InterpretResult r = run_program(
+        "let s: str = \"hello world\"\nbark(s.slice(6, 11))\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("world\n", captured_output);
+}
+
+void test_string_concat_vars(void) {
+    InterpretResult r = run_program(
+        "let a: str = \"hello \"\nlet b: str = \"world\"\nbark(a + b)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -740,6 +869,26 @@ int main(void) {
 
     /* FizzBuzz acceptance test */
     RUN_TEST(test_fizzbuzz);
+
+    /* IO-03: F-string interpolation */
+    RUN_TEST(test_fstring_basic);
+    RUN_TEST(test_fstring_expression);
+    RUN_TEST(test_fstring_multiple_parts);
+    RUN_TEST(test_fstring_nested_method);
+    RUN_TEST(test_fstring_bool_value);
+    RUN_TEST(test_fstring_empty);
+
+    /* DATA-02: String methods */
+    RUN_TEST(test_string_length);
+    RUN_TEST(test_string_length_empty);
+    RUN_TEST(test_string_contains_true);
+    RUN_TEST(test_string_contains_false);
+    RUN_TEST(test_string_index_first);
+    RUN_TEST(test_string_index_last);
+    RUN_TEST(test_string_index_bounds_error);
+    RUN_TEST(test_string_slice);
+    RUN_TEST(test_string_slice_middle);
+    RUN_TEST(test_string_concat_vars);
 
     return UNITY_END();
 }
