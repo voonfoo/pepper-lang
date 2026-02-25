@@ -93,17 +93,19 @@ static InterpretResult run_program(const char* source) {
         return INTERPRET_COMPILE_ERROR;
     }
 
-    /* Execute (with stdout capture) */
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    /* Execute (with stdout capture).
+     * Heap-allocate VM (~277KB) to avoid C stack overflow on MSVC. */
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
     register_all_stdlib();
 
     capture_start();
-    InterpretResult result = vm_interpret(&vm, comp.function, source, "test.poodle");
+    InterpretResult result = vm_interpret(vm, comp.function, source, "test.poodle");
     capture_end();
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 
     return result;
 }
@@ -1190,16 +1192,17 @@ static InterpretResult run_program_with_file_path(const char* source, const char
         return INTERPRET_COMPILE_ERROR;
     }
 
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
     register_all_stdlib();
 
     capture_start();
-    InterpretResult result = vm_interpret(&vm, comp.function, source, file_path);
+    InterpretResult result = vm_interpret(vm, comp.function, source, file_path);
     capture_end();
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 
     return result;
 }
@@ -1389,20 +1392,21 @@ void test_compile_repl_expression_returns_value(void) {
     TEST_ASSERT_FALSE(comp.had_error);
 
     /* Execute and check the return value */
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
     register_all_stdlib();
 
-    InterpretResult result = vm_interpret(&vm, comp.function, "3 + 4\n", "<test>");
+    InterpretResult result = vm_interpret(vm, comp.function, "3 + 4\n", "<test>");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
 
     /* In REPL mode, the expression result is stored in last_result */
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_TRUE(IS_INT(vm.last_result));
-    TEST_ASSERT_EQUAL_INT64(7, AS_INT(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_TRUE(IS_INT(vm->last_result));
+    TEST_ASSERT_EQUAL_INT64(7, AS_INT(vm->last_result));
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 }
 
 void test_compile_repl_string_expression(void) {
@@ -1415,19 +1419,20 @@ void test_compile_repl_string_expression(void) {
     arena_destroy(&arena);
     TEST_ASSERT_FALSE(comp.had_error);
 
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
 
-    InterpretResult result = vm_interpret(&vm, comp.function, "\"hello\"\n", "<test>");
+    InterpretResult result = vm_interpret(vm, comp.function, "\"hello\"\n", "<test>");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
 
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_TRUE(IS_OBJ(vm.last_result));
-    TEST_ASSERT_TRUE(IS_STRING(vm.last_result));
-    TEST_ASSERT_EQUAL_STRING("hello", AS_CSTRING(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_TRUE(IS_OBJ(vm->last_result));
+    TEST_ASSERT_TRUE(IS_STRING(vm->last_result));
+    TEST_ASSERT_EQUAL_STRING("hello", AS_CSTRING(vm->last_result));
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 }
 
 void test_compile_repl_statement_returns_void(void) {
@@ -1443,31 +1448,32 @@ void test_compile_repl_statement_returns_void(void) {
     arena_destroy(&arena);
     TEST_ASSERT_FALSE(comp.had_error);
 
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
 
     capture_start();
-    InterpretResult result = vm_interpret(&vm, comp.function, "bark(42)\n", "<test>");
+    InterpretResult result = vm_interpret(vm, comp.function, "bark(42)\n", "<test>");
     capture_end();
 
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
     TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
 
     /* bark is an expression stmt but treated specially -- void return */
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_TRUE(IS_BOOL(vm.last_result));
-    TEST_ASSERT_FALSE(AS_BOOL(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm->last_result));
+    TEST_ASSERT_FALSE(AS_BOOL(vm->last_result));
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 }
 
 void test_repl_variable_persistence(void) {
     /* Variables defined in one REPL input should be accessible from the VM globals
      * in the next input. The globals table carries across vm_interpret calls. */
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
     register_all_stdlib();
 
     /* First input: define a global variable.
@@ -1486,10 +1492,10 @@ void test_repl_variable_persistence(void) {
     arena_destroy(&arena1);
     TEST_ASSERT_FALSE(comp1.had_error);
 
-    InterpretResult r1 = vm_interpret(&vm, comp1.function, "3 * 7\n", "<test>");
+    InterpretResult r1 = vm_interpret(vm, comp1.function, "3 * 7\n", "<test>");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_EQUAL_INT64(21, AS_INT(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_EQUAL_INT64(21, AS_INT(vm->last_result));
 
     /* Second input: another expression */
     Arena arena2 = arena_create(64 * 1024);
@@ -1499,12 +1505,13 @@ void test_repl_variable_persistence(void) {
     arena_destroy(&arena2);
     TEST_ASSERT_FALSE(comp2.had_error);
 
-    InterpretResult r2 = vm_interpret(&vm, comp2.function, "10 + 5\n", "<test>");
+    InterpretResult r2 = vm_interpret(vm, comp2.function, "10 + 5\n", "<test>");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_EQUAL_INT64(15, AS_INT(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_EQUAL_INT64(15, AS_INT(vm->last_result));
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 }
 
 void test_normal_compile_still_pops_expression(void) {
@@ -1517,19 +1524,20 @@ void test_normal_compile_still_pops_expression(void) {
     arena_destroy(&arena);
     TEST_ASSERT_FALSE(comp.had_error);
 
-    VM vm;
-    vm_init(&vm);
-    register_builtin_natives(&vm);
+    VM* vm = (VM*)malloc(sizeof(VM));
+    vm_init(vm);
+    register_builtin_natives(vm);
 
-    InterpretResult result = vm_interpret(&vm, comp.function, "3 + 4\n", "<test>");
+    InterpretResult result = vm_interpret(vm, comp.function, "3 + 4\n", "<test>");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
 
     /* Normal compile returns void sentinel */
-    TEST_ASSERT_TRUE(vm.has_last_result);
-    TEST_ASSERT_TRUE(IS_BOOL(vm.last_result));
-    TEST_ASSERT_FALSE(AS_BOOL(vm.last_result));
+    TEST_ASSERT_TRUE(vm->has_last_result);
+    TEST_ASSERT_TRUE(IS_BOOL(vm->last_result));
+    TEST_ASSERT_FALSE(AS_BOOL(vm->last_result));
 
-    vm_free(&vm);
+    vm_free(vm);
+    free(vm);
 }
 
 /* ========== Unity main ========== */
