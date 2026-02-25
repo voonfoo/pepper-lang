@@ -321,6 +321,13 @@ void obj_free(Obj* obj) {
         }
         case OBJ_INSTANCE: {
             ObjInstance* instance = (ObjInstance*)obj;
+            /* Free heap-allocated Value* stored in each field entry */
+            for (int i = 0; i < instance->fields.capacity; i++) {
+                Entry* entry = &instance->fields.entries[i];
+                if (entry->is_occupied && entry->value != NULL) {
+                    FREE(entry->value);
+                }
+            }
             table_free(&instance->fields);
             FREE(instance);
             break;

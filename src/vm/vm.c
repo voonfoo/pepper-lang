@@ -1045,6 +1045,13 @@ static InterpretResult run(VM* vm) {
 
                 ObjInstance* instance = AS_INSTANCE(receiver);
 
+                /* Free old heap Value* if overwriting an existing field */
+                Value* old_val = (Value*)table_get(&instance->fields,
+                                                    prop_name->chars, prop_name->length);
+                if (old_val != NULL) {
+                    FREE(old_val);
+                }
+
                 /* Allocate a Value on the heap to store in the table */
                 Value* heap_val = ALLOC(Value, 1);
                 *heap_val = value;

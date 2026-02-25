@@ -108,7 +108,8 @@ static void free_breed_registry(void) {
     BreedFieldInfo* info = breed_registry;
     while (info != NULL) {
         BreedFieldInfo* next = info->next;
-        /* field_names and field_name_lens point into AST memory, don't free */
+        free(info->field_names);
+        free(info->field_name_lens);
         free(info);
         info = next;
     }
