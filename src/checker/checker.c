@@ -1519,7 +1519,45 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_INT_VAL;
         }
-        type_error(c, node, "matrix has no method '%.*s', pup! Available: get, set, rows, cols",
+        /* transpose() -> matrix */
+        if (method_name.length == 9 && memcmp(method_name.start, "transpose", 9) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "transpose() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_MATRIX_VAL;
+        }
+        /* dot(other) -> matrix */
+        if (method_name.length == 3 && memcmp(method_name.start, "dot", 3) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "dot() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_MATRIX) {
+                type_error(c, node->call.args[0], "dot() argument must be matrix, got %s, pup!",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_MATRIX_VAL;
+        }
+        /* trace() -> float */
+        if (method_name.length == 5 && memcmp(method_name.start, "trace", 5) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "trace() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_FLOAT_VAL;
+        }
+        /* determinant() -> float */
+        if (method_name.length == 11 && memcmp(method_name.start, "determinant", 11) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "determinant() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_FLOAT_VAL;
+        }
+        type_error(c, node, "matrix has no method '%.*s', pup! Available: get, set, rows, cols, transpose, dot, trace, determinant",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }

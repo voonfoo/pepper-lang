@@ -757,6 +757,36 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
     return INTERPRET_RUNTIME_ERROR;
 }
 
+/* --- Matrix determinant helper (recursive cofactor expansion) --- */
+
+/* Recursive cofactor expansion for determinant computation.
+ * data: flat row-major array for the matrix.
+ * n: matrix dimension (n x n).
+ * stride: column count of the ORIGINAL matrix (for indexing into data). */
+static double matrix_determinant(double* data, int n, int stride) {
+    if (n == 1) return data[0];
+    if (n == 2) return data[0] * data[stride + 1] - data[1] * data[stride];
+
+    double det = 0.0;
+    /* Allocate minor matrix */
+    double* minor = ALLOC(double, (n - 1) * (n - 1));
+
+    for (int col = 0; col < n; col++) {
+        /* Build (n-1)x(n-1) minor by excluding row 0 and column col */
+        int mi = 0;
+        for (int r = 1; r < n; r++) {
+            for (int c = 0; c < n; c++) {
+                if (c == col) continue;
+                minor[mi++] = data[r * stride + c];
+            }
+        }
+        double cofactor = ((col % 2 == 0) ? 1.0 : -1.0) * data[col];
+        det += cofactor * matrix_determinant(minor, n - 1, n - 1);
+    }
+    FREE(minor);
+    return det;
+}
+
 /* --- Matrix method dispatch --- */
 
 static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
@@ -845,7 +875,101 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Ruh-roh! Matrix has no method '%.*s', pup! Available: get, set, rows, cols",
+    /* transpose() -> new matrix */
+    if (method_name->length == 9 && memcmp(method_name->chars, "transpose", 9) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! transpose() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        ObjMatrix* result = new_matrix(matrix->cols, matrix->rows, 0.0);
+        for (int r = 0; r < matrix->rows; r++) {
+            for (int c = 0; c < matrix->cols; c++) {
+                result->data[c * result->cols + r] = matrix->data[r * matrix->cols + c];
+            }
+        }
+        if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* dot(other) -> matrix multiplication */
+    if (method_name->length == 3 && memcmp(method_name->chars, "dot", 3) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "Ruh-roh! dot() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = pop(vm);
+        pop(vm);  /* Pop receiver */
+
+        if (!IS_MATRIX(other_val)) {
+            runtime_error(vm, "Ruh-roh! dot() argument must be a matrix, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjMatrix* other = AS_MATRIX(other_val);
+        if (matrix->cols != other->rows) {
+            runtime_error(vm, "Ruh-roh! Matrix dot product dimension mismatch: %dx%d dot %dx%d (inner dimensions %d != %d), pup!",
+                          matrix->rows, matrix->cols, other->rows, other->cols,
+                          matrix->cols, other->rows);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjMatrix* result = new_matrix(matrix->rows, other->cols, 0.0);
+        for (int r = 0; r < matrix->rows; r++) {
+            for (int c = 0; c < other->cols; c++) {
+                double sum = 0.0;
+                for (int k = 0; k < matrix->cols; k++) {
+                    sum += matrix->data[r * matrix->cols + k] * other->data[k * other->cols + c];
+                }
+                result->data[r * result->cols + c] = sum;
+            }
+        }
+        if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* trace() -> float (sum of diagonal, square matrices only) */
+    if (method_name->length == 5 && memcmp(method_name->chars, "trace", 5) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! trace() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        if (matrix->rows != matrix->cols) {
+            runtime_error(vm, "Ruh-roh! trace() requires a square matrix, got %dx%d, pup!",
+                          matrix->rows, matrix->cols);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        double trace = 0.0;
+        for (int i = 0; i < matrix->rows; i++) {
+            trace += matrix->data[i * matrix->cols + i];
+        }
+        if (!push(vm, FLOAT_VAL(trace))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* determinant() -> float (square matrices, max 10x10) */
+    if (method_name->length == 11 && memcmp(method_name->chars, "determinant", 11) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! determinant() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        if (matrix->rows != matrix->cols) {
+            runtime_error(vm, "Ruh-roh! determinant() requires a square matrix, got %dx%d, pup!",
+                          matrix->rows, matrix->cols);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (matrix->rows > 10) {
+            runtime_error(vm, "Ruh-roh! determinant() only supported for matrices up to 10x10, got %dx%d, pup!",
+                          matrix->rows, matrix->cols);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+
+        double det = matrix_determinant(matrix->data, matrix->rows, matrix->cols);
+        if (!push(vm, FLOAT_VAL(det))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Ruh-roh! Matrix has no method '%.*s', pup! Available: get, set, rows, cols, transpose, dot, trace, determinant",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
