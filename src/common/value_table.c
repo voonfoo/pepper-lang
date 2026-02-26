@@ -120,8 +120,9 @@ bool value_table_delete(ValueTable* table, Value key) {
 
     if (!entry->is_occupied) return false;
 
-    /* Place a tombstone. */
+    /* Place a tombstone and decrement live count. */
     entry->is_occupied = false;
     entry->is_tombstone = true;
+    table->count--;
     return true;
 }

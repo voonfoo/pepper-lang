@@ -19,6 +19,8 @@
 static void runtime_error(VM* vm, const char* format, ...);
 static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult run(VM* vm);
 static bool vm_is_stdlib_module(const char* name);
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
@@ -345,6 +347,340 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     }
 
     runtime_error(vm, "Array has no method '%.*s', pup!",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
+/* --- Value to ElemTypeKind helper --- */
+
+static ElemTypeKind value_to_elem_type(Value v) {
+    switch (v.type) {
+        case VAL_INT:   return ELEM_INT;
+        case VAL_FLOAT: return ELEM_FLOAT;
+        case VAL_BOOL:  return ELEM_BOOL;
+        case VAL_OBJ:
+            if (IS_STRING(v)) return ELEM_STR;
+            return ELEM_INT; /* fallback */
+        default: return ELEM_INT;
+    }
+}
+
+/* --- Dict method dispatch --- */
+
+static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjDict* dict = AS_DICT(receiver);
+
+    /* has(key) -> bool */
+    if (method_name->length == 3 && memcmp(method_name->chars, "has", 3) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "has() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value key = peek(vm, 0);
+        bool found = value_table_get(&dict->table, key, NULL);
+        vm->stack_top -= arg_count + 1;
+        push(vm, BOOL_VAL(found));
+        return INTERPRET_OK;
+    }
+
+    /* get(key, default) -> V */
+    if (method_name->length == 3 && memcmp(method_name->chars, "get", 3) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "get() takes exactly 2 arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value key = peek(vm, 1);
+        Value default_val = peek(vm, 0);
+        Value found_val;
+        bool found = value_table_get(&dict->table, key, &found_val);
+        vm->stack_top -= arg_count + 1;
+        push(vm, found ? found_val : default_val);
+        return INTERPRET_OK;
+    }
+
+    /* remove(key) -> void (silent no-op on missing key) */
+    if (method_name->length == 6 && memcmp(method_name->chars, "remove", 6) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "remove() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value key = peek(vm, 0);
+        Value old_val;
+        bool found = value_table_get(&dict->table, key, &old_val);
+        if (found) {
+            value_table_delete(&dict->table, key);
+            value_release(key);
+            value_release(old_val);
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */
+        return INTERPRET_OK;
+    }
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "length() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int count = dict->table.count;
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(count));
+        return INTERPRET_OK;
+    }
+
+    /* keys() -> [K] */
+    if (method_name->length == 4 && memcmp(method_name->chars, "keys", 4) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "keys() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* arr = new_array(dict->key_type);
+        for (int i = 0; i < dict->table.capacity; i++) {
+            ValueEntry* entry = &dict->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                value_retain(entry->key);
+                ARRAY_PUSH(arr->elements, Value, entry->key);
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    /* values() -> [V] */
+    if (method_name->length == 6 && memcmp(method_name->chars, "values", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "values() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* arr = new_array(dict->value_type);
+        for (int i = 0; i < dict->table.capacity; i++) {
+            ValueEntry* entry = &dict->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                value_retain(entry->value);
+                ARRAY_PUSH(arr->elements, Value, entry->value);
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    /* merge(other) -> dict[K, V] */
+    if (method_name->length == 5 && memcmp(method_name->chars, "merge", 5) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "merge() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = peek(vm, 0);
+        if (!IS_DICT(other_val)) {
+            runtime_error(vm, "merge() argument must be a dict, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjDict* other = AS_DICT(other_val);
+
+        /* Create new dict with entries from both; other wins on conflicts */
+        ObjDict* result = new_dict(dict->key_type, dict->value_type);
+
+        /* Copy all from self */
+        for (int i = 0; i < dict->table.capacity; i++) {
+            ValueEntry* entry = &dict->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                value_retain(entry->key);
+                value_retain(entry->value);
+                value_table_set(&result->table, entry->key, entry->value);
+            }
+        }
+        /* Overwrite with entries from other */
+        for (int i = 0; i < other->table.capacity; i++) {
+            ValueEntry* entry = &other->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                Value old_val;
+                bool had = value_table_get(&result->table, entry->key, &old_val);
+                value_retain(entry->key);
+                value_retain(entry->value);
+                value_table_set(&result->table, entry->key, entry->value);
+                if (had) {
+                    value_release(entry->key);  /* Duplicate key, release extra retain */
+                    value_release(old_val);
+                }
+            }
+        }
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Dict has no method '%.*s', pup! Available methods: has, get, remove, length, keys, values, merge",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
+/* --- Set method dispatch --- */
+
+static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjSet* set = AS_SET(receiver);
+
+    /* add(value) -> void */
+    if (method_name->length == 3 && memcmp(method_name->chars, "add", 3) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "add() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value elem = peek(vm, 0);
+        bool is_new = value_table_set(&set->table, elem, BOOL_VAL(true));
+        if (is_new) {
+            value_retain(elem);
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */
+        return INTERPRET_OK;
+    }
+
+    /* remove(value) -> void (silent no-op on missing) */
+    if (method_name->length == 6 && memcmp(method_name->chars, "remove", 6) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "remove() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value elem = peek(vm, 0);
+        bool found = value_table_delete(&set->table, elem);
+        if (found) {
+            value_release(elem);
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */
+        return INTERPRET_OK;
+    }
+
+    /* has(value) -> bool */
+    if (method_name->length == 3 && memcmp(method_name->chars, "has", 3) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "has() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value elem = peek(vm, 0);
+        bool found = value_table_get(&set->table, elem, NULL);
+        vm->stack_top -= arg_count + 1;
+        push(vm, BOOL_VAL(found));
+        return INTERPRET_OK;
+    }
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "length() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int count = set->table.count;
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(count));
+        return INTERPRET_OK;
+    }
+
+    /* union(other) -> set[T] */
+    if (method_name->length == 5 && memcmp(method_name->chars, "union", 5) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "union() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = peek(vm, 0);
+        if (!IS_SET(other_val)) {
+            runtime_error(vm, "union() argument must be a set, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjSet* other = AS_SET(other_val);
+        ObjSet* result = new_set(set->element_type);
+
+        /* Add all from self */
+        for (int i = 0; i < set->table.capacity; i++) {
+            ValueEntry* entry = &set->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                value_retain(entry->key);
+                value_table_set(&result->table, entry->key, BOOL_VAL(true));
+            }
+        }
+        /* Add all from other (duplicates are no-ops for the table) */
+        for (int i = 0; i < other->table.capacity; i++) {
+            ValueEntry* entry = &other->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                bool is_new = value_table_set(&result->table, entry->key, BOOL_VAL(true));
+                if (is_new) {
+                    value_retain(entry->key);
+                }
+            }
+        }
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    /* intersect(other) -> set[T] */
+    if (method_name->length == 9 && memcmp(method_name->chars, "intersect", 9) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "intersect() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = peek(vm, 0);
+        if (!IS_SET(other_val)) {
+            runtime_error(vm, "intersect() argument must be a set, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjSet* other = AS_SET(other_val);
+        ObjSet* result = new_set(set->element_type);
+
+        /* Only add elements from self that also exist in other */
+        for (int i = 0; i < set->table.capacity; i++) {
+            ValueEntry* entry = &set->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                if (value_table_get(&other->table, entry->key, NULL)) {
+                    value_retain(entry->key);
+                    value_table_set(&result->table, entry->key, BOOL_VAL(true));
+                }
+            }
+        }
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    /* diff(other) -> set[T] */
+    if (method_name->length == 4 && memcmp(method_name->chars, "diff", 4) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "diff() takes exactly 1 argument, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = peek(vm, 0);
+        if (!IS_SET(other_val)) {
+            runtime_error(vm, "diff() argument must be a set, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjSet* other = AS_SET(other_val);
+        ObjSet* result = new_set(set->element_type);
+
+        /* Only add elements from self that do NOT exist in other */
+        for (int i = 0; i < set->table.capacity; i++) {
+            ValueEntry* entry = &set->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                if (!value_table_get(&other->table, entry->key, NULL)) {
+                    value_retain(entry->key);
+                    value_table_set(&result->table, entry->key, BOOL_VAL(true));
+                }
+            }
+        }
+
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Set has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -901,7 +1237,16 @@ static InterpretResult run(VM* vm) {
                         frame = new_frame;
                         break;
                     }
-                    /* Future Phase 9+: case OBJ_DICT, case OBJ_SET, etc. */
+                    case OBJ_DICT: {
+                        InterpretResult result = invoke_dict_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
+                    case OBJ_SET: {
+                        InterpretResult result = invoke_set_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
                     default:
                         runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -944,6 +1289,25 @@ static InterpretResult run(VM* vm) {
                     break;
                 }
 
+                if (IS_DICT(object)) {
+                    ObjDict* dict = AS_DICT(object);
+                    Value found_val;
+                    if (!value_table_get(&dict->table, index_val, &found_val)) {
+                        /* Format the key for the error message */
+                        StringBuffer key_buf;
+                        string_buffer_init(&key_buf);
+                        if (IS_STRING(index_val)) string_buffer_append_char(&key_buf, '"');
+                        value_to_string(index_val, &key_buf);
+                        if (IS_STRING(index_val)) string_buffer_append_char(&key_buf, '"');
+                        runtime_error(vm, "Ruh-roh! Key %s not found in dict, pup! Use .get(key, default) for safe access.",
+                                      string_buffer_to_cstr(&key_buf));
+                        string_buffer_free(&key_buf);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (!push(vm, found_val)) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
                 runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
                 return INTERPRET_RUNTIME_ERROR;
             }
@@ -952,6 +1316,23 @@ static InterpretResult run(VM* vm) {
                 Value val = pop(vm);
                 Value index_val = pop(vm);
                 Value object = pop(vm);
+
+                if (IS_DICT(object)) {
+                    ObjDict* dict = AS_DICT(object);
+                    /* Check if key already exists for retain/release */
+                    Value old_val;
+                    bool had_old = value_table_get(&dict->table, index_val, &old_val);
+                    value_retain(index_val);
+                    value_retain(val);
+                    value_table_set(&dict->table, index_val, val);
+                    if (had_old) {
+                        value_release(old_val);
+                        value_release(index_val);  /* Key was already present, release extra retain */
+                    }
+                    /* Push value back (assignment expression result) */
+                    if (!push(vm, val)) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
 
                 if (!IS_ARRAY(object)) {
                     runtime_error(vm, "Ruh-roh! Can't set index on that type, pup!");
@@ -1148,6 +1529,61 @@ static InterpretResult run(VM* vm) {
                 vm->stack_top -= count;
 
                 if (!push(vm, OBJ_VAL(arr))) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_DICT_NEW: {
+                uint8_t count = READ_BYTE();  /* Number of key-value pairs */
+
+                /* Determine types from first key-value pair, or default for empty */
+                ElemTypeKind key_type = ELEM_INT;
+                ElemTypeKind val_type = ELEM_INT;
+                if (count > 0) {
+                    /* Stack layout: [k0, v0, k1, v1, ...] with k0 deepest */
+                    Value first_key = peek(vm, count * 2 - 1);
+                    key_type = value_to_elem_type(first_key);
+                    Value first_val = peek(vm, count * 2 - 2);
+                    val_type = value_to_elem_type(first_val);
+                }
+
+                ObjDict* dict = new_dict(key_type, val_type);
+
+                /* Pop pairs from stack and insert into table.
+                 * Stack has: bottom [k0, v0, k1, v1, ... kN-1, vN-1] top
+                 * We peek from the top, so peek(0) = vN-1, peek(1) = kN-1, etc. */
+                for (int i = count - 1; i >= 0; i--) {
+                    Value key = peek(vm, i * 2 + 1);
+                    Value val = peek(vm, i * 2);
+                    value_retain(key);
+                    value_retain(val);
+                    value_table_set(&dict->table, key, val);
+                }
+                vm->stack_top -= count * 2;
+
+                if (!push(vm, OBJ_VAL(dict))) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_SET_NEW: {
+                uint8_t count = READ_BYTE();
+
+                ElemTypeKind elem_type = ELEM_INT;
+                if (count > 0) {
+                    Value first = peek(vm, count - 1);
+                    elem_type = value_to_elem_type(first);
+                }
+
+                ObjSet* set = new_set(elem_type);
+
+                /* Stack has: bottom [e0, e1, ..., eN-1] top */
+                for (int i = count - 1; i >= 0; i--) {
+                    Value elem = peek(vm, i);
+                    value_retain(elem);
+                    value_table_set(&set->table, elem, BOOL_VAL(true));
+                }
+                vm->stack_top -= count;
+
+                if (!push(vm, OBJ_VAL(set))) return INTERPRET_RUNTIME_ERROR;
                 break;
             }
 

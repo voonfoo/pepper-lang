@@ -60,6 +60,56 @@ static void print_object(Value value, FILE* stream) {
             fprintf(stream, "<%s instance>", instance->klass->name->chars);
             break;
         }
+        case OBJ_DICT: {
+            ObjDict* dict = AS_DICT(value);
+            fprintf(stream, "{");
+            int printed = 0;
+            for (int i = 0; i < dict->table.capacity; i++) {
+                ValueEntry* entry = &dict->table.entries[i];
+                if (entry->is_occupied && !entry->is_tombstone) {
+                    if (printed > 0) fprintf(stream, ", ");
+                    if (IS_STRING(entry->key)) {
+                        fprintf(stream, "\"");
+                        value_print(entry->key, stream);
+                        fprintf(stream, "\"");
+                    } else {
+                        value_print(entry->key, stream);
+                    }
+                    fprintf(stream, ": ");
+                    if (IS_STRING(entry->value)) {
+                        fprintf(stream, "\"");
+                        value_print(entry->value, stream);
+                        fprintf(stream, "\"");
+                    } else {
+                        value_print(entry->value, stream);
+                    }
+                    printed++;
+                }
+            }
+            fprintf(stream, "}");
+            break;
+        }
+        case OBJ_SET: {
+            ObjSet* set = AS_SET(value);
+            fprintf(stream, "{");
+            int printed = 0;
+            for (int i = 0; i < set->table.capacity; i++) {
+                ValueEntry* entry = &set->table.entries[i];
+                if (entry->is_occupied && !entry->is_tombstone) {
+                    if (printed > 0) fprintf(stream, ", ");
+                    if (IS_STRING(entry->key)) {
+                        fprintf(stream, "\"");
+                        value_print(entry->key, stream);
+                        fprintf(stream, "\"");
+                    } else {
+                        value_print(entry->key, stream);
+                    }
+                    printed++;
+                }
+            }
+            fprintf(stream, "}");
+            break;
+        }
         case OBJ_NATIVE:
             fprintf(stream, "<native fn>");
             break;
@@ -152,6 +202,52 @@ void value_to_string(Value value, StringBuffer* buf) {
                 string_buffer_append(buf, " instance>", 10);
             } else if (OBJ_TYPE(value) == OBJ_NATIVE) {
                 string_buffer_append(buf, "<native fn>", 11);
+            } else if (OBJ_TYPE(value) == OBJ_DICT) {
+                ObjDict* dict = AS_DICT(value);
+                string_buffer_append(buf, "{", 1);
+                int printed = 0;
+                for (int i = 0; i < dict->table.capacity; i++) {
+                    ValueEntry* entry = &dict->table.entries[i];
+                    if (entry->is_occupied && !entry->is_tombstone) {
+                        if (printed > 0) string_buffer_append(buf, ", ", 2);
+                        if (IS_STRING(entry->key)) {
+                            string_buffer_append(buf, "\"", 1);
+                            value_to_string(entry->key, buf);
+                            string_buffer_append(buf, "\"", 1);
+                        } else {
+                            value_to_string(entry->key, buf);
+                        }
+                        string_buffer_append(buf, ": ", 2);
+                        if (IS_STRING(entry->value)) {
+                            string_buffer_append(buf, "\"", 1);
+                            value_to_string(entry->value, buf);
+                            string_buffer_append(buf, "\"", 1);
+                        } else {
+                            value_to_string(entry->value, buf);
+                        }
+                        printed++;
+                    }
+                }
+                string_buffer_append(buf, "}", 1);
+            } else if (OBJ_TYPE(value) == OBJ_SET) {
+                ObjSet* set = AS_SET(value);
+                string_buffer_append(buf, "{", 1);
+                int printed = 0;
+                for (int i = 0; i < set->table.capacity; i++) {
+                    ValueEntry* entry = &set->table.entries[i];
+                    if (entry->is_occupied && !entry->is_tombstone) {
+                        if (printed > 0) string_buffer_append(buf, ", ", 2);
+                        if (IS_STRING(entry->key)) {
+                            string_buffer_append(buf, "\"", 1);
+                            value_to_string(entry->key, buf);
+                            string_buffer_append(buf, "\"", 1);
+                        } else {
+                            value_to_string(entry->key, buf);
+                        }
+                        printed++;
+                    }
+                }
+                string_buffer_append(buf, "}", 1);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);

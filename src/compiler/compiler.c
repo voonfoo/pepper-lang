@@ -1297,6 +1297,41 @@ static void emit_array_literal(Compiler* c, ASTNode* node) {
     emit_bytes(c, OP_ARRAY_NEW, (uint8_t)count, line, col);
 }
 
+/* ---------- Dict literal compilation ---------- */
+
+static void emit_dict_literal(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+    int count = node->dict_literal.count;
+
+    /* Push all key-value pairs onto stack in order: k0, v0, k1, v1, ... */
+    for (int i = 0; i < count; i++) {
+        emit_node(c, node->dict_literal.keys[i]);
+        emit_node(c, node->dict_literal.values[i]);
+    }
+
+    /* Emit OP_DICT_NEW with pair count */
+    emit_byte(c, OP_DICT_NEW, line, col);
+    emit_byte(c, (uint8_t)count, line, col);
+}
+
+/* ---------- Set literal compilation ---------- */
+
+static void emit_set_literal(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+    int count = node->set_literal.element_count;
+
+    /* Push all elements onto stack */
+    for (int i = 0; i < count; i++) {
+        emit_node(c, node->set_literal.elements[i]);
+    }
+
+    /* Emit OP_SET_NEW with element count */
+    emit_byte(c, OP_SET_NEW, line, col);
+    emit_byte(c, (uint8_t)count, line, col);
+}
+
 /* ---------- Index expression compilation ---------- */
 
 static void emit_index(Compiler* c, ASTNode* node) {
@@ -1531,6 +1566,12 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_ARRAY_LITERAL:
             emit_array_literal(c, node);
+            break;
+        case NODE_DICT_LITERAL:
+            emit_dict_literal(c, node);
+            break;
+        case NODE_SET_LITERAL:
+            emit_set_literal(c, node);
             break;
 
         /* Statements */
