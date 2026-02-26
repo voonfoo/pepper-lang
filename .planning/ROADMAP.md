@@ -31,7 +31,7 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
 - [x] **Phase 10: Tuples** — Immutable heterogeneous collections with destructuring, hashability, and structural equality (completed 2026-02-26)
 - [x] **Phase 11: Matrices** — 2D numeric arrays with arithmetic, transpose, and dimension queries (completed 2026-02-26)
 - [x] **Phase 12: Breed Inheritance** — Single inheritance with copy-down method dispatch, field inheritance, override, and super (completed 2026-02-26)
-- [ ] **Phase 13: Pattern Matching** — Extended sniff with case arms for value, type, wildcard, binding, and guard patterns
+- [x] **Phase 13: Pattern Matching** — Extended sniff with case arms for value, type, wildcard, binding, and guard patterns (completed 2026-02-26)
 
 ## Phase Details
 
@@ -148,4 +148,4 @@ Plans:
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
 | 11. Matrices | 3/3 | Complete    | 2026-02-26 | - |
 | 12. Breed Inheritance | v1.1 | Complete    | 2026-02-26 | 2026-02-26 |
-| 13. Pattern Matching | 1/2 | In Progress|  | - |
+| 13. Pattern Matching | 2/2 | Complete   | 2026-02-26 | - |

@@ -23,18 +23,18 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 13 of 13 (Pattern Matching)
-Plan: 1 of 2 in current phase (13-01 complete)
-Status: In Progress
-Last activity: 2026-02-26 — Plan 13-01 completed (dig/bone lexer/parser/checker)
+Plan: 2 of 2 in current phase (13-02 complete)
+Status: Phase 13 Complete
+Last activity: 2026-02-26 — Plan 13-02 completed (dig/bone compiler/VM)
 
 Progress: [##########] 100% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 15
+- Total plans completed: 16
 - Average duration: 7min
-- Total execution time: 111min
+- Total execution time: 117min
 
 **By Phase:**
 
@@ -45,7 +45,7 @@ Progress: [##########] 100% (v1.1)
 | 10 | 2 | 15min | 8min |
 | 11 | 3 | 21min | 7min |
 | 12 | 2 | 11min | 6min |
-| 13 | 1 | 6min | 6min |
+| 13 | 2 | 12min | 6min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -63,6 +63,7 @@ Progress: [##########] 100% (v1.1)
 - 12-01: 1min (2 tasks, 7 files)
 - 12-02: 10min (2 tasks, 6 files)
 - 13-01: 6min (2 tasks, 7 files)
+- 13-02: 6min (2 tasks, 4 files)
 
 *Updated after each plan completion*
 
@@ -113,6 +114,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 13]: BonePatternKind parallel arrays in dig_stmt (not separate arm struct) for consistency with existing AST patterns
 - [Phase 13]: Contextual keywords (is, as, when) remain TOKEN_IDENTIFIER -- only recognized via check_identifier() in bone arm parsing context
 - [Phase 13]: Unreachable type detection walks BreedInfo parent chain; duplicate literal detection compares token text for literals and operand for negated numbers
+- [Phase 13]: OP_TYPE_CHECK uses strcmp for primitives and pointer equality + strcmp fallback for breeds
+- [Phase 13]: Binding arm guard failure cleanup uses simple OP_POP (one local) rather than computed locals_to_pop loop
+- [Phase 13]: emit_dig outer scope wraps hidden $dig local; emit_block handles inner scope for arm bodies
 
 ### Pending Todos
 
@@ -125,5 +129,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 13-01-PLAN.md
+Stopped at: Completed 13-02-PLAN.md (Phase 13 complete)
 Resume file: None
