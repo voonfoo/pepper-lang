@@ -87,6 +87,10 @@ typedef enum {
 
     /* Module imports */
     OP_IMPORT,          /* Import from module: [opcode][path_constant][name_count][name1_constant]...[nameN_constant] */
+
+    /* Specialized loop opcodes */
+    OP_FOR_INT_INIT,    /* Range loop init: [opcode][var_slot][end_slot][hi][lo] -- skip body if var >= end */
+    OP_FOR_INT_STEP,    /* Range loop step: [opcode][var_slot][hi][lo] -- increment var, jump back */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

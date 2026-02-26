@@ -51,6 +51,7 @@ static bool push(VM* vm, Value value) {
     return true;
 }
 
+__attribute__((unused))
 static Value pop(VM* vm) {
     vm->stack_top--;
     return *vm->stack_top;
@@ -1032,45 +1033,127 @@ static InterpretResult run(VM* vm) {
 #define READ_CONSTANT() \
     (ARRAY_GET(frame->chunk->constants, Value, READ_BYTE()))
 
-    for (;;) {
-        uint8_t instruction = READ_BYTE();
-        switch (instruction) {
+/* Inline stack operations — bypass push()/pop()/peek() function-call overhead
+ * in the hot dispatch loop. PUSH still checks for stack overflow so that
+ * pathological bytecode (or tests) can't scribble past the end of the stack. */
+#define PUSH(val)   do { \
+    if (vm->stack_top >= vm->stack + STACK_MAX) { \
+        runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!"); \
+        return INTERPRET_RUNTIME_ERROR; \
+    } \
+    *vm->stack_top++ = (val); \
+    { int _d = (int)(vm->stack_top - vm->stack); \
+      if (_d > vm->peak_stack_depth) vm->peak_stack_depth = _d; } \
+} while (0)
+#define POP()       (*--vm->stack_top)
+#define PEEK(dist)  (vm->stack_top[-1 - (dist)])
+#define DROP()      (--vm->stack_top)
 
-            case OP_CONSTANT: {
+#ifdef __GNUC__
+/* Computed goto dispatch — better branch prediction on GCC/Clang.
+ * Labels-as-values (&&label) and goto-*-expr are GCC/Clang extensions;
+ * suppress -Wpedantic for the dispatch table and every DISPATCH() call. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+static void* dispatch_table[] = {
+    [OP_CONSTANT]       = &&op_OP_CONSTANT,
+    [OP_CONSTANT_LONG]  = &&op_OP_CONSTANT_LONG,
+    [OP_TRUE]           = &&op_OP_TRUE,
+    [OP_FALSE]          = &&op_OP_FALSE,
+    [OP_ADD]            = &&op_OP_ADD,
+    [OP_SUBTRACT]       = &&op_OP_SUBTRACT,
+    [OP_MULTIPLY]       = &&op_OP_MULTIPLY,
+    [OP_DIVIDE]         = &&op_OP_DIVIDE,
+    [OP_MODULO]         = &&op_OP_MODULO,
+    [OP_NEGATE]         = &&op_OP_NEGATE,
+    [OP_EQUAL]          = &&op_OP_EQUAL,
+    [OP_NOT_EQUAL]      = &&op_OP_NOT_EQUAL,
+    [OP_LESS]           = &&op_OP_LESS,
+    [OP_LESS_EQUAL]     = &&op_OP_LESS_EQUAL,
+    [OP_GREATER]        = &&op_OP_GREATER,
+    [OP_GREATER_EQUAL]  = &&op_OP_GREATER_EQUAL,
+    [OP_NOT]            = &&op_OP_NOT,
+    [OP_GET_LOCAL]      = &&op_OP_GET_LOCAL,
+    [OP_SET_LOCAL]      = &&op_OP_SET_LOCAL,
+    [OP_GET_GLOBAL]     = &&op_OP_GET_GLOBAL,
+    [OP_JUMP]           = &&op_OP_JUMP,
+    [OP_JUMP_IF_FALSE]  = &&op_OP_JUMP_IF_FALSE,
+    [OP_LOOP]           = &&op_OP_LOOP,
+    [OP_POP]            = &&op_OP_POP,
+    [OP_CALL]           = &&op_OP_CALL,
+    [OP_RETURN]         = &&op_OP_RETURN,
+    [OP_BARK]           = &&op_OP_BARK,
+    [OP_TO_STRING]      = &&op_OP_TO_STRING,
+    [OP_INVOKE]         = &&op_OP_INVOKE,
+    [OP_INVOKE_LONG]    = &&op_OP_INVOKE_LONG,
+    [OP_INDEX_GET]      = &&op_OP_INDEX_GET,
+    [OP_INDEX_SET]      = &&op_OP_INDEX_SET,
+    [OP_ARRAY_NEW]      = &&op_OP_ARRAY_NEW,
+    [OP_DICT_NEW]       = &&op_OP_DICT_NEW,
+    [OP_SET_NEW]        = &&op_OP_SET_NEW,
+    [OP_CLOSURE]        = &&op_OP_CLOSURE,
+    [OP_GET_UPVALUE]    = &&op_OP_GET_UPVALUE,
+    [OP_SET_UPVALUE]    = &&op_OP_SET_UPVALUE,
+    [OP_CLOSE_UPVALUE]  = &&op_OP_CLOSE_UPVALUE,
+    [OP_CLASS]          = &&op_OP_CLASS,
+    [OP_GET_PROPERTY]   = &&op_OP_GET_PROPERTY,
+    [OP_SET_PROPERTY]   = &&op_OP_SET_PROPERTY,
+    [OP_METHOD]         = &&op_OP_METHOD,
+    [OP_TUPLE_NEW]      = &&op_OP_TUPLE_NEW,
+    [OP_MATRIX_NEW]     = &&op_OP_MATRIX_NEW,
+    [OP_IMPORT]         = &&op_OP_IMPORT,
+    [OP_FOR_INT_INIT]   = &&op_OP_FOR_INT_INIT,
+    [OP_FOR_INT_STEP]   = &&op_OP_FOR_INT_STEP,
+};
+#define DISPATCH()  goto *dispatch_table[*frame->ip++]
+#define CASE(op)    op_##op
+#define LOOP_START  DISPATCH();
+#define LOOP_END
+#else
+/* Fallback: standard switch dispatch for MSVC and other compilers. */
+#define DISPATCH()  break
+#define CASE(op)    case op
+#define LOOP_START  for (;;) { uint8_t instruction = READ_BYTE(); switch (instruction) {
+#define LOOP_END    default: runtime_error(vm, "Ruh-roh! Unknown opcode %d -- bad instruction, pup!", instruction); return INTERPRET_RUNTIME_ERROR; } }
+#endif
+
+    LOOP_START
+
+            CASE(OP_CONSTANT): {
                 Value constant = READ_CONSTANT();
-                if (!push(vm, constant)) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(constant);
+                DISPATCH();
             }
 
-            case OP_CONSTANT_LONG: {
+            CASE(OP_CONSTANT_LONG): {
                 uint16_t index = READ_SHORT();
                 Value constant = ARRAY_GET(frame->chunk->constants, Value, index);
-                if (!push(vm, constant)) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(constant);
+                DISPATCH();
             }
 
-            case OP_TRUE: {
-                if (!push(vm, BOOL_VAL(true))) return INTERPRET_RUNTIME_ERROR;
-                break;
+            CASE(OP_TRUE): {
+                PUSH(BOOL_VAL(true));
+                DISPATCH();
             }
 
-            case OP_FALSE: {
-                if (!push(vm, BOOL_VAL(false))) return INTERPRET_RUNTIME_ERROR;
-                break;
+            CASE(OP_FALSE): {
+                PUSH(BOOL_VAL(false));
+                DISPATCH();
             }
 
-            case OP_ADD: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_ADD): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_add_overflow(av, bv)) {
                         runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(av + bv))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(av + bv));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, FLOAT_VAL(AS_FLOAT(a) + AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(FLOAT_VAL(AS_FLOAT(a) + AS_FLOAT(b)));
                 } else if (IS_STRING(a) && IS_STRING(b)) {
                     ObjString* as = AS_STRING(a);
                     ObjString* bs = AS_STRING(b);
@@ -1080,7 +1163,7 @@ static InterpretResult run(VM* vm) {
                     memcpy(chars + as->length, bs->chars, (size_t)bs->length);
                     chars[new_length] = '\0';
                     ObjString* result = take_string(chars, new_length);
-                    if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(result));
                 }
                 /* Matrix + Matrix (element-wise) */
                 else if (IS_MATRIX(a) && IS_MATRIX(b)) {
@@ -1095,7 +1178,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < ma->rows * ma->cols; i++) {
                         r->data[i] = ma->data[i] + mb->data[i];
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* Matrix + float (scalar broadcast) */
                 else if (IS_MATRIX(a) && IS_FLOAT(b)) {
@@ -1105,7 +1188,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < ma->rows * ma->cols; i++) {
                         r->data[i] = ma->data[i] + scalar;
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* float + Matrix (scalar broadcast) */
                 else if (IS_FLOAT(a) && IS_MATRIX(b)) {
@@ -1115,7 +1198,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < mb->rows * mb->cols; i++) {
                         r->data[i] = scalar + mb->data[i];
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* Matrix + int (auto-coerce int to float) */
                 else if (IS_MATRIX(a) && IS_INT(b)) {
@@ -1125,7 +1208,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < ma->rows * ma->cols; i++) {
                         r->data[i] = ma->data[i] + scalar;
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* int + Matrix (auto-coerce) */
                 else if (IS_INT(a) && IS_MATRIX(b)) {
@@ -1135,26 +1218,26 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < mb->rows * mb->cols; i++) {
                         r->data[i] = scalar + mb->data[i];
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't add those types together, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_SUBTRACT: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_SUBTRACT): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_sub_overflow(av, bv)) {
                         runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(av - bv))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(av - bv));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, FLOAT_VAL(AS_FLOAT(a) - AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(FLOAT_VAL(AS_FLOAT(a) - AS_FLOAT(b)));
                 }
                 /* Matrix - Matrix (element-wise) */
                 else if (IS_MATRIX(a) && IS_MATRIX(b)) {
@@ -1169,7 +1252,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < ma->rows * ma->cols; i++) {
                         r->data[i] = ma->data[i] - mb->data[i];
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* Matrix - scalar (broadcast) */
                 else if (IS_MATRIX(a) && IS_FLOAT(b)) {
@@ -1177,47 +1260,47 @@ static InterpretResult run(VM* vm) {
                     double s = AS_FLOAT(b);
                     ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
                     for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_FLOAT(a) && IS_MATRIX(b)) {
                     ObjMatrix* mb = AS_MATRIX(b);
                     double s = AS_FLOAT(a);
                     ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
                     for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_MATRIX(a) && IS_INT(b)) {
                     ObjMatrix* ma = AS_MATRIX(a);
                     double s = (double)AS_INT(b);
                     ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
                     for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_INT(a) && IS_MATRIX(b)) {
                     ObjMatrix* mb = AS_MATRIX(b);
                     double s = (double)AS_INT(a);
                     ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
                     for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't subtract those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_MULTIPLY: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_MULTIPLY): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_mul_overflow(av, bv)) {
                         runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(av * bv))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(av * bv));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, FLOAT_VAL(AS_FLOAT(a) * AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(FLOAT_VAL(AS_FLOAT(a) * AS_FLOAT(b)));
                 }
                 /* Matrix * Matrix (element-wise, NOT matmul) */
                 else if (IS_MATRIX(a) && IS_MATRIX(b)) {
@@ -1232,7 +1315,7 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < ma->rows * ma->cols; i++) {
                         r->data[i] = ma->data[i] * mb->data[i];
                     }
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 /* Matrix * scalar (broadcast) */
                 else if (IS_MATRIX(a) && IS_FLOAT(b)) {
@@ -1240,183 +1323,183 @@ static InterpretResult run(VM* vm) {
                     double s = AS_FLOAT(b);
                     ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
                     for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_FLOAT(a) && IS_MATRIX(b)) {
                     ObjMatrix* mb = AS_MATRIX(b);
                     double s = AS_FLOAT(a);
                     ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
                     for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_MATRIX(a) && IS_INT(b)) {
                     ObjMatrix* ma = AS_MATRIX(a);
                     double s = (double)AS_INT(b);
                     ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
                     for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 }
                 else if (IS_INT(a) && IS_MATRIX(b)) {
                     ObjMatrix* mb = AS_MATRIX(b);
                     double s = (double)AS_INT(a);
                     ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
                     for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
-                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(OBJ_VAL(r));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't multiply those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_DIVIDE: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_DIVIDE): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(AS_INT(a) / AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(AS_INT(a) / AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (AS_FLOAT(b) == 0.0) {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, FLOAT_VAL(AS_FLOAT(a) / AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(FLOAT_VAL(AS_FLOAT(a) / AS_FLOAT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't divide those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_MODULO: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_MODULO): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(AS_INT(a) % AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(AS_INT(a) % AS_INT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't use modulo on those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_NEGATE: {
-                Value val = pop(vm);
+            CASE(OP_NEGATE): {
+                Value val = POP();
                 if (IS_INT(val)) {
                     if (AS_INT(val) == INT64_MIN) {
                         runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, INT_VAL(-AS_INT(val)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(INT_VAL(-AS_INT(val)));
                 } else if (IS_FLOAT(val)) {
-                    if (!push(vm, FLOAT_VAL(-AS_FLOAT(val)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(FLOAT_VAL(-AS_FLOAT(val)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't negate that type, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_EQUAL: {
-                Value b = pop(vm);
-                Value a = pop(vm);
-                if (!push(vm, BOOL_VAL(values_equal(a, b)))) return INTERPRET_RUNTIME_ERROR;
-                break;
+            CASE(OP_EQUAL): {
+                Value b = POP();
+                Value a = POP();
+                PUSH(BOOL_VAL(values_equal(a, b)));
+                DISPATCH();
             }
 
-            case OP_NOT_EQUAL: {
-                Value b = pop(vm);
-                Value a = pop(vm);
-                if (!push(vm, BOOL_VAL(!values_equal(a, b)))) return INTERPRET_RUNTIME_ERROR;
-                break;
+            CASE(OP_NOT_EQUAL): {
+                Value b = POP();
+                Value a = POP();
+                PUSH(BOOL_VAL(!values_equal(a, b)));
+                DISPATCH();
             }
 
-            case OP_LESS: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_LESS): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_INT(a) < AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_INT(a) < AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_FLOAT(a) < AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_FLOAT(a) < AS_FLOAT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_LESS_EQUAL: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_LESS_EQUAL): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_INT(a) <= AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_INT(a) <= AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_FLOAT(a) <= AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_FLOAT(a) <= AS_FLOAT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_GREATER: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_GREATER): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_INT(a) > AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_INT(a) > AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_FLOAT(a) > AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_FLOAT(a) > AS_FLOAT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_GREATER_EQUAL: {
-                Value b = pop(vm);
-                Value a = pop(vm);
+            CASE(OP_GREATER_EQUAL): {
+                Value b = POP();
+                Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_INT(a) >= AS_INT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_INT(a) >= AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
-                    if (!push(vm, BOOL_VAL(AS_FLOAT(a) >= AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                    PUSH(BOOL_VAL(AS_FLOAT(a) >= AS_FLOAT(b)));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_NOT: {
-                Value val = pop(vm);
+            CASE(OP_NOT): {
+                Value val = POP();
                 if (!IS_BOOL(val)) {
                     runtime_error(vm, "Ruh-roh! Can only use 'not' on bools, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                if (!push(vm, BOOL_VAL(!AS_BOOL(val)))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(BOOL_VAL(!AS_BOOL(val)));
+                DISPATCH();
             }
 
-            case OP_GET_LOCAL: {
+            CASE(OP_GET_LOCAL): {
                 uint8_t slot = READ_BYTE();
-                if (!push(vm, frame->slots[slot])) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(frame->slots[slot]);
+                DISPATCH();
             }
 
-            case OP_SET_LOCAL: {
+            CASE(OP_SET_LOCAL): {
                 uint8_t slot = READ_BYTE();
-                frame->slots[slot] = peek(vm, 0);
-                break;
+                frame->slots[slot] = PEEK(0);
+                DISPATCH();
             }
 
-            case OP_GET_GLOBAL: {
+            CASE(OP_GET_GLOBAL): {
                 uint8_t name_idx = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* name = AS_STRING(name_val);
@@ -1426,46 +1509,46 @@ static InterpretResult run(VM* vm) {
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 /* The value in globals is an Obj pointer (e.g., ObjNative*). */
-                if (!push(vm, OBJ_VAL((Obj*)val))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL((Obj*)val));
+                DISPATCH();
             }
 
-            case OP_POP: {
-                pop(vm);
-                break;
+            CASE(OP_POP): {
+                DROP();
+                DISPATCH();
             }
 
-            case OP_JUMP: {
+            CASE(OP_JUMP): {
                 uint16_t offset = READ_SHORT();
                 frame->ip += offset;
-                break;
+                DISPATCH();
             }
 
-            case OP_JUMP_IF_FALSE: {
+            CASE(OP_JUMP_IF_FALSE): {
                 uint16_t offset = READ_SHORT();
-                Value condition = peek(vm, 0);
+                Value condition = PEEK(0);
                 if (IS_BOOL(condition) && !AS_BOOL(condition)) {
                     frame->ip += offset;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_LOOP: {
+            CASE(OP_LOOP): {
                 uint16_t offset = READ_SHORT();
                 frame->ip -= offset;
-                break;
+                DISPATCH();
             }
 
-            case OP_BARK: {
-                Value val = pop(vm);
+            CASE(OP_BARK): {
+                Value val = POP();
                 value_print(val, stdout);
                 printf("\n");
-                break;
+                DISPATCH();
             }
 
-            case OP_CALL: {
+            CASE(OP_CALL): {
                 uint8_t arg_count = READ_BYTE();
-                Value callee = peek(vm, arg_count);
+                Value callee = PEEK(arg_count);
 
                 if (IS_CLASS(callee)) {
                     /* Breed construction: create instance and populate fields */
@@ -1483,7 +1566,7 @@ static InterpretResult run(VM* vm) {
                      * (compiler reordered them). Map them to named fields. */
                     for (int i = 0; i < klass->field_count; i++) {
                         ObjString* fname = klass->field_names[i];
-                        Value arg_val = peek(vm, arg_count - 1 - i);
+                        Value arg_val = PEEK(arg_count - 1 - i);
                         /* Allocate a Value on the heap for the table */
                         Value* heap_val = ALLOC(Value, 1);
                         *heap_val = arg_val;
@@ -1492,8 +1575,8 @@ static InterpretResult run(VM* vm) {
 
                     /* Pop all args + the class value, push the instance */
                     vm->stack_top -= arg_count + 1;
-                    if (!push(vm, OBJ_VAL(instance))) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(OBJ_VAL(instance));
+                    DISPATCH();
                 }
 
                 if (IS_NATIVE(callee)) {
@@ -1506,8 +1589,8 @@ static InterpretResult run(VM* vm) {
                     NativeFn fn = native->function;
                     Value result = fn(vm, arg_count, vm->stack_top - arg_count);
                     vm->stack_top -= arg_count + 1; /* pop args + callee */
-                    if (!push(vm, result)) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(result);
+                    DISPATCH();
                 }
 
                 if (!IS_CLOSURE(callee)) {
@@ -1529,6 +1612,12 @@ static InterpretResult run(VM* vm) {
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
+                /* Pre-check stack space for the new frame */
+                if (vm->stack_top + 256 > vm->stack + STACK_MAX) {
+                    runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
                 CallFrame* new_frame = &vm->frames[vm->frame_count++];
                 new_frame->closure = closure;
                 new_frame->chunk = &fn->chunk;
@@ -1539,11 +1628,11 @@ static InterpretResult run(VM* vm) {
                 new_frame->file_path = frame->file_path;
 
                 frame = new_frame;
-                break;
+                DISPATCH();
             }
 
-            case OP_RETURN: {
-                Value result = pop(vm);
+            CASE(OP_RETURN): {
+                Value result = POP();
 
                 /* Close any upvalues in this frame's slots before popping */
                 close_upvalues(vm, frame->slots);
@@ -1567,34 +1656,31 @@ static InterpretResult run(VM* vm) {
                  * discard all locals + function value from caller's stack,
                  * then push the return value back */
                 vm->stack_top = frame->slots;
-                if (!push(vm, result)) return INTERPRET_RUNTIME_ERROR;
+                PUSH(result);
 
                 /* Restore caller's frame */
                 frame = &vm->frames[vm->frame_count - 1];
-                break;
+                DISPATCH();
             }
 
-            case OP_TO_STRING: {
-                Value val = peek(vm, 0);
-                if (IS_STRING(val)) break;  /* Already a string, no-op */
+            CASE(OP_TO_STRING): {
+                Value val = PEEK(0);
+                if (IS_STRING(val)) DISPATCH();  /* Already a string, no-op */
                 StringBuffer buf;
                 string_buffer_init(&buf);
                 value_to_string(val, &buf);
                 const char* cstr = string_buffer_to_cstr(&buf);
-                pop(vm);
+                DROP();
                 ObjString* str = copy_string(cstr, buf.count);
-                if (!push(vm, OBJ_VAL(str))) {
-                    string_buffer_free(&buf);
-                    return INTERPRET_RUNTIME_ERROR;
-                }
+                PUSH(OBJ_VAL(str));
                 string_buffer_free(&buf);
-                break;
+                DISPATCH();
             }
 
-            case OP_INVOKE_LONG: /* fall through — 16-bit name index variant */
-            case OP_INVOKE: {
+            CASE(OP_INVOKE_LONG): /* fall through — 16-bit name index variant */
+            CASE(OP_INVOKE): {
                 int name_idx;
-                if (instruction == OP_INVOKE_LONG) {
+                if (frame->ip[-1] == OP_INVOKE_LONG) {
                     uint8_t hi = READ_BYTE();
                     uint8_t lo = READ_BYTE();
                     name_idx = (hi << 8) | lo;
@@ -1605,7 +1691,7 @@ static InterpretResult run(VM* vm) {
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* method_name = AS_STRING(name_val);
 
-                Value receiver = peek(vm, arg_count);
+                Value receiver = PEEK(arg_count);
 
                 /* Primitive types have no methods */
                 if (!IS_OBJ(receiver)) {
@@ -1693,12 +1779,12 @@ static InterpretResult run(VM* vm) {
                         runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_INDEX_GET: {
-                Value index_val = pop(vm);
-                Value object = pop(vm);
+            CASE(OP_INDEX_GET): {
+                Value index_val = POP();
+                Value object = POP();
 
                 if (IS_STRING(object) && IS_INT(index_val)) {
                     ObjString* str = AS_STRING(object);
@@ -1712,8 +1798,8 @@ static InterpretResult run(VM* vm) {
                     }
 
                     ObjString* ch = utf8_codepoint_at(str->chars, str->length, (int)idx);
-                    if (!push(vm, OBJ_VAL(ch))) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(OBJ_VAL(ch));
+                    DISPATCH();
                 }
 
                 if (IS_ARRAY(object) && IS_INT(index_val)) {
@@ -1727,8 +1813,8 @@ static InterpretResult run(VM* vm) {
                     }
 
                     Value elem = ARRAY_GET(arr->elements, Value, (int)idx);
-                    if (!push(vm, elem)) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(elem);
+                    DISPATCH();
                 }
 
                 if (IS_DICT(object)) {
@@ -1746,8 +1832,8 @@ static InterpretResult run(VM* vm) {
                         string_buffer_free(&key_buf);
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    if (!push(vm, found_val)) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(found_val);
+                    DISPATCH();
                 }
 
                 if (IS_TUPLE(object) && IS_INT(index_val)) {
@@ -1760,18 +1846,18 @@ static InterpretResult run(VM* vm) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
 
-                    if (!push(vm, tuple->elements[idx])) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(tuple->elements[idx]);
+                    DISPATCH();
                 }
 
                 runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
                 return INTERPRET_RUNTIME_ERROR;
             }
 
-            case OP_INDEX_SET: {
-                Value val = pop(vm);
-                Value index_val = pop(vm);
-                Value object = pop(vm);
+            CASE(OP_INDEX_SET): {
+                Value val = POP();
+                Value index_val = POP();
+                Value object = POP();
 
                 if (IS_TUPLE(object)) {
                     runtime_error(vm, "Ruh-roh! Tuples are immutable -- can't assign to tuple elements, pup!");
@@ -1791,8 +1877,8 @@ static InterpretResult run(VM* vm) {
                         value_release(index_val);  /* Key was already present, release extra retain */
                     }
                     /* Push value back (assignment expression result) */
-                    if (!push(vm, val)) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(val);
+                    DISPATCH();
                 }
 
                 if (!IS_ARRAY(object)) {
@@ -1818,11 +1904,11 @@ static InterpretResult run(VM* vm) {
                 *elem_ptr = val;
 
                 /* Push value back (assignment expression result) */
-                if (!push(vm, val)) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(val);
+                DISPATCH();
             }
 
-            case OP_CLASS: {
+            CASE(OP_CLASS): {
                 uint8_t name_idx = READ_BYTE();
                 uint8_t field_count = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
@@ -1840,18 +1926,18 @@ static InterpretResult run(VM* vm) {
                     }
                 }
 
-                if (!push(vm, OBJ_VAL(klass))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(klass));
+                DISPATCH();
             }
 
-            case OP_METHOD: {
+            CASE(OP_METHOD): {
                 uint8_t name_idx = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* method_name = AS_STRING(name_val);
 
                 /* Top of stack: closure. Below it: class. */
-                Value closure_val = peek(vm, 0);
-                Value class_val = peek(vm, 1);
+                Value closure_val = PEEK(0);
+                Value class_val = PEEK(1);
 
                 if (!IS_CLOSURE(closure_val) || !IS_CLASS(class_val)) {
                     runtime_error(vm, "Ruh-roh! Bad method binding, pup!");
@@ -1863,16 +1949,16 @@ static InterpretResult run(VM* vm) {
                           AS_CLOSURE(closure_val));
 
                 /* Pop the closure, leave the class on stack */
-                pop(vm);
-                break;
+                DROP();
+                DISPATCH();
             }
 
-            case OP_GET_PROPERTY: {
+            CASE(OP_GET_PROPERTY): {
                 uint8_t name_idx = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* prop_name = AS_STRING(name_val);
 
-                Value receiver = peek(vm, 0);
+                Value receiver = PEEK(0);
                 if (!IS_INSTANCE(receiver)) {
                     runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -1882,9 +1968,9 @@ static InterpretResult run(VM* vm) {
                 Value* field_val = (Value*)table_get(&instance->fields,
                                                       prop_name->chars, prop_name->length);
                 if (field_val != NULL) {
-                    pop(vm); /* pop the instance */
-                    if (!push(vm, *field_val)) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    DROP(); /* pop the instance */
+                    PUSH(*field_val);
+                    DISPATCH();
                 }
 
                 runtime_error(vm, "Ruh-roh! '%s' instance has no field '%.*s', pup!",
@@ -1893,14 +1979,14 @@ static InterpretResult run(VM* vm) {
                 return INTERPRET_RUNTIME_ERROR;
             }
 
-            case OP_SET_PROPERTY: {
+            CASE(OP_SET_PROPERTY): {
                 uint8_t name_idx = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* prop_name = AS_STRING(name_val);
 
                 /* Stack: [instance][value] with value on top */
-                Value value = pop(vm);
-                Value receiver = pop(vm);
+                Value value = POP();
+                Value receiver = POP();
 
                 if (!IS_INSTANCE(receiver)) {
                     runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
@@ -1922,16 +2008,16 @@ static InterpretResult run(VM* vm) {
                 table_set(&instance->fields, prop_name->chars, prop_name->length, heap_val);
 
                 /* Push the value back as the assignment result */
-                if (!push(vm, value)) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(value);
+                DISPATCH();
             }
 
-            case OP_CLOSURE: {
+            CASE(OP_CLOSURE): {
                 uint8_t fn_idx = READ_BYTE();
                 Value fn_val = ARRAY_GET(frame->chunk->constants, Value, fn_idx);
                 ObjFunction* fn = AS_FUNCTION(fn_val);
                 ObjClosure* closure = new_closure(fn);
-                if (!push(vm, OBJ_VAL(closure))) return INTERPRET_RUNTIME_ERROR;
+                PUSH(OBJ_VAL(closure));
 
                 for (int i = 0; i < closure->upvalue_count; i++) {
                     uint8_t is_local = READ_BYTE();
@@ -1942,35 +2028,34 @@ static InterpretResult run(VM* vm) {
                         closure->upvalues[i] = frame->closure->upvalues[index];
                     }
                 }
-                break;
+                DISPATCH();
             }
 
-            case OP_GET_UPVALUE: {
+            CASE(OP_GET_UPVALUE): {
                 uint8_t slot = READ_BYTE();
-                if (!push(vm, *frame->closure->upvalues[slot]->location))
-                    return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(*frame->closure->upvalues[slot]->location);
+                DISPATCH();
             }
 
-            case OP_SET_UPVALUE: {
+            CASE(OP_SET_UPVALUE): {
                 uint8_t slot = READ_BYTE();
-                *frame->closure->upvalues[slot]->location = peek(vm, 0);
-                break;
+                *frame->closure->upvalues[slot]->location = PEEK(0);
+                DISPATCH();
             }
 
-            case OP_CLOSE_UPVALUE: {
+            CASE(OP_CLOSE_UPVALUE): {
                 close_upvalues(vm, vm->stack_top - 1);
-                pop(vm);
-                break;
+                DROP();
+                DISPATCH();
             }
 
-            case OP_ARRAY_NEW: {
+            CASE(OP_ARRAY_NEW): {
                 uint8_t count = READ_BYTE();
 
                 /* Determine element type from first element (or default to ELEM_INT for empty) */
                 ElemTypeKind elem_type = ELEM_INT;
                 if (count > 0) {
-                    Value first = peek(vm, count - 1);
+                    Value first = PEEK(count - 1);
                     if (IS_INT(first)) elem_type = ELEM_INT;
                     else if (IS_FLOAT(first)) elem_type = ELEM_FLOAT;
                     else if (IS_BOOL(first)) elem_type = ELEM_BOOL;
@@ -1983,17 +2068,17 @@ static InterpretResult run(VM* vm) {
                 /* Stack has: [elem0, elem1, ..., elemN-1] with elemN-1 on top */
                 /* We need to add them in order: elem0 first */
                 for (int i = count - 1; i >= 0; i--) {
-                    Value val = peek(vm, i);
+                    Value val = PEEK(i);
                     ARRAY_PUSH(arr->elements, Value, val);
                 }
                 /* Pop all elements from stack */
                 vm->stack_top -= count;
 
-                if (!push(vm, OBJ_VAL(arr))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(arr));
+                DISPATCH();
             }
 
-            case OP_DICT_NEW: {
+            CASE(OP_DICT_NEW): {
                 uint8_t count = READ_BYTE();  /* Number of key-value pairs */
 
                 /* Determine types from first key-value pair, or default for empty */
@@ -2001,9 +2086,9 @@ static InterpretResult run(VM* vm) {
                 ElemTypeKind val_type = ELEM_INT;
                 if (count > 0) {
                     /* Stack layout: [k0, v0, k1, v1, ...] with k0 deepest */
-                    Value first_key = peek(vm, count * 2 - 1);
+                    Value first_key = PEEK(count * 2 - 1);
                     key_type = value_to_elem_type(first_key);
-                    Value first_val = peek(vm, count * 2 - 2);
+                    Value first_val = PEEK(count * 2 - 2);
                     val_type = value_to_elem_type(first_val);
                 }
 
@@ -2013,24 +2098,24 @@ static InterpretResult run(VM* vm) {
                  * Stack has: bottom [k0, v0, k1, v1, ... kN-1, vN-1] top
                  * We peek from the top, so peek(0) = vN-1, peek(1) = kN-1, etc. */
                 for (int i = count - 1; i >= 0; i--) {
-                    Value key = peek(vm, i * 2 + 1);
-                    Value val = peek(vm, i * 2);
+                    Value key = PEEK(i * 2 + 1);
+                    Value val = PEEK(i * 2);
                     value_retain(key);
                     value_retain(val);
                     value_table_set(&dict->table, key, val);
                 }
                 vm->stack_top -= count * 2;
 
-                if (!push(vm, OBJ_VAL(dict))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(dict));
+                DISPATCH();
             }
 
-            case OP_SET_NEW: {
+            CASE(OP_SET_NEW): {
                 uint8_t count = READ_BYTE();
 
                 ElemTypeKind elem_type = ELEM_INT;
                 if (count > 0) {
-                    Value first = peek(vm, count - 1);
+                    Value first = PEEK(count - 1);
                     elem_type = value_to_elem_type(first);
                 }
 
@@ -2038,31 +2123,31 @@ static InterpretResult run(VM* vm) {
 
                 /* Stack has: bottom [e0, e1, ..., eN-1] top */
                 for (int i = count - 1; i >= 0; i--) {
-                    Value elem = peek(vm, i);
+                    Value elem = PEEK(i);
                     value_retain(elem);
                     value_table_set(&set->table, elem, BOOL_VAL(true));
                 }
                 vm->stack_top -= count;
 
-                if (!push(vm, OBJ_VAL(set))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(set));
+                DISPATCH();
             }
 
-            case OP_TUPLE_NEW: {
+            CASE(OP_TUPLE_NEW): {
                 uint8_t count = READ_BYTE();
                 /* Stack has: [elem0, elem1, ..., elemN-1] with elemN-1 on top */
                 Value temp[256];  /* Max tuple size = 255 (uint8_t operand) */
                 for (int i = count - 1; i >= 0; i--) {
-                    temp[i] = peek(vm, count - 1 - i);
+                    temp[i] = PEEK(count - 1 - i);
                 }
                 ObjTuple* tuple = new_tuple(temp, count);
                 /* Pop the elements off the stack */
                 vm->stack_top -= count;
-                if (!push(vm, OBJ_VAL(tuple))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(tuple));
+                DISPATCH();
             }
 
-            case OP_MATRIX_NEW: {
+            CASE(OP_MATRIX_NEW): {
                 uint8_t mode = READ_BYTE();
 
                 if (mode == 4) {
@@ -2075,7 +2160,7 @@ static InterpretResult run(VM* vm) {
 
                     /* Values are on stack in row-major order: first element deepest */
                     for (int i = total - 1; i >= 0; i--) {
-                        Value v = pop(vm);
+                        Value v = POP();
                         if (IS_INT(v)) matrix->data[i] = (double)AS_INT(v);
                         else if (IS_FLOAT(v)) matrix->data[i] = AS_FLOAT(v);
                         else {
@@ -2083,13 +2168,13 @@ static InterpretResult run(VM* vm) {
                             return INTERPRET_RUNTIME_ERROR;
                         }
                     }
-                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(OBJ_VAL(matrix));
+                    DISPATCH();
                 }
 
                 if (mode == 5) {
                     /* Identity: pop 1 arg (n), create NxN identity matrix */
-                    Value n_val = pop(vm);
+                    Value n_val = POP();
                     if (!IS_INT(n_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix.identity() argument must be an integer, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -2103,14 +2188,14 @@ static InterpretResult run(VM* vm) {
                     for (int i = 0; i < n; i++) {
                         matrix->data[i * n + i] = 1.0;
                     }
-                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(OBJ_VAL(matrix));
+                    DISPATCH();
                 }
 
                 if (mode == 6) {
                     /* Zeros: pop 2 args (rows, cols), create zero matrix */
-                    Value cols_val = pop(vm);
-                    Value rows_val = pop(vm);
+                    Value cols_val = POP();
+                    Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix.zeros() arguments must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -2122,8 +2207,8 @@ static InterpretResult run(VM* vm) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     ObjMatrix* matrix = new_matrix(zrows, zcols, 0.0);
-                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
-                    break;
+                    PUSH(OBJ_VAL(matrix));
+                    DISPATCH();
                 }
 
                 /* Modes 2, 3: existing constructor handling */
@@ -2131,9 +2216,9 @@ static InterpretResult run(VM* vm) {
                 double fill = 0.0;
 
                 if (mode == 3) {
-                    Value fill_val = pop(vm);
-                    Value cols_val = pop(vm);
-                    Value rows_val = pop(vm);
+                    Value fill_val = POP();
+                    Value cols_val = POP();
+                    Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -2147,8 +2232,8 @@ static InterpretResult run(VM* vm) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
                 } else if (mode == 2) {
-                    Value cols_val = pop(vm);
-                    Value rows_val = pop(vm);
+                    Value cols_val = POP();
+                    Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -2166,11 +2251,11 @@ static InterpretResult run(VM* vm) {
                 }
 
                 ObjMatrix* matrix = new_matrix(rows, cols, fill);
-                if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
-                break;
+                PUSH(OBJ_VAL(matrix));
+                DISPATCH();
             }
 
-            case OP_IMPORT: {
+            CASE(OP_IMPORT): {
                 uint8_t path_idx = READ_BYTE();
                 uint8_t import_name_count = READ_BYTE();
                 Value path_val = ARRAY_GET(frame->chunk->constants, Value, path_idx);
@@ -2210,11 +2295,11 @@ static InterpretResult run(VM* vm) {
                         }
                         if (entry->is_constant) {
                             /* Push constant value directly */
-                            if (!push(vm, entry->constant_value)) return INTERPRET_RUNTIME_ERROR;
+                            PUSH(entry->constant_value);
                         } else {
                             /* Create ObjNative and push */
                             ObjNative* native = new_native(entry->function, entry->arity, entry->name);
-                            if (!push(vm, OBJ_VAL(native))) return INTERPRET_RUNTIME_ERROR;
+                            PUSH(OBJ_VAL(native));
                         }
                     }
                 } else {
@@ -2227,19 +2312,44 @@ static InterpretResult run(VM* vm) {
                     }
                     /* load_user_module pushed the values onto the stack */
                 }
-                break;
+                DISPATCH();
             }
 
-            default: {
-                runtime_error(vm, "Ruh-roh! Unknown opcode %d -- bad instruction, pup!", instruction);
-                return INTERPRET_RUNTIME_ERROR;
+            CASE(OP_FOR_INT_INIT): {
+                uint8_t var_slot = READ_BYTE();
+                uint8_t end_slot = READ_BYTE();
+                uint16_t offset = READ_SHORT();
+                if (frame->slots[var_slot].as.integer >= frame->slots[end_slot].as.integer) {
+                    frame->ip += offset;
+                }
+                DISPATCH();
             }
-        }
-    }
+
+            CASE(OP_FOR_INT_STEP): {
+                uint8_t var_slot = READ_BYTE();
+                uint16_t offset = READ_SHORT();
+                frame->slots[var_slot].as.integer++;
+                frame->ip -= offset;
+                DISPATCH();
+            }
+
+    LOOP_END
+
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
 
 #undef READ_BYTE
 #undef READ_SHORT
 #undef READ_CONSTANT
+#undef PUSH
+#undef POP
+#undef PEEK
+#undef DROP
+#undef DISPATCH
+#undef CASE
+#undef LOOP_START
+#undef LOOP_END
 }
 
 /* --- Public API --- */

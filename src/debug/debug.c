@@ -206,6 +206,21 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             fprintf(stderr, "' (%d names)\n", name_count);
             return offset + 3 + name_count;
         }
+        case OP_FOR_INT_INIT: {
+            uint8_t var_slot = chunk->code[offset + 1];
+            uint8_t end_slot = chunk->code[offset + 2];
+            uint16_t jump = (uint16_t)((chunk->code[offset + 3] << 8) | chunk->code[offset + 4]);
+            int target = offset + 5 + (int)jump;
+            fprintf(stderr, "%-16s var=%d end=%d -> %d\n", "OP_FOR_INT_INIT", var_slot, end_slot, target);
+            return offset + 5;
+        }
+        case OP_FOR_INT_STEP: {
+            uint8_t var_slot = chunk->code[offset + 1];
+            uint16_t jump = (uint16_t)((chunk->code[offset + 2] << 8) | chunk->code[offset + 3]);
+            int target = offset + 4 - (int)jump;
+            fprintf(stderr, "%-16s var=%d -> %d\n", "OP_FOR_INT_STEP", var_slot, target);
+            return offset + 4;
+        }
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

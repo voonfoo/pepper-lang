@@ -674,18 +674,15 @@ void test_compile_loop_range(void) {
      * - scope cleanup pops for i and $end
      */
 
-    /* Verify key instruction patterns exist */
-    bool has_less = false;
-    bool has_loop = false;
-    bool has_jif = false;
+    /* Verify key instruction patterns exist (specialized OP_FOR_INT opcodes) */
+    bool has_for_init = false;
+    bool has_for_step = false;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_LESS) has_less = true;
-        if (r.chunk->code[i] == OP_LOOP) has_loop = true;
-        if (r.chunk->code[i] == OP_JUMP_IF_FALSE) has_jif = true;
+        if (r.chunk->code[i] == OP_FOR_INT_INIT) has_for_init = true;
+        if (r.chunk->code[i] == OP_FOR_INT_STEP) has_for_step = true;
     }
-    TEST_ASSERT_TRUE(has_less);
-    TEST_ASSERT_TRUE(has_loop);
-    TEST_ASSERT_TRUE(has_jif);
+    TEST_ASSERT_TRUE(has_for_init);
+    TEST_ASSERT_TRUE(has_for_step);
 }
 
 /* ========== Phase 5 Task 2: Loop while compilation tests ========== */
@@ -763,16 +760,16 @@ void test_compile_continue_in_range(void) {
     TestCompileResult r = compile_source("loop i in 0..5:\n    stay\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* stay in range loop emits OP_JUMP (forward to increment, patched) */
-    /* Should have both OP_JUMP (for stay) and OP_LOOP (for backward) */
+    /* stay in range loop emits OP_JUMP (forward to OP_FOR_INT_STEP, patched) */
+    /* Should have both OP_JUMP (for stay) and OP_FOR_INT_STEP (for backward) */
     bool has_jump = false;
-    bool has_loop = false;
+    bool has_for_step = false;
     for (int i = 0; i < r.chunk->count; i++) {
         if (r.chunk->code[i] == OP_JUMP) has_jump = true;
-        if (r.chunk->code[i] == OP_LOOP) has_loop = true;
+        if (r.chunk->code[i] == OP_FOR_INT_STEP) has_for_step = true;
     }
     TEST_ASSERT_TRUE(has_jump);
-    TEST_ASSERT_TRUE(has_loop);
+    TEST_ASSERT_TRUE(has_for_step);
 }
 
 /* ========== Phase 5 Task 2: Return (fetch) compilation tests ========== */
@@ -924,16 +921,16 @@ void test_compile_nested_loop_break(void) {
     );
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* Should compile without error and have multiple OP_LOOP and OP_JUMP instructions */
-    int loop_count = 0;
+    /* Should compile without error and have multiple OP_FOR_INT_STEP instructions */
+    int step_count = 0;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_LOOP) {
-            loop_count++;
-            i += 2;
+        if (r.chunk->code[i] == OP_FOR_INT_STEP) {
+            step_count++;
+            i += 3; /* skip operands: var_slot, hi, lo */
         }
     }
-    /* Two loops = two OP_LOOP instructions */
-    TEST_ASSERT_EQUAL_INT(2, loop_count);
+    /* Two nested range loops = two OP_FOR_INT_STEP instructions */
+    TEST_ASSERT_EQUAL_INT(2, step_count);
 }
 
 /* ========== Phase 6 Plan 01: F-string compilation tests ========== */
