@@ -80,6 +80,8 @@ struct ASTNode {
         struct { ASTNode* value; } return_stmt;
         struct {
             Token name; ASTNode** params; int param_count;
+            ASTNode** defaults;    /* Parallel array: defaults[i] = literal ASTNode or NULL */
+            int default_count;     /* Number of params that have defaults (trailing) */
             ASTNode* return_type; ASTNode* body;
         } fn_def;
         struct { Token name; ASTNode** members; int member_count; } breed_def;

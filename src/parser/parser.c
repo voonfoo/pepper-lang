@@ -961,6 +961,10 @@ static ASTNode* parse_fn(Parser* p) {
     /* Parse parameter list */
     DynArray params;
     ARRAY_INIT(params, ASTNode*);
+    DynArray defaults;
+    ARRAY_INIT(defaults, ASTNode*);
+    bool seen_default = false;
+    int default_count = 0;
 
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
@@ -969,10 +973,29 @@ static ASTNode* parse_fn(Parser* p) {
             consume(p, TOKEN_COLON, "expected ':' after parameter name");
             ASTNode* ptype = parse_type_annotation(p);
 
+            /* Check for default value */
+            ASTNode* default_val = NULL;
+            if (match(p, TOKEN_EQUAL)) {
+                /* Only allow literal tokens as defaults */
+                if (check(p, TOKEN_INT_LITERAL) || check(p, TOKEN_FLOAT_LITERAL) ||
+                    check(p, TOKEN_STRING) || check(p, TOKEN_TRUE) || check(p, TOKEN_FALSE)) {
+                    advance(p);
+                    default_val = make_node(p, NODE_LITERAL);
+                    default_val->literal.value = p->previous;
+                } else {
+                    error_at_current(p, "default parameter value must be a literal (int, float, str, or bool)");
+                }
+                seen_default = true;
+                default_count++;
+            } else if (seen_default) {
+                error_at_current(p, "non-default parameter cannot follow a default parameter");
+            }
+
             ASTNode* param = make_node(p, NODE_PARAM);
             param->param.name = pname;
             param->param.type_ann = ptype;
             ARRAY_PUSH(params, ASTNode*, param);
+            ARRAY_PUSH(defaults, ASTNode*, default_val);
         } while (match(p, TOKEN_COMMA));
     }
 
@@ -1008,10 +1031,22 @@ static ASTNode* parse_fn(Parser* p) {
     }
     ARRAY_FREE(params);
 
+    /* Copy defaults to arena */
+    ASTNode** arena_defaults = NULL;
+    if (param_count > 0) {
+        arena_defaults = arena_new(p->arena, ASTNode*, param_count);
+        for (int i = 0; i < param_count; i++) {
+            arena_defaults[i] = ARRAY_GET(defaults, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(defaults);
+
     ASTNode* node = make_node(p, NODE_FN_DEF);
     node->fn_def.name = name;
     node->fn_def.params = arena_params;
     node->fn_def.param_count = param_count;
+    node->fn_def.defaults = arena_defaults;
+    node->fn_def.default_count = default_count;
     node->fn_def.return_type = ret_type;
     node->fn_def.body = body;
     return node;
@@ -1046,6 +1081,10 @@ static ASTNode* parse_trick(Parser* p) {
     /* Parse parameter list */
     DynArray params;
     ARRAY_INIT(params, ASTNode*);
+    DynArray defaults;
+    ARRAY_INIT(defaults, ASTNode*);
+    bool seen_default = false;
+    int default_count = 0;
 
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
@@ -1054,10 +1093,29 @@ static ASTNode* parse_trick(Parser* p) {
             consume(p, TOKEN_COLON, "expected ':' after parameter name");
             ASTNode* ptype = parse_type_annotation(p);
 
+            /* Check for default value */
+            ASTNode* default_val = NULL;
+            if (match(p, TOKEN_EQUAL)) {
+                /* Only allow literal tokens as defaults */
+                if (check(p, TOKEN_INT_LITERAL) || check(p, TOKEN_FLOAT_LITERAL) ||
+                    check(p, TOKEN_STRING) || check(p, TOKEN_TRUE) || check(p, TOKEN_FALSE)) {
+                    advance(p);
+                    default_val = make_node(p, NODE_LITERAL);
+                    default_val->literal.value = p->previous;
+                } else {
+                    error_at_current(p, "default parameter value must be a literal (int, float, str, or bool)");
+                }
+                seen_default = true;
+                default_count++;
+            } else if (seen_default) {
+                error_at_current(p, "non-default parameter cannot follow a default parameter");
+            }
+
             ASTNode* param = make_node(p, NODE_PARAM);
             param->param.name = pname;
             param->param.type_ann = ptype;
             ARRAY_PUSH(params, ASTNode*, param);
+            ARRAY_PUSH(defaults, ASTNode*, default_val);
         } while (match(p, TOKEN_COMMA));
     }
 
@@ -1091,10 +1149,22 @@ static ASTNode* parse_trick(Parser* p) {
     }
     ARRAY_FREE(params);
 
+    /* Copy defaults to arena */
+    ASTNode** arena_defaults = NULL;
+    if (param_count > 0) {
+        arena_defaults = arena_new(p->arena, ASTNode*, param_count);
+        for (int i = 0; i < param_count; i++) {
+            arena_defaults[i] = ARRAY_GET(defaults, ASTNode*, i);
+        }
+    }
+    ARRAY_FREE(defaults);
+
     ASTNode* node = make_node(p, NODE_FN_DEF);
     node->fn_def.name = name;
     node->fn_def.params = arena_params;
     node->fn_def.param_count = param_count;
+    node->fn_def.defaults = arena_defaults;
+    node->fn_def.default_count = default_count;
     node->fn_def.return_type = ret_type;
     node->fn_def.body = body;
     return node;
