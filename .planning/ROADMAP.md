@@ -45,11 +45,12 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
   3. Placing a non-default parameter after a default parameter is rejected at parse time
   4. Nested compound type names like `dict[str, [int]]` display correctly in error messages without truncation or garbage
   5. All container insert/remove operations (including arrays) correctly retain and release heap objects with no memory leaks on basic round-trips
-**Plans**: TBD
+**Plans**: 3
 
 Plans:
-- [ ] 08-01: TBD
-- [ ] 08-02: TBD
+- [ ] 08-01: Infrastructure — value_hash, ValueTable, retain/release, type_name_full (Wave 1)
+- [ ] 08-02: Infrastructure — OP_INVOKE switch refactor, method chaining, available-methods errors (Wave 1)
+- [ ] 08-03: Default Parameters — parser, checker, compiler with named args and call-site filling (Wave 2)
 
 ### Phase 9: Dictionaries + Sets
 **Goal**: Users can create, query, mutate, and iterate over typed dictionaries and sets using literal syntax and method calls
@@ -139,7 +140,7 @@ Plans:
 | 5. Control Flow & Functions | v1.0 | 2/2 | Complete | 2026-02-25 |
 | 6. Collections, Closures & Breed | v1.0 | 4/4 | Complete | 2026-02-25 |
 | 7. Modules, Standard Library & Polish | v1.0 | 5/5 | Complete | 2026-02-25 |
-| 8. Foundation Infrastructure + Default Parameters | v1.1 | 0/TBD | Not started | - |
+| 8. Foundation Infrastructure + Default Parameters | v1.1 | 0/3 | Planned | - |
 | 9. Dictionaries + Sets | v1.1 | 0/TBD | Not started | - |
 | 10. Tuples | v1.1 | 0/TBD | Not started | - |
 | 11. Matrices | v1.1 | 0/TBD | Not started | - |

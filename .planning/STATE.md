@@ -10,27 +10,27 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 8 of 13 (Foundation Infrastructure + Default Parameters)
-Plan: — of TBD in current phase
-Status: Ready to plan
-Last activity: 2026-02-26 — Roadmap created for v1.1 milestone (phases 8-13)
+Plan: 1 of 3 in current phase
+Status: Executing
+Last activity: 2026-02-26 — Plan 08-01 completed (foundation infrastructure)
 
-Progress: [░░░░░░░░░░] 0% (v1.1)
+Progress: [#░░░░░░░░░] 3% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 0
-- Average duration: —
-- Total execution time: —
+- Total plans completed: 1
+- Average duration: 8min
+- Total execution time: 8min
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 08 | 1 | 8min | 8min |
 
 **Recent Trend:**
-- No plans completed yet
+- 08-01: 8min (2 tasks, 9 files)
 
 *Updated after each plan completion*
 
@@ -46,6 +46,8 @@ Key decisions from research (all resolved before planning begins):
 - Copy-down inheritance (clox pattern) for breed method dispatch — zero runtime dispatch overhead
 - Pattern match arm syntax: Decide before Phase 13 planning (`:` for block consistency vs `=>` — ARCHITECTURE.md vs STACK.md disagree)
 - Ref counting cycles: Accepted limitation — document in code comments on all container obj_free implementations
+- ObjArray element release: In obj_release (not obj_free) to prevent cascading frees during intern_table_free bulk cleanup
+- ValueTable: No auto retain/release — caller manages lifetimes (keeps table generic for dict/set)
 
 ### Pending Todos
 
@@ -58,5 +60,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Roadmap created — ready to plan Phase 8
+Stopped at: Completed 08-01-PLAN.md
 Resume file: None

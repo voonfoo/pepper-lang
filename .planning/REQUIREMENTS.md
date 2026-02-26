@@ -9,10 +9,10 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Infrastructure
 
-- [ ] **INFRA-01**: Value hashing function (`value_hash`) supports int, float, str, and bool types for use as dict/set keys
-- [ ] **INFRA-02**: Value-keyed hash table (`ValueTable`) provides O(1) average lookup for any hashable Value
-- [ ] **INFRA-03**: Container operations properly retain/release heap objects on insert, remove, and overwrite (including ObjArray fix)
-- [ ] **INFRA-04**: Type name display handles arbitrarily nested compound types without buffer overflow
+- [x] **INFRA-01**: Value hashing function (`value_hash`) supports int, float, str, and bool types for use as dict/set keys
+- [x] **INFRA-02**: Value-keyed hash table (`ValueTable`) provides O(1) average lookup for any hashable Value
+- [x] **INFRA-03**: Container operations properly retain/release heap objects on insert, remove, and overwrite (including ObjArray fix)
+- [x] **INFRA-04**: Type name display handles arbitrarily nested compound types without buffer overflow
 - [ ] **INFRA-05**: Method dispatch on containers uses switch-on-type for extensible multi-type dispatch (`OP_INVOKE` refactor)
 
 ### Default Parameters
@@ -126,10 +126,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| INFRA-01 | Phase 8 | Pending |
-| INFRA-02 | Phase 8 | Pending |
-| INFRA-03 | Phase 8 | Pending |
-| INFRA-04 | Phase 8 | Pending |
+| INFRA-01 | Phase 8 | Complete |
+| INFRA-02 | Phase 8 | Complete |
+| INFRA-03 | Phase 8 | Complete |
+| INFRA-04 | Phase 8 | Complete |
 | INFRA-05 | Phase 8 | Pending |
 | DPARM-01 | Phase 8 | Pending |
 | DPARM-02 | Phase 8 | Pending |
