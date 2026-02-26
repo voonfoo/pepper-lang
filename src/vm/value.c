@@ -272,8 +272,8 @@ void value_to_string(Value value, StringBuffer* buf) {
                     for (int c = 0; c < m->cols; c++) {
                         if (c > 0) string_buffer_append(buf, ", ", 2);
                         char mbuf[32];
-                        int len = format_matrix_value(mbuf, sizeof(mbuf), m->data[r * m->cols + c]);
-                        string_buffer_append(buf, mbuf, len);
+                        int mlen = format_matrix_value(mbuf, sizeof(mbuf), m->data[r * m->cols + c]);
+                        string_buffer_append(buf, mbuf, mlen);
                     }
                     string_buffer_append(buf, "]", 1);
                 }
