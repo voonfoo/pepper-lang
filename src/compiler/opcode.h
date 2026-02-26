@@ -71,6 +71,7 @@ typedef enum {
     OP_DICT_NEW,        /* Create dict from stack: [opcode][count] -- pop count*2 values (k,v pairs), push ObjDict */
     OP_SET_NEW,         /* Create set from stack: [opcode][count] -- pop count values, push ObjSet */
     OP_TUPLE_NEW,       /* Create tuple from stack: [opcode][count] -- pop count values, push ObjTuple */
+    OP_MATRIX_NEW,      /* Create matrix: [opcode][arg_count] -- pop 2 or 3 args (rows, cols [, fill]), push ObjMatrix */
 
     /* Closures */
     OP_CLOSURE,         /* Create closure: [opcode][constant_idx] + N * [is_local][index] */

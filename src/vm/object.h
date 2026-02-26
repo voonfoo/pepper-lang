@@ -30,6 +30,7 @@ typedef enum {
     OBJ_DICT,
     OBJ_SET,
     OBJ_TUPLE,
+    OBJ_MATRIX,
     OBJ_CLASS,
     OBJ_INSTANCE,
     OBJ_NATIVE,
@@ -109,6 +110,14 @@ typedef struct {
     Value* elements;    /* Heap-allocated array of Values (fixed size, NOT DynArray) */
 } ObjTuple;
 
+/* Heap-allocated 2D matrix of float values in flat row-major layout. */
+typedef struct {
+    Obj obj;            /* Base object (must be first field) */
+    int rows;           /* Number of rows */
+    int cols;           /* Number of columns */
+    double* data;       /* Flat row-major data: data[row * cols + col] */
+} ObjMatrix;
+
 /* Heap-allocated breed class (struct definition). */
 typedef struct {
     Obj obj;                /* Base object (must be first field) */
@@ -156,6 +165,8 @@ typedef struct {
 #define AS_SET(value)        ((ObjSet*)AS_OBJ(value))
 #define IS_TUPLE(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_TUPLE)
 #define AS_TUPLE(value)      ((ObjTuple*)AS_OBJ(value))
+#define IS_MATRIX(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_MATRIX)
+#define AS_MATRIX(value)     ((ObjMatrix*)AS_OBJ(value))
 #define IS_CLASS(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLASS)
 #define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
 #define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
@@ -191,6 +202,11 @@ ObjSet* new_set(ElemTypeKind elem_type);
 /* Allocate a new ObjTuple. Copies elements into a new allocation, retains each.
  * Registered in the object linked list. */
 ObjTuple* new_tuple(Value* elements, int count);
+
+/* Allocate a new ObjMatrix with given dimensions, filled with fill_value.
+ * Data is flat double* (row-major). No ref-counted Values inside.
+ * Registered in the object linked list. */
+ObjMatrix* new_matrix(int rows, int cols, double fill_value);
 
 /* Allocate a new ObjClass with the given name.
  * Initializes methods table, sets field_names=NULL, field_count=0.

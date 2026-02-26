@@ -73,6 +73,7 @@ typedef enum {
     TOKEN_BOOL_TYPE,        /* bool type name */
     TOKEN_DICT_TYPE,        /* dict type name */
     TOKEN_SET_TYPE,         /* set type name */
+    TOKEN_MATRIX_TYPE,      /* matrix type name */
 
     /* Indentation */
     TOKEN_INDENT,           /* Indentation increased */

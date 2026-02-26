@@ -26,6 +26,7 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_DICT:     return "dict";
         case TYPE_SET:      return "set";
         case TYPE_TUPLE:    return "(?)";
+        case TYPE_MATRIX:   return "matrix";
         case TYPE_BREED:    return "<breed>";
         case TYPE_FUNCTION: return "fn(?)";
     }
@@ -40,6 +41,7 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
         case TYPE_STR:      string_buffer_append(buf, "str", 3); break;
         case TYPE_VOID:     string_buffer_append(buf, "void", 4); break;
         case TYPE_ERROR:    string_buffer_append(buf, "<error>", 7); break;
+        case TYPE_MATRIX:   string_buffer_append(buf, "matrix", 6); break;
         case TYPE_ARRAY:
             string_buffer_append_char(buf, '[');
             if (type->array.element_type != NULL) {
@@ -468,10 +470,11 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
 
     /* Match token type directly for known type keywords */
     switch (name.type) {
-        case TOKEN_INT_TYPE:   return TYPE_INT_VAL;
-        case TOKEN_FLOAT_TYPE: return TYPE_FLOAT_VAL;
-        case TOKEN_STR_TYPE:   return TYPE_STR_VAL;
-        case TOKEN_BOOL_TYPE:  return TYPE_BOOL_VAL;
+        case TOKEN_INT_TYPE:    return TYPE_INT_VAL;
+        case TOKEN_FLOAT_TYPE:  return TYPE_FLOAT_VAL;
+        case TOKEN_STR_TYPE:    return TYPE_STR_VAL;
+        case TOKEN_BOOL_TYPE:   return TYPE_BOOL_VAL;
+        case TOKEN_MATRIX_TYPE: return TYPE_MATRIX_VAL;
         default: break;
     }
 

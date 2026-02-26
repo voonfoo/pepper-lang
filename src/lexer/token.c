@@ -67,6 +67,7 @@ static const char* token_names[] = {
     [TOKEN_BOOL_TYPE]       = "bool",
     [TOKEN_DICT_TYPE]       = "dict",
     [TOKEN_SET_TYPE]        = "set",
+    [TOKEN_MATRIX_TYPE]     = "matrix",
 
     /* Indentation */
     [TOKEN_INDENT]          = "INDENT",
@@ -86,7 +87,7 @@ const char* token_type_name(TokenType type) {
 }
 
 bool token_is_keyword(TokenType type) {
-    return (type >= TOKEN_BARK && type <= TOKEN_SET_TYPE);
+    return (type >= TOKEN_BARK && type <= TOKEN_MATRIX_TYPE);
 }
 
 bool token_is_literal(TokenType type) {

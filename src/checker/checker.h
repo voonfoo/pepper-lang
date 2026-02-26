@@ -18,6 +18,7 @@ typedef enum PepperTypeKind {
     TYPE_DICT,      /* dict type dict[K, V] -- key_type and value_type */
     TYPE_SET,       /* set type set[T] -- element_type */
     TYPE_TUPLE,     /* tuple type (int, str, bool) -- element_types gives per-position types */
+    TYPE_MATRIX,    /* matrix type -- 2D numeric array, no inner types */
     TYPE_BREED,     /* breed (user-defined struct type) */
     TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
 } PepperTypeKind;
@@ -47,6 +48,7 @@ static const PepperType TYPE_BOOL_VAL  = { TYPE_BOOL, {{0}} };
 static const PepperType TYPE_STR_VAL   = { TYPE_STR, {{0}} };
 static const PepperType TYPE_VOID_VAL  = { TYPE_VOID, {{0}} };
 static const PepperType TYPE_ERROR_VAL = { TYPE_ERROR, {{0}} };
+static const PepperType TYPE_MATRIX_VAL = { TYPE_MATRIX, {{0}} };
 
 /* Return a human-readable name for a type.
  * For simple types: "int", "str", etc.

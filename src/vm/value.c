@@ -2,6 +2,7 @@
 #include "vm/object.h"
 #include "common/strings.h"
 #include "common/table.h"
+#include "common/memory.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -124,6 +125,49 @@ static void print_object(Value value, FILE* stream) {
                 }
             }
             fprintf(stream, ")");
+            break;
+        }
+        case OBJ_MATRIX: {
+            ObjMatrix* m = AS_MATRIX(value);
+            fprintf(stream, "matrix(%dx%d):\n", m->rows, m->cols);
+
+            /* Two-pass formatting: compute column widths, then print aligned */
+            /* Pass 1: determine max width per column */
+            int* col_widths = ALLOC(int, m->cols);
+            for (int c = 0; c < m->cols; c++) col_widths[c] = 1;
+
+            for (int r = 0; r < m->rows; r++) {
+                for (int c = 0; c < m->cols; c++) {
+                    char tmp[32];
+                    double val = m->data[r * m->cols + c];
+                    if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+                        snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
+                    } else {
+                        snprintf(tmp, sizeof(tmp), "%.2f", val);
+                    }
+                    int len = (int)strlen(tmp);
+                    if (len > col_widths[c]) col_widths[c] = len;
+                }
+            }
+
+            /* Pass 2: print rows with alignment */
+            for (int r = 0; r < m->rows; r++) {
+                fprintf(stream, "| ");
+                for (int c = 0; c < m->cols; c++) {
+                    char tmp[32];
+                    double val = m->data[r * m->cols + c];
+                    if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+                        snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
+                    } else {
+                        snprintf(tmp, sizeof(tmp), "%.2f", val);
+                    }
+                    fprintf(stream, "%*s", col_widths[c], tmp);
+                    if (c < m->cols - 1) fprintf(stream, "  ");
+                }
+                fprintf(stream, " |");
+                if (r < m->rows - 1) fprintf(stream, "\n");
+            }
+            FREE(col_widths);
             break;
         }
         case OBJ_NATIVE:
@@ -327,6 +371,26 @@ void value_to_string(Value value, StringBuffer* buf) {
                     }
                 }
                 string_buffer_append(buf, ")", 1);
+            } else if (OBJ_TYPE(value) == OBJ_MATRIX) {
+                ObjMatrix* m = AS_MATRIX(value);
+                string_buffer_append(buf, "[", 1);
+                for (int r = 0; r < m->rows; r++) {
+                    if (r > 0) string_buffer_append(buf, ", ", 2);
+                    string_buffer_append(buf, "[", 1);
+                    for (int c = 0; c < m->cols; c++) {
+                        if (c > 0) string_buffer_append(buf, ", ", 2);
+                        char tmp[32];
+                        double val = m->data[r * m->cols + c];
+                        if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+                            snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
+                        } else {
+                            snprintf(tmp, sizeof(tmp), "%.2f", val);
+                        }
+                        string_buffer_append(buf, tmp, (int)strlen(tmp));
+                    }
+                    string_buffer_append(buf, "]", 1);
+                }
+                string_buffer_append(buf, "]", 1);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);

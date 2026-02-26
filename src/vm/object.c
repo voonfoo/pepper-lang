@@ -178,6 +178,25 @@ ObjTuple* new_tuple(Value* elements, int count) {
     return tuple;
 }
 
+ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
+    ObjMatrix* matrix = ALLOC(ObjMatrix, 1);
+    if (matrix == NULL) return NULL;
+
+    matrix->obj.type = OBJ_MATRIX;
+    matrix->obj.ref_count = 1;
+    matrix->obj.next = objects;
+    objects = (Obj*)matrix;
+
+    matrix->rows = rows;
+    matrix->cols = cols;
+    matrix->data = ALLOC(double, rows * cols);
+    for (int i = 0; i < rows * cols; i++) {
+        matrix->data[i] = fill_value;
+    }
+
+    return matrix;
+}
+
 void intern_table_init(void) {
     table_init(&intern_table);
     objects = NULL;
@@ -437,6 +456,12 @@ void obj_free(Obj* obj) {
             /* Element release is handled in obj_release (not here). */
             FREE(tuple->elements);
             FREE(tuple);
+            break;
+        }
+        case OBJ_MATRIX: {
+            ObjMatrix* matrix = (ObjMatrix*)obj;
+            FREE(matrix->data);
+            FREE(matrix);
             break;
         }
         case OBJ_CLASS: {
