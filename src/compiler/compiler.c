@@ -729,6 +729,183 @@ static void emit_if(Compiler* c, ASTNode* node) {
     }
 }
 
+/* ---------- Pattern matching: dig/bone ---------- */
+
+static void emit_dig(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Open outer scope for the hidden subject local */
+    begin_scope(c);
+
+    /* Evaluate subject expression and store in hidden local */
+    emit_node(c, node->dig_stmt.subject);
+    Token dig_tmp;
+    memset(&dig_tmp, 0, sizeof(Token));
+    dig_tmp.start = "$dig";
+    dig_tmp.length = 4;
+    dig_tmp.line = line;
+    dig_tmp.column = col;
+    add_local(c, dig_tmp, false);  /* immutable hidden local */
+    int subject_slot = c->local_count - 1;
+
+    /* Track end-of-chain jumps (same pattern as emit_if) */
+    int end_jumps[256];
+    int end_jump_count = 0;
+
+    for (int i = 0; i < node->dig_stmt.bone_count; i++) {
+        switch (node->dig_stmt.bone_kinds[i]) {
+
+            case BONE_VALUE: {
+                /* Multi-value OR chain: bone 1, 2, 3: */
+                int count = node->dig_stmt.bone_value_counts[i];
+                int arm_body_jumps[64];
+                int arm_body_count = 0;
+
+                for (int v = 0; v < count; v++) {
+                    /* Push subject copy and literal, compare */
+                    emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                    emit_node(c, node->dig_stmt.bone_values[i][v]);
+                    emit_byte(c, OP_EQUAL, line, col);
+
+                    if (v < count - 1) {
+                        /* Not the last value: if true, jump to arm body */
+                        int false_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+                        emit_byte(c, OP_POP, line, col);  /* pop true */
+                        arm_body_jumps[arm_body_count++] = emit_jump(c, OP_JUMP, line, col);
+                        patch_jump(c, false_jump);
+                        emit_byte(c, OP_POP, line, col);  /* pop false */
+                    } else {
+                        /* Last value: if false, jump to next arm */
+                        int false_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+                        emit_byte(c, OP_POP, line, col);  /* pop true */
+
+                        /* Patch all early-match jumps to here (arm body start) */
+                        for (int j = 0; j < arm_body_count; j++) {
+                            patch_jump(c, arm_body_jumps[j]);
+                        }
+
+                        /* Arm body */
+                        emit_block(c, node->dig_stmt.bone_bodies[i]);
+                        end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+                        /* Patch false jump to here (next arm or else) */
+                        patch_jump(c, false_jump);
+                        emit_byte(c, OP_POP, line, col);  /* pop false */
+                    }
+                }
+                break;
+            }
+
+            case BONE_TYPE: {
+                /* Type check: push subject, OP_TYPE_CHECK with type name constant */
+                emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+
+                Token type_tok = node->dig_stmt.bone_type_names[i];
+                ObjString* type_str = copy_string(type_tok.start, type_tok.length);
+                int type_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(type_str));
+                emit_bytes(c, OP_TYPE_CHECK, (uint8_t)type_idx, line, col);
+
+                int false_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+                emit_byte(c, OP_POP, line, col);  /* pop true */
+
+                /* Optional type binding with 'as' */
+                Token binding = node->dig_stmt.bone_binding_names[i];
+                if (binding.length > 0) {
+                    begin_scope(c);
+                    /* Push subject copy and bind as local */
+                    emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                    add_local(c, binding, false);  /* immutable */
+
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                    end_scope(c, line, col);
+                } else {
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                }
+
+                end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+                patch_jump(c, false_jump);
+                emit_byte(c, OP_POP, line, col);  /* pop false */
+                break;
+            }
+
+            case BONE_BINDING: {
+                if (node->dig_stmt.bone_guards[i] != NULL) {
+                    /*
+                     * Binding with guard -- TWO cleanup paths needed.
+                     *
+                     * Bytecode:
+                     *   GET_LOCAL(subject_slot)     ; push subject copy
+                     *   [binding added as local]    ; compiler tracks it
+                     *   ... compile guard ...
+                     *   JUMP_IF_FALSE(cleanup)
+                     *   POP                         ; pop guard true
+                     *   ... arm body (emit_block opens its own scope) ...
+                     *   POP                         ; pop binding (end_scope)
+                     *   JUMP(end)
+                     *   cleanup:
+                     *   POP                         ; pop guard false
+                     *   POP                         ; pop binding value
+                     */
+
+                    begin_scope(c);
+
+                    /* Push subject and bind */
+                    emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                    add_local(c, node->dig_stmt.bone_binding_names[i], false);
+
+                    /* Compile guard */
+                    emit_node(c, node->dig_stmt.bone_guards[i]);
+                    int guard_fail = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+                    emit_byte(c, OP_POP, line, col);  /* pop true */
+
+                    /* Guard passed -- emit arm body and close scope normally */
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                    end_scope(c, line, col);  /* pops binding from stack */
+                    end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+                    /* Guard failed -- cleanup path */
+                    patch_jump(c, guard_fail);
+                    emit_byte(c, OP_POP, line, col);  /* pop guard false */
+                    emit_byte(c, OP_POP, line, col);  /* pop binding value */
+
+                } else {
+                    /* Binding without guard -- always matches */
+                    begin_scope(c);
+                    emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                    add_local(c, node->dig_stmt.bone_binding_names[i], false);
+
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                    end_scope(c, line, col);
+                    end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+                }
+                break;
+            }
+
+            case BONE_WILDCARD: {
+                /* Wildcard always matches -- unconditional arm body */
+                emit_block(c, node->dig_stmt.bone_bodies[i]);
+                end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+                break;
+            }
+        }
+    }
+
+    /* Else body (reached if no arm matched) */
+    if (node->dig_stmt.else_body != NULL) {
+        emit_block(c, node->dig_stmt.else_body);
+    }
+
+    /* Patch all end-of-chain jumps to here */
+    for (int i = 0; i < end_jump_count; i++) {
+        patch_jump(c, end_jumps[i]);
+    }
+
+    /* Close outer scope (pops hidden $dig local) */
+    end_scope(c, line, col);
+}
+
 /* ---------- Loop context save/restore helpers ---------- */
 
 typedef struct {
@@ -2055,6 +2232,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
         /* Control flow */
         case NODE_IF:
             emit_if(c, node);
+            break;
+        case NODE_DIG:
+            emit_dig(c, node);
             break;
         case NODE_LOOP_RANGE:
             emit_loop_range(c, node);
