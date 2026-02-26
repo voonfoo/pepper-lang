@@ -2366,24 +2366,23 @@ static void* dispatch_table[] = {
             CASE(OP_LENGTH): {
                 Value receiver = vm->stack_top[-1];
                 if (IS_OBJ(receiver)) {
-                    switch (AS_OBJ(receiver)->type) {
-                        case OBJ_ARRAY:
-                            vm->stack_top[-1] = INT_VAL(AS_ARRAY(receiver)->elements.count);
-                            DISPATCH();
-                        case OBJ_STRING:
-                            vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(
-                                AS_STRING(receiver)->chars, AS_STRING(receiver)->length));
-                            DISPATCH();
-                        case OBJ_DICT:
-                            vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
-                            DISPATCH();
-                        case OBJ_SET:
-                            vm->stack_top[-1] = INT_VAL(AS_SET(receiver)->table.count);
-                            DISPATCH();
-                        case OBJ_TUPLE:
-                            vm->stack_top[-1] = INT_VAL(AS_TUPLE(receiver)->count);
-                            DISPATCH();
-                        default: break;
+                    ObjType otype = AS_OBJ(receiver)->type;
+                    if (otype == OBJ_ARRAY) {
+                        vm->stack_top[-1] = INT_VAL(AS_ARRAY(receiver)->elements.count);
+                        DISPATCH();
+                    } else if (otype == OBJ_STRING) {
+                        vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(
+                            AS_STRING(receiver)->chars, AS_STRING(receiver)->length));
+                        DISPATCH();
+                    } else if (otype == OBJ_DICT) {
+                        vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
+                        DISPATCH();
+                    } else if (otype == OBJ_SET) {
+                        vm->stack_top[-1] = INT_VAL(AS_SET(receiver)->table.count);
+                        DISPATCH();
+                    } else if (otype == OBJ_TUPLE) {
+                        vm->stack_top[-1] = INT_VAL(AS_TUPLE(receiver)->count);
+                        DISPATCH();
                     }
                 }
                 runtime_error(vm, "Ruh-roh! Type has no length(), pup!");
