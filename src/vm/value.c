@@ -7,173 +7,60 @@
 #include <string.h>
 #include <inttypes.h>
 
-static void print_object(Value value, FILE* stream) {
-    switch (OBJ_TYPE(value)) {
-        case OBJ_STRING:
-            fprintf(stream, "%s", AS_CSTRING(value));
-            break;
-        case OBJ_FUNCTION: {
-            ObjFunction* fn = AS_FUNCTION(value);
-            if (fn->name != NULL) {
-                fprintf(stream, "<fn %s>", fn->name->chars);
+/* Pretty-print a matrix with column-aligned formatting. */
+static void print_matrix(ObjMatrix* m, FILE* stream) {
+    fprintf(stream, "matrix(%dx%d):\n", m->rows, m->cols);
+
+    /* Two-pass formatting: compute column widths, then print aligned */
+    int* col_widths = ALLOC(int, m->cols);
+    for (int c = 0; c < m->cols; c++) col_widths[c] = 1;
+
+    for (int r = 0; r < m->rows; r++) {
+        for (int c = 0; c < m->cols; c++) {
+            char tmp[32];
+            double val = m->data[r * m->cols + c];
+            if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+                snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
             } else {
-                fprintf(stream, "<fn script>");
+                snprintf(tmp, sizeof(tmp), "%.2f", val);
             }
-            break;
+            int len = (int)strlen(tmp);
+            if (len > col_widths[c]) col_widths[c] = len;
         }
-        case OBJ_CLOSURE: {
-            ObjClosure* closure = AS_CLOSURE(value);
-            ObjFunction* fn = closure->function;
-            if (fn->name != NULL) {
-                fprintf(stream, "<fn %s>", fn->name->chars);
-            } else {
-                fprintf(stream, "<fn script>");
-            }
-            break;
-        }
-        case OBJ_UPVALUE:
-            fprintf(stream, "upvalue");
-            break;
-        case OBJ_ARRAY: {
-            ObjArray* arr = AS_ARRAY(value);
-            fprintf(stream, "[");
-            for (int i = 0; i < arr->elements.count; i++) {
-                if (i > 0) fprintf(stream, ", ");
-                Value elem = ARRAY_GET(arr->elements, Value, i);
-                if (IS_STRING(elem)) {
-                    fprintf(stream, "\"");
-                    value_print(elem, stream);
-                    fprintf(stream, "\"");
-                } else {
-                    value_print(elem, stream);
-                }
-            }
-            fprintf(stream, "]");
-            break;
-        }
-        case OBJ_CLASS: {
-            ObjClass* klass = AS_CLASS(value);
-            fprintf(stream, "<breed %s>", klass->name->chars);
-            break;
-        }
-        case OBJ_INSTANCE: {
-            ObjInstance* instance = AS_INSTANCE(value);
-            fprintf(stream, "<%s instance>", instance->klass->name->chars);
-            break;
-        }
-        case OBJ_DICT: {
-            ObjDict* dict = AS_DICT(value);
-            fprintf(stream, "{");
-            int printed = 0;
-            for (int i = 0; i < dict->table.capacity; i++) {
-                ValueEntry* entry = &dict->table.entries[i];
-                if (entry->is_occupied && !entry->is_tombstone) {
-                    if (printed > 0) fprintf(stream, ", ");
-                    if (IS_STRING(entry->key)) {
-                        fprintf(stream, "\"");
-                        value_print(entry->key, stream);
-                        fprintf(stream, "\"");
-                    } else {
-                        value_print(entry->key, stream);
-                    }
-                    fprintf(stream, ": ");
-                    if (IS_STRING(entry->value)) {
-                        fprintf(stream, "\"");
-                        value_print(entry->value, stream);
-                        fprintf(stream, "\"");
-                    } else {
-                        value_print(entry->value, stream);
-                    }
-                    printed++;
-                }
-            }
-            fprintf(stream, "}");
-            break;
-        }
-        case OBJ_SET: {
-            ObjSet* set = AS_SET(value);
-            fprintf(stream, "{");
-            int printed = 0;
-            for (int i = 0; i < set->table.capacity; i++) {
-                ValueEntry* entry = &set->table.entries[i];
-                if (entry->is_occupied && !entry->is_tombstone) {
-                    if (printed > 0) fprintf(stream, ", ");
-                    if (IS_STRING(entry->key)) {
-                        fprintf(stream, "\"");
-                        value_print(entry->key, stream);
-                        fprintf(stream, "\"");
-                    } else {
-                        value_print(entry->key, stream);
-                    }
-                    printed++;
-                }
-            }
-            fprintf(stream, "}");
-            break;
-        }
-        case OBJ_TUPLE: {
-            ObjTuple* tuple = AS_TUPLE(value);
-            fprintf(stream, "(");
-            for (int i = 0; i < tuple->count; i++) {
-                if (i > 0) fprintf(stream, ", ");
-                if (IS_STRING(tuple->elements[i])) {
-                    fprintf(stream, "\"");
-                    value_print(tuple->elements[i], stream);
-                    fprintf(stream, "\"");
-                } else {
-                    value_print(tuple->elements[i], stream);
-                }
-            }
-            fprintf(stream, ")");
-            break;
-        }
-        case OBJ_MATRIX: {
-            ObjMatrix* m = AS_MATRIX(value);
-            fprintf(stream, "matrix(%dx%d):\n", m->rows, m->cols);
-
-            /* Two-pass formatting: compute column widths, then print aligned */
-            /* Pass 1: determine max width per column */
-            int* col_widths = ALLOC(int, m->cols);
-            for (int c = 0; c < m->cols; c++) col_widths[c] = 1;
-
-            for (int r = 0; r < m->rows; r++) {
-                for (int c = 0; c < m->cols; c++) {
-                    char tmp[32];
-                    double val = m->data[r * m->cols + c];
-                    if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                        snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
-                    } else {
-                        snprintf(tmp, sizeof(tmp), "%.2f", val);
-                    }
-                    int len = (int)strlen(tmp);
-                    if (len > col_widths[c]) col_widths[c] = len;
-                }
-            }
-
-            /* Pass 2: print rows with alignment */
-            for (int r = 0; r < m->rows; r++) {
-                fprintf(stream, "| ");
-                for (int c = 0; c < m->cols; c++) {
-                    char tmp[32];
-                    double val = m->data[r * m->cols + c];
-                    if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                        snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
-                    } else {
-                        snprintf(tmp, sizeof(tmp), "%.2f", val);
-                    }
-                    fprintf(stream, "%*s", col_widths[c], tmp);
-                    if (c < m->cols - 1) fprintf(stream, "  ");
-                }
-                fprintf(stream, " |");
-                if (r < m->rows - 1) fprintf(stream, "\n");
-            }
-            FREE(col_widths);
-            break;
-        }
-        case OBJ_NATIVE:
-            fprintf(stream, "<native fn>");
-            break;
     }
+
+    for (int r = 0; r < m->rows; r++) {
+        fprintf(stream, "| ");
+        for (int c = 0; c < m->cols; c++) {
+            char tmp[32];
+            double val = m->data[r * m->cols + c];
+            if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+                snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%.2f", val);
+            }
+            fprintf(stream, "%*s", col_widths[c], tmp);
+            if (c < m->cols - 1) fprintf(stream, "  ");
+        }
+        fprintf(stream, " |");
+        if (r < m->rows - 1) fprintf(stream, "\n");
+    }
+    FREE(col_widths);
+}
+
+static void print_object(Value value, FILE* stream) {
+    if (OBJ_TYPE(value) == OBJ_MATRIX) {
+        /* Matrix uses special column-aligned pretty-print format */
+        print_matrix(AS_MATRIX(value), stream);
+        return;
+    }
+    /* All other object types: delegate to value_to_string */
+    StringBuffer sb;
+    string_buffer_init(&sb);
+    value_to_string(value, &sb);
+    const char* s = string_buffer_to_cstr(&sb);
+    fprintf(stream, "%s", s);
+    string_buffer_free(&sb);
 }
 
 void value_print(Value value, FILE* stream) {

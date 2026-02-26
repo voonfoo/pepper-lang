@@ -88,7 +88,7 @@ static InterpretResult run_program(const char* source) {
     }
 
     /* Compile */
-    CompileResult comp = compile(pr.program, source);
+    CompileResult comp = compile(pr.program, source, false);
     arena_destroy(&arena);
 
     if (comp.had_error) {
@@ -1208,7 +1208,7 @@ static InterpretResult run_program_with_file_path(const char* source, const char
         return INTERPRET_COMPILE_ERROR;
     }
 
-    CompileResult comp = compile(pr.program, source);
+    CompileResult comp = compile(pr.program, source, false);
     arena_destroy(&arena);
 
     if (comp.had_error) {
@@ -1538,7 +1538,7 @@ void test_normal_compile_still_pops_expression(void) {
     ParseResult pr = parse("3 + 4\n", &arena);
     TEST_ASSERT_FALSE(pr.had_error);
 
-    CompileResult comp = compile(pr.program, "3 + 4\n");
+    CompileResult comp = compile(pr.program, "3 + 4\n", false);
     arena_destroy(&arena);
     TEST_ASSERT_FALSE(comp.had_error);
 

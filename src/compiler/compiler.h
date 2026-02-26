@@ -60,11 +60,12 @@ typedef struct {
 
 /* Compile an AST program node into bytecode.
  * Takes the root NODE_PROGRAM from the parser/checker and the original source.
+ * When repl_mode is true, top-level expression statements keep their value
+ * on the stack (no OP_POP) so the REPL can display "=> <value>".
  * Returns a CompileResult with the ObjFunction holding the bytecode. */
-CompileResult compile(ASTNode* program, const char* source);
+CompileResult compile(ASTNode* program, const char* source, bool repl_mode);
 
-/* Compile in REPL mode: top-level expression statements keep their value
- * on the stack (no OP_POP) so the REPL can display "=> <value>". */
-CompileResult compile_repl(ASTNode* program, const char* source);
+/* Backward-compatible macro for REPL compilation. */
+#define compile_repl(p, s) compile((p), (s), true)
 
 #endif /* PEPPER_COMPILER_H */

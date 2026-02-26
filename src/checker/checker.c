@@ -6,6 +6,7 @@
 #include "common/table.h"
 #include "common/strings.h"
 #include "lexer/token.h"
+#include "stdlib/stdlib.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -3193,11 +3194,13 @@ static PepperType check_grouping(Checker* c, ASTNode* node) {
 
 /* ---------- Retrieve (import) type checking ---------- */
 
-/* Known standard library modules and their exported names. */
+/* Check if a non-null-terminated name refers to a stdlib module. */
 static bool is_stdlib_module(const char* name, int len) {
-    return (len == 4 && memcmp(name, "math", 4) == 0) ||
-           (len == 3 && memcmp(name, "str", 3) == 0) ||
-           (len == 2 && memcmp(name, "io", 2) == 0);
+    char buf[64];
+    if (len >= (int)sizeof(buf)) return false;
+    memcpy(buf, name, (size_t)len);
+    buf[len] = '\0';
+    return is_stdlib_module_name(buf);
 }
 
 /* Known names for each stdlib module. Used for compile-time validation. */

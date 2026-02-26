@@ -14,9 +14,9 @@ void chunk_init(Chunk* chunk) {
 void chunk_write(Chunk* chunk, uint8_t byte, int line, int column) {
     if (chunk->count >= chunk->capacity) {
         int new_capacity = GROW_CAPACITY(chunk->capacity);
-        chunk->code = REALLOC(chunk->code, uint8_t, chunk->capacity, new_capacity);
-        chunk->lines = REALLOC(chunk->lines, int, chunk->capacity, new_capacity);
-        chunk->columns = REALLOC(chunk->columns, int, chunk->capacity, new_capacity);
+        chunk->code = REALLOC(chunk->code, uint8_t, new_capacity);
+        chunk->lines = REALLOC(chunk->lines, int, new_capacity);
+        chunk->columns = REALLOC(chunk->columns, int, new_capacity);
         chunk->capacity = new_capacity;
     }
 

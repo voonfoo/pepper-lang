@@ -249,18 +249,7 @@ static void repl_execute(VM* vm, const char* input) {
     /* Parse */
     ParseResult pr = parse(input, &arena);
     if (pr.had_error) {
-        char buf[2048];
-        for (int i = 0; i < pr.error_count; i++) {
-            Diagnostic diag;
-            diag.level = DIAG_ERROR;
-            diag.message = pr.errors[i].message;
-            diag.suggestion = NULL;
-            diag.line = pr.errors[i].line;
-            diag.column = pr.errors[i].column;
-            diag.length = 0;
-            int written = format_diagnostic(&diag, input, "<repl>", buf, (int)sizeof(buf));
-            if (written > 0) fprintf(stderr, "%s", buf);
-        }
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), input, "<repl>");
         arena_destroy(&arena);
         return;
     }

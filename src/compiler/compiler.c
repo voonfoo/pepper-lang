@@ -729,6 +729,37 @@ static void emit_if(Compiler* c, ASTNode* node) {
     }
 }
 
+/* ---------- Loop context save/restore helpers ---------- */
+
+typedef struct {
+    int loop_start;
+    int loop_continue;
+    int loop_scope;
+    int break_count;
+    int continue_count;
+    bool is_range;
+} LoopContext;
+
+static LoopContext save_loop_context(Compiler* c) {
+    LoopContext ctx;
+    ctx.loop_start = c->innermost_loop_start;
+    ctx.loop_continue = c->innermost_loop_continue;
+    ctx.loop_scope = c->innermost_loop_scope;
+    ctx.break_count = c->break_count;
+    ctx.continue_count = c->continue_jump_count;
+    ctx.is_range = c->is_range_loop;
+    return ctx;
+}
+
+static void restore_loop_context(Compiler* c, LoopContext ctx) {
+    c->innermost_loop_start = ctx.loop_start;
+    c->innermost_loop_continue = ctx.loop_continue;
+    c->innermost_loop_scope = ctx.loop_scope;
+    c->break_count = ctx.break_count;
+    c->continue_jump_count = ctx.continue_count;
+    c->is_range_loop = ctx.is_range;
+}
+
 /* ---------- Control flow: Range loop (loop i in start..end) ---------- */
 
 static void emit_loop_range(Compiler* c, ASTNode* node) {
@@ -754,13 +785,7 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     add_local(c, end_token, false);
     int end_slot = c->local_count - 1;
 
-    /* Save previous loop context */
-    int saved_loop_start = c->innermost_loop_start;
-    int saved_loop_continue = c->innermost_loop_continue;
-    int saved_loop_scope = c->innermost_loop_scope;
-    int saved_break_count = c->break_count;
-    int saved_continue_count = c->continue_jump_count;
-    bool saved_is_range = c->is_range_loop;
+    LoopContext saved = save_loop_context(c);
 
     /* OP_FOR_INT_INIT: [opcode][var_slot][end_slot][hi][lo]
      * If var >= end, jump forward by offset (past body + OP_FOR_INT_STEP). */
@@ -817,13 +842,7 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
         patch_jump(c, c->break_jumps[i]);
     }
 
-    /* Restore previous loop context */
-    c->innermost_loop_start = saved_loop_start;
-    c->innermost_loop_continue = saved_loop_continue;
-    c->innermost_loop_scope = saved_loop_scope;
-    c->break_count = saved_break_count;
-    c->continue_jump_count = saved_continue_count;
-    c->is_range_loop = saved_is_range;
+    restore_loop_context(c, saved);
 
     (void)step_start; /* suppress unused warning */
     end_scope(c, line, col);
@@ -835,13 +854,7 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
 
-    /* Save previous loop context */
-    int saved_loop_start = c->innermost_loop_start;
-    int saved_loop_continue = c->innermost_loop_continue;
-    int saved_loop_scope = c->innermost_loop_scope;
-    int saved_break_count = c->break_count;
-    int saved_continue_count = c->continue_jump_count;
-    bool saved_is_range = c->is_range_loop;
+    LoopContext saved = save_loop_context(c);
 
     /* Record loop start (condition) */
     int loop_start = current_chunk(c)->count;
@@ -876,13 +889,7 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
         patch_jump(c, c->break_jumps[i]);
     }
 
-    /* Restore previous loop context */
-    c->innermost_loop_start = saved_loop_start;
-    c->innermost_loop_continue = saved_loop_continue;
-    c->innermost_loop_scope = saved_loop_scope;
-    c->break_count = saved_break_count;
-    c->continue_jump_count = saved_continue_count;
-    c->is_range_loop = saved_is_range;
+    restore_loop_context(c, saved);
 }
 
 /* ---------- Control flow: For-each loop (loop x in collection:) ---------- */
@@ -923,52 +930,9 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
         add_local(c, keys_token, false);
         indexable_slot = c->local_count - 1;
     } else {
-        /* Check if set: call .elements() to get an indexable array.
-         * For arrays, the collection itself is indexable.
-         * The compiler doesn't track types -- we use a simple heuristic:
-         * Since the checker validated the iterable type, we can let the
-         * compiler emit .elements() unconditionally for non-array iterables.
-         * But we don't know the type here... Instead, always try to use
-         * the collection directly. The VM will handle index operations.
-         *
-         * Actually, sets don't support integer indexing, so we MUST call
-         * .elements() for sets. But the compiler doesn't know the type.
-         *
-         * Solution: The checker has already validated the types. We can
-         * look at the iterable AST node to see if the checker annotated it.
-         * Or simpler: just always call .elements() for safety -- but that
-         * fails on arrays since arrays don't have .elements().
-         *
-         * Best approach: emit a conditional at compile time based on the
-         * type. But we don't have the type at the compiler level.
-         *
-         * Practical solution: Since the parser/checker pipeline ensures
-         * only arrays and sets reach this code path (non-destructured),
-         * and the plan requires us to handle both, we'll use a two-path
-         * approach. We have access to the iterable's type through the
-         * checker. However, the compiler doesn't get type info directly.
-         *
-         * SIMPLEST FIX: Always emit .elements() for the non-destructured
-         * case. Then add an .elements() method to arrays too.
-         * OR: Add a flag on the AST node for the iterable type.
-         *
-         * Let's take the pragmatic approach: emit .elements() for both
-         * cases. For arrays, we need to add an elements() method too.
-         * BUT that's scope creep...
-         *
-         * FINAL APPROACH: For the simple non-destructured case, the compiler
-         * just iterates by index. Arrays support OP_INDEX_GET with int index.
-         * Sets need .elements() first. The compiler can't distinguish.
-         *
-         * We'll use the collection directly and let the runtime handle it.
-         * Actually, OP_INDEX_GET on a set will fail at runtime since sets
-         * don't support indexing. So we need to always convert to array.
-         *
-         * Let's add a simple array elements() that returns itself. */
-
         /* Emit .elements() to get an indexable array.
-         * For sets: returns array of elements.
-         * For arrays: we'll add elements() that returns self. */
+         * Arrays return self; sets return an array of their elements.
+         * The compiler can't distinguish types, so we always call it. */
         emit_bytes(c, OP_GET_LOCAL, (uint8_t)coll_slot, line, col);
         ObjString* elems_str = copy_string("elements", 8);
         int elems_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(elems_str));
@@ -1012,13 +976,7 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     add_local(c, i_token, false);
     int i_slot = c->local_count - 1;
 
-    /* Save previous loop context */
-    int saved_loop_start = c->innermost_loop_start;
-    int saved_loop_continue = c->innermost_loop_continue;
-    int saved_loop_scope = c->innermost_loop_scope;
-    int saved_break_count = c->break_count;
-    int saved_continue_count = c->continue_jump_count;
-    bool saved_is_range = c->is_range_loop;
+    LoopContext saved = save_loop_context(c);
 
     /* Set new loop context */
     int loop_start = current_chunk(c)->count;
@@ -1095,13 +1053,7 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
         patch_jump(c, c->break_jumps[i]);
     }
 
-    /* Restore previous loop context */
-    c->innermost_loop_start = saved_loop_start;
-    c->innermost_loop_continue = saved_loop_continue;
-    c->innermost_loop_scope = saved_loop_scope;
-    c->break_count = saved_break_count;
-    c->continue_jump_count = saved_continue_count;
-    c->is_range_loop = saved_is_range;
+    restore_loop_context(c, saved);
 
     end_scope(c, line, col);
 }
@@ -2184,34 +2136,14 @@ static void emit_node(Compiler* c, ASTNode* node) {
 
 /* ---------- Public API ---------- */
 
-CompileResult compile(ASTNode* program, const char* source) {
+CompileResult compile(ASTNode* program, const char* source, bool repl_mode) {
     Compiler compiler;
     init_compiler(&compiler, NULL, source);
 
     ObjFunction* fn = new_function();
     compiler.function = fn;
 
-    compiler_repl_mode = false;
-    emit_node(&compiler, program);
-
-    /* Clean up registries */
-    free_breed_registry();
-    free_fn_defaults_registry();
-
-    CompileResult result;
-    result.had_error = compiler.had_error;
-    result.function = fn;
-    return result;
-}
-
-CompileResult compile_repl(ASTNode* program, const char* source) {
-    Compiler compiler;
-    init_compiler(&compiler, NULL, source);
-
-    ObjFunction* fn = new_function();
-    compiler.function = fn;
-
-    compiler_repl_mode = true;
+    compiler_repl_mode = repl_mode;
     emit_node(&compiler, program);
     compiler_repl_mode = false;
 

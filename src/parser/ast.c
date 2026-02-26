@@ -1,5 +1,4 @@
 #include "parser/ast.h"
-#include "common/arena.h"
 #include "common/strings.h"
 #include <stdlib.h>
 #include <string.h>

@@ -14,6 +14,7 @@ typedef struct {
 typedef struct {
     ValueEntry* entries;
     int count;      /* Live entries (not tombstones) */
+    int tombstones; /* Tombstone count (for load factor) */
     int capacity;   /* Power-of-2 allocated slots */
 } ValueTable;
 

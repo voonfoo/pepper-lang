@@ -16,6 +16,7 @@ add_library(pepper_lib STATIC
     common/table.c
     common/value_table.c
     common/strings.c
+    common/file_utils.c
     lexer/token.c
     lexer/lexer.c
     parser/ast.c

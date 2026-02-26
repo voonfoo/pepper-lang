@@ -7,12 +7,7 @@
 /* IO module native functions - implemented in Task 2.
  * For now, register an empty module so register_all_stdlib() compiles. */
 
-/* Print a runtime error from a native function. */
-static void native_error(const char* func_name, const char* msg) {
-    fprintf(stderr, "runtime error: Ruh-roh! %s() says: %s\n", func_name, msg);
-}
-
-/* --- IO module native functions (stubs for Task 1, completed in Task 2) --- */
+/* --- IO module native functions --- */
 
 static Value native_read_file(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;

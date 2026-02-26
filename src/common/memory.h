@@ -8,7 +8,7 @@
 #define ALLOC(type, count) \
     ((type*)malloc(sizeof(type) * (count)))
 
-#define REALLOC(ptr, type, old_count, new_count) \
+#define REALLOC(ptr, type, new_count) \
     ((type*)realloc((ptr), sizeof(type) * (new_count)))
 
 #define FREE(ptr) \

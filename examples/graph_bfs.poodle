@@ -3,6 +3,7 @@
 # Represents a directed graph using adjacency list encoded
 # as flattened arrays. Implements BFS shortest path and
 # topological sort with cycle detection.
+# Uses dicts for node metadata and sets for visited tracking.
 
 let MAX_NODES: int = 10
 
@@ -11,18 +12,10 @@ let MAX_NODES: int = 10
 #   adj_start[i]: index into adj_data where node i's neighbors begin
 #   adj_count[i]: how many neighbors node i has
 
-fn contains(arr: [int], val: int, len: int): bool:
-    loop i in 0..len:
-        sniff arr[i] == val:
-            fetch true
-    fetch false
-
 # BFS shortest path from source to all reachable nodes
-# Returns distance array (-1 = unreachable)
-fn bfs(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source: int): [int]:
-    mut dist: [int] = []
-    loop i in 0..n:
-        dist.push(0 - 1)
+# Returns distance dict (-1 = unreachable represented by absence)
+fn bfs(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source: int): dict[int, int]:
+    mut dist: dict[int, int] = {}
     dist[source] = 0
 
     # Queue implemented as array with front pointer
@@ -37,19 +30,16 @@ fn bfs(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source: int)
         let count: int = adj_count[u]
         loop i in 0..count:
             let v: int = adj_data[start + i]
-            sniff dist[v] == 0 - 1:
-                dist[v] = dist[u] + 1
+            sniff not dist.has(v):
+                dist[v] = dist.get(u, 0) + 1
                 queue.push(v)
 
     fetch dist
 
 # BFS path reconstruction
 fn bfs_path(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source: int, target: int): [int]:
-    mut dist: [int] = []
-    mut parent: [int] = []
-    loop i in 0..n:
-        dist.push(0 - 1)
-        parent.push(0 - 1)
+    mut dist: dict[int, int] = {}
+    mut parent: dict[int, int] = {}
     dist[source] = 0
 
     mut queue: [int] = [source]
@@ -66,20 +56,21 @@ fn bfs_path(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source:
         let count: int = adj_count[u]
         loop i in 0..count:
             let v: int = adj_data[start + i]
-            sniff dist[v] == 0 - 1:
-                dist[v] = dist[u] + 1
+            sniff not dist.has(v):
+                dist[v] = dist.get(u, 0) + 1
                 parent[v] = u
                 queue.push(v)
 
     # Reconstruct path
-    sniff dist[target] == 0 - 1:
+    sniff not dist.has(target):
         fetch []
 
     mut path: [int] = []
     mut cur: int = target
-    loop while cur != 0 - 1:
+    loop while parent.has(cur):
         path.push(cur)
-        cur = parent[cur]
+        cur = parent.get(cur, 0 - 1)
+    path.push(cur)
 
     # Reverse
     mut rev: [int] = []
@@ -89,23 +80,23 @@ fn bfs_path(adj_data: [int], adj_start: [int], adj_count: [int], n: int, source:
 
 # Topological sort using Kahn's algorithm (also detects cycles)
 fn topo_sort(adj_data: [int], adj_start: [int], adj_count: [int], n: int): [int]:
-    # Compute in-degrees
-    mut in_deg: [int] = []
+    # Compute in-degrees using a dict
+    mut in_deg: dict[int, int] = {}
     loop i in 0..n:
-        in_deg.push(0)
+        in_deg[i] = 0
 
     loop u in 0..n:
         let start: int = adj_start[u]
         let count: int = adj_count[u]
         loop i in 0..count:
             let v: int = adj_data[start + i]
-            in_deg[v] = in_deg[v] + 1
+            in_deg[v] = in_deg.get(v, 0) + 1
 
     # Initialize queue with zero in-degree nodes
     mut queue: [int] = []
     mut front: int = 0
     loop i in 0..n:
-        sniff in_deg[i] == 0:
+        sniff in_deg.get(i, 0) == 0:
             queue.push(i)
 
     mut order: [int] = []
@@ -119,8 +110,8 @@ fn topo_sort(adj_data: [int], adj_start: [int], adj_count: [int], n: int): [int]
         let count: int = adj_count[u]
         loop i in 0..count:
             let v: int = adj_data[start + i]
-            in_deg[v] = in_deg[v] - 1
-            sniff in_deg[v] == 0:
+            in_deg[v] = in_deg.get(v, 0) - 1
+            sniff in_deg.get(v, 0) == 0:
                 queue.push(v)
 
     # If order doesn't include all nodes, there's a cycle
@@ -160,12 +151,12 @@ loop u in 0..n:
 # BFS distances
 bark("")
 bark("BFS from node 0:")
-let dist: [int] = bfs(adj_data, adj_start, adj_count, n, 0)
+let dist: dict[int, int] = bfs(adj_data, adj_start, adj_count, n, 0)
 loop i in 0..n:
-    sniff dist[i] == 0 - 1:
-        bark(f"  Node {i}: unreachable")
+    sniff dist.has(i):
+        bark(f"  Node {i}: distance {dist.get(i, 0)}")
     else:
-        bark(f"  Node {i}: distance {dist[i]}")
+        bark(f"  Node {i}: unreachable")
 
 # Shortest path
 bark("")
