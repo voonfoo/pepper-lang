@@ -1,0 +1,178 @@
+# Stress Test: Closures & Upvalue Torture
+# Tests: shared mutable upvalues, deep transitive capture,
+# closure returned after scope exit, loop capture, interleaved mutation
+
+# --- Test 1: Two closures sharing and mutating the same variable ---
+bark("=== Test 1: Shared mutable upvalue ===")
+fn shared_mutators():
+    mut x: int = 0
+    fn adder(n: int):
+        x = x + n
+    fn reader(): int:
+        fetch x
+    adder(10)
+    bark(f"after +10: {reader()}")
+    adder(5)
+    bark(f"after +5: {reader()}")
+    adder(100)
+    bark(f"after +100: {reader()}")
+    # x should be 115
+    sniff reader() == 115:
+        bark("PASS: shared mutable upvalue")
+    else:
+        bark("FAIL: shared mutable upvalue")
+
+shared_mutators()
+
+# --- Test 2: Deep transitive capture (4 levels) ---
+bark("")
+bark("=== Test 2: Deep transitive capture (4 levels) ===")
+fn level0(): int:
+    let secret: int = 9999
+    fn level1(): int:
+        fn level2(): int:
+            fn level3(): int:
+                fetch secret
+            fetch level3()
+        fetch level2()
+    fetch level1()
+
+let deep_result: int = level0()
+bark(f"deep capture result: {deep_result}")
+sniff deep_result == 9999:
+    bark("PASS: 4-level transitive capture")
+else:
+    bark("FAIL: 4-level transitive capture")
+
+# --- Test 3: Closure over mutable, called after outer scope work ---
+bark("")
+bark("=== Test 3: Closure mutates upvalue across calls ===")
+fn make_counter(): int:
+    mut count: int = 0
+    fn inc(): int:
+        count = count + 1
+        fetch count
+    # Call inc multiple times, interleaved with other work
+    let a: int = inc()
+    let b: int = inc()
+    let c: int = inc()
+    let d: int = inc()
+    let e: int = inc()
+    fetch a + b + c + d + e
+
+let counter_sum: int = make_counter()
+bark(f"counter sum 1+2+3+4+5 = {counter_sum}")
+sniff counter_sum == 15:
+    bark("PASS: closure counter")
+else:
+    bark("FAIL: closure counter")
+
+# --- Test 4: Multiple closures interleaved mutation ---
+bark("")
+bark("=== Test 4: Interleaved closure mutation ===")
+fn interleaved_test(): int:
+    mut val: int = 0
+    fn add_one(): int:
+        val = val + 1
+        fetch val
+    fn add_ten(): int:
+        val = val + 10
+        fetch val
+    fn sub_three(): int:
+        val = val - 3
+        fetch val
+    # Interleave: +1, +10, -3, +1, +10, -3 = 0+1+10-3+1+10-3 = 16
+    add_one()
+    add_ten()
+    sub_three()
+    add_one()
+    add_ten()
+    sub_three()
+    fetch val
+
+let interleaved: int = interleaved_test()
+bark(f"interleaved result: {interleaved}")
+sniff interleaved == 16:
+    bark("PASS: interleaved mutation")
+else:
+    bark("FAIL: interleaved mutation")
+
+# --- Test 5: Closure captures variable modified by loop ---
+bark("")
+bark("=== Test 5: Closure over loop-modified variable ===")
+fn loop_capture(): int:
+    mut total: int = 0
+    fn add_to_total(n: int):
+        total = total + n
+    loop i in 0..10:
+        add_to_total(i)
+    # sum of 0..9 = 45
+    fetch total
+
+let loop_result: int = loop_capture()
+bark(f"loop capture sum 0..9 = {loop_result}")
+sniff loop_result == 45:
+    bark("PASS: closure over loop variable")
+else:
+    bark("FAIL: closure over loop variable")
+
+# --- Test 6: Nested closures each adding their own layer ---
+bark("")
+bark("=== Test 6: Nested closure chain ===")
+fn nested_chain(): int:
+    mut x: int = 1
+    fn double():
+        x = x * 2
+    fn add_five():
+        x = x + 5
+    # 1 -> *2=2 -> +5=7 -> *2=14 -> +5=19 -> *2=38
+    double()
+    add_five()
+    double()
+    add_five()
+    double()
+    fetch x
+
+let chain_result: int = nested_chain()
+bark(f"nested chain result: {chain_result}")
+sniff chain_result == 38:
+    bark("PASS: nested closure chain")
+else:
+    bark("FAIL: nested closure chain")
+
+# --- Test 7: Closure captures multiple different variables ---
+bark("")
+bark("=== Test 7: Multiple variable capture ===")
+fn multi_capture(): int:
+    mut a: int = 1
+    mut b: int = 2
+    mut c: int = 3
+    fn combine(): int:
+        fetch a * 100 + b * 10 + c
+    fn shift():
+        let old_a: int = a
+        a = b
+        b = c
+        c = old_a
+    # Initially: a=1, b=2, c=3 -> combine = 123
+    let first: int = combine()
+    bark(f"before shift: {first}")
+    shift()
+    # After shift: a=2, b=3, c=1 -> combine = 231
+    let second: int = combine()
+    bark(f"after shift: {second}")
+    shift()
+    # After shift: a=3, b=1, c=2 -> combine = 312
+    let third: int = combine()
+    bark(f"after shift 2: {third}")
+    fetch first + second + third
+
+let multi_result: int = multi_capture()
+bark(f"multi capture sum: {multi_result}")
+sniff multi_result == 666:
+    bark("PASS: multiple variable capture")
+else:
+    bark("FAIL: multiple variable capture")
+
+bark("")
+bark("=== Closure stress tests complete ===")

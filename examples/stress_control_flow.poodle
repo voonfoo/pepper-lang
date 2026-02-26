@@ -1,0 +1,285 @@
+# Stress Test: Control Flow Edge Cases
+# Tests: deep if/elif/else, break/continue in nested loops,
+# early return, zero-length ranges, while never-execute, nested break
+
+# --- Test 1: Deeply nested if/elif/else (8 levels) ---
+bark("=== Test 1: Deep if/elif/else nesting ===")
+fn classify(n: int): str:
+    sniff n < 0:
+        sniff n < -100:
+            sniff n < -1000:
+                fetch "very very negative"
+            else:
+                fetch "very negative"
+        esniff n < -50:
+            sniff n < -75:
+                fetch "moderately negative (low)"
+            else:
+                fetch "moderately negative (high)"
+        esniff n < -10:
+            sniff n < -25:
+                fetch "somewhat negative (low)"
+            else:
+                fetch "somewhat negative (high)"
+        else:
+            sniff n < -5:
+                fetch "slightly negative (low)"
+            else:
+                fetch "slightly negative (high)"
+    esniff n == 0:
+        fetch "zero"
+    else:
+        sniff n > 100:
+            sniff n > 1000:
+                fetch "very very positive"
+            else:
+                fetch "very positive"
+        esniff n > 50:
+            fetch "moderately positive"
+        esniff n > 10:
+            fetch "somewhat positive"
+        else:
+            fetch "slightly positive"
+
+bark(f"classify(-2000) = {classify(0 - 2000)}")
+bark(f"classify(-60)   = {classify(0 - 60)}")
+bark(f"classify(-30)   = {classify(0 - 30)}")
+bark(f"classify(-3)    = {classify(0 - 3)}")
+bark(f"classify(0)     = {classify(0)}")
+bark(f"classify(5)     = {classify(5)}")
+bark(f"classify(25)    = {classify(25)}")
+bark(f"classify(500)   = {classify(500)}")
+
+sniff classify(0) == "zero" and classify(5) == "slightly positive":
+    bark("PASS: deep if/elif/else")
+else:
+    bark("FAIL: deep if/elif/else")
+
+# --- Test 2: Break in nested loops ---
+bark("")
+bark("=== Test 2: Break in nested loops ===")
+mut found_i: int = 0 - 1
+mut found_j: int = 0 - 1
+
+loop i in 0..10:
+    mut should_break: bool = false
+    loop j in 0..10:
+        sniff i * 10 + j == 37:
+            found_i = i
+            found_j = j
+            should_break = true
+            sit
+    sniff should_break:
+        sit
+
+bark(f"found 37 at ({found_i}, {found_j})")
+sniff found_i == 3 and found_j == 7:
+    bark("PASS: nested break")
+else:
+    bark("FAIL: nested break")
+
+# --- Test 3: Continue in nested loops ---
+bark("")
+bark("=== Test 3: Continue in loops ===")
+# Sum only odd numbers from 1 to 20 using continue
+mut odd_sum: int = 0
+loop i in 1..21:
+    sniff i % 2 == 0:
+        stay
+    odd_sum = odd_sum + i
+# Odd numbers 1..20: 1+3+5+7+9+11+13+15+17+19 = 100
+bark(f"sum of odd 1..20: {odd_sum}")
+sniff odd_sum == 100:
+    bark("PASS: continue skips evens")
+else:
+    bark("FAIL: continue")
+
+# Continue in inner loop only
+mut skip_count: int = 0
+mut inner_total: int = 0
+loop i in 0..5:
+    loop j in 0..5:
+        sniff j == 2:
+            skip_count = skip_count + 1
+            stay
+        inner_total = inner_total + 1
+# 5 outer * 5 inner = 25 total, minus 5 skips (j==2) = 20
+bark(f"inner iterations: {inner_total}, skips: {skip_count}")
+sniff inner_total == 20 and skip_count == 5:
+    bark("PASS: continue in inner loop")
+else:
+    bark("FAIL: continue in inner loop")
+
+# --- Test 4: Early return from deep nesting ---
+bark("")
+bark("=== Test 4: Early return ===")
+fn find_first_divisible(arr: [int], divisor: int): int:
+    loop i in 0..arr.length():
+        sniff arr[i] % divisor == 0:
+            fetch arr[i]
+    fetch 0 - 1
+
+let data: [int] = [3, 7, 11, 15, 19, 21, 25]
+let found: int = find_first_divisible(data, 5)
+bark(f"first divisible by 5: {found}")
+sniff found == 15:
+    bark("PASS: early return from loop")
+else:
+    bark("FAIL: early return")
+
+let not_found: int = find_first_divisible(data, 13)
+bark(f"first divisible by 13: {not_found}")
+sniff not_found == 0 - 1:
+    bark("PASS: return default when not found")
+else:
+    bark("FAIL: default return")
+
+# --- Test 5: Range of length 0 (loop body should not execute) ---
+bark("")
+bark("=== Test 5: Zero-length range ===")
+mut zero_range_count: int = 0
+loop i in 5..5:
+    zero_range_count = zero_range_count + 1
+bark(f"iterations for 5..5: {zero_range_count}")
+sniff zero_range_count == 0:
+    bark("PASS: zero-length range")
+else:
+    bark("FAIL: zero-length range")
+
+mut zero_range_count2: int = 0
+loop i in 10..5:
+    zero_range_count2 = zero_range_count2 + 1
+bark(f"iterations for 10..5: {zero_range_count2}")
+sniff zero_range_count2 == 0:
+    bark("PASS: inverted range")
+else:
+    bark("FAIL: inverted range")
+
+# --- Test 6: Range of length 1 ---
+bark("")
+bark("=== Test 6: Single-element range ===")
+mut single_count: int = 0
+mut single_val: int = 0 - 1
+loop i in 42..43:
+    single_count = single_count + 1
+    single_val = i
+bark(f"iterations for 42..43: {single_count}, val: {single_val}")
+sniff single_count == 1 and single_val == 42:
+    bark("PASS: single-element range")
+else:
+    bark("FAIL: single-element range")
+
+# --- Test 7: While loop that never executes ---
+bark("")
+bark("=== Test 7: While loop false condition ===")
+mut never_count: int = 0
+loop while false:
+    never_count = never_count + 1
+bark(f"iterations for while false: {never_count}")
+sniff never_count == 0:
+    bark("PASS: while false never executes")
+else:
+    bark("FAIL: while false")
+
+mut never_count2: int = 0
+let always_false: bool = 1 > 2
+loop while always_false:
+    never_count2 = never_count2 + 1
+sniff never_count2 == 0:
+    bark("PASS: while (1>2) never executes")
+else:
+    bark("FAIL: while (1>2)")
+
+# --- Test 8: Break from inner loop, outer continues ---
+bark("")
+bark("=== Test 8: Break inner, continue outer ===")
+mut outer_iters: int = 0
+mut inner_break_at: [int] = []
+loop i in 0..5:
+    outer_iters = outer_iters + 1
+    loop j in 0..100:
+        sniff j == i + 1:
+            inner_break_at.push(j)
+            sit
+
+bark(f"outer iterations: {outer_iters}")
+bark(f"inner broke at: {inner_break_at.join(", ")}")
+sniff outer_iters == 5:
+    bark("PASS: outer loop completed all iterations")
+else:
+    bark("FAIL: outer loop")
+
+sniff inner_break_at.length() == 5:
+    bark("PASS: inner break happened each time")
+else:
+    bark("FAIL: inner break count")
+
+# --- Test 9: Complex nested control flow ---
+bark("")
+bark("=== Test 9: Complex control flow ===")
+# Simulate a simple state machine
+# States: 0=start, 1=processing, 2=error, 3=done
+mut state: int = 0
+mut transitions: int = 0
+mut log: str = ""
+
+loop while state != 3:
+    sniff state == 0:
+        log = log + "start->"
+        state = 1
+    esniff state == 1:
+        sniff transitions > 5:
+            log = log + "done"
+            state = 3
+        esniff transitions % 3 == 0:
+            log = log + "error->"
+            state = 2
+        else:
+            log = log + "process->"
+            state = 1
+    esniff state == 2:
+        log = log + "recover->"
+        state = 1
+    transitions = transitions + 1
+
+bark(f"state machine: {log}")
+bark(f"transitions: {transitions}")
+sniff state == 3:
+    bark("PASS: state machine reached done")
+else:
+    bark("FAIL: state machine")
+
+# --- Test 10: Fibonacci via control flow stress ---
+bark("")
+bark("=== Test 10: Fibonacci sequence with all control flow ===")
+fn fibonacci_sequence(n: int): [int]:
+    mut fibs: [int] = []
+    sniff n <= 0:
+        fetch fibs
+    fibs.push(0)
+    sniff n == 1:
+        fetch fibs
+    fibs.push(1)
+    loop i in 2..n:
+        let next: int = fibs[i - 1] + fibs[i - 2]
+        fibs.push(next)
+    fetch fibs
+
+let fib_seq: [int] = fibonacci_sequence(15)
+bark(f"fib(15): {fib_seq.join(", ")}")
+# 0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377
+sniff fib_seq.length() == 15 and fib_seq[14] == 377:
+    bark("PASS: fibonacci sequence")
+else:
+    bark("FAIL: fibonacci sequence")
+
+# Edge cases
+let fib0: [int] = fibonacci_sequence(0)
+let fib1: [int] = fibonacci_sequence(1)
+sniff fib0.length() == 0 and fib1.length() == 1:
+    bark("PASS: fibonacci edge cases (0, 1)")
+else:
+    bark("FAIL: fibonacci edge cases")
+
+bark("")
+bark("=== Control flow stress tests complete ===")
