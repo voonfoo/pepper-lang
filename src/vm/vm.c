@@ -838,61 +838,75 @@ static InterpretResult run(VM* vm) {
                 ObjString* method_name = AS_STRING(name_val);
 
                 Value receiver = peek(vm, arg_count);
-                if (IS_STRING(receiver)) {
-                    InterpretResult result = invoke_string_method(vm, method_name, arg_count);
-                    if (result != INTERPRET_OK) return result;
-                    break;
-                }
-                if (IS_ARRAY(receiver)) {
-                    InterpretResult result = invoke_array_method(vm, method_name, arg_count);
-                    if (result != INTERPRET_OK) return result;
-                    break;
-                }
-                if (IS_INSTANCE(receiver)) {
-                    ObjInstance* instance = AS_INSTANCE(receiver);
-                    ObjClosure* method = (ObjClosure*)table_get(
-                        &instance->klass->methods,
-                        method_name->chars, method_name->length);
 
-                    if (method == NULL) {
-                        runtime_error(vm, "Ruh-roh! '%s' instance has no method '%.*s', pup!",
-                                      instance->klass->name->chars,
-                                      method_name->length, method_name->chars);
-                        return INTERPRET_RUNTIME_ERROR;
-                    }
-
-                    ObjFunction* fn = method->function;
-
-                    if (arg_count != fn->arity) {
-                        runtime_error(vm, "Ruh-roh! Method '%.*s' expects %d arguments but got %d, pup!",
-                                      method_name->length, method_name->chars,
-                                      fn->arity, arg_count);
-                        return INTERPRET_RUNTIME_ERROR;
-                    }
-
-                    if (vm->frame_count >= FRAMES_MAX) {
-                        runtime_error_overflow(vm);
-                        return INTERPRET_RUNTIME_ERROR;
-                    }
-
-                    /* Set up call frame for the method.
-                     * The receiver (instance) is at peek(arg_count) = slots[0] = paw.
-                     * Arguments are at slots[1..arg_count]. */
-                    CallFrame* new_frame = &vm->frames[vm->frame_count++];
-                    new_frame->closure = method;
-                    new_frame->chunk = &fn->chunk;
-                    new_frame->ip = fn->chunk.code;
-                    new_frame->slots = vm->stack_top - arg_count - 1;
-                    new_frame->fn_name = fn->name ? fn->name->chars : method_name->chars;
-                    new_frame->source = frame->source;
-                    new_frame->file_path = frame->file_path;
-
-                    frame = new_frame;
-                    break;
+                /* Primitive types have no methods */
+                if (!IS_OBJ(receiver)) {
+                    runtime_error(vm, "Ruh-roh! Type '%s' has no methods, pup!",
+                                  IS_INT(receiver) ? "int" :
+                                  IS_FLOAT(receiver) ? "float" :
+                                  IS_BOOL(receiver) ? "bool" : "unknown");
+                    return INTERPRET_RUNTIME_ERROR;
                 }
 
-                runtime_error(vm, "Type has no methods, pup!");
-                return INTERPRET_RUNTIME_ERROR;
+                switch (AS_OBJ(receiver)->type) {
+                    case OBJ_STRING: {
+                        InterpretResult result = invoke_string_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
+                    case OBJ_ARRAY: {
+                        InterpretResult result = invoke_array_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
+                    case OBJ_INSTANCE: {
+                        ObjInstance* instance = AS_INSTANCE(receiver);
+                        ObjClosure* method = (ObjClosure*)table_get(
+                            &instance->klass->methods,
+                            method_name->chars, method_name->length);
+
+                        if (method == NULL) {
+                            runtime_error(vm, "Ruh-roh! '%s' instance has no method '%.*s', pup!",
+                                          instance->klass->name->chars,
+                                          method_name->length, method_name->chars);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        ObjFunction* fn = method->function;
+
+                        if (arg_count != fn->arity) {
+                            runtime_error(vm, "Ruh-roh! Method '%.*s' expects %d arguments but got %d, pup!",
+                                          method_name->length, method_name->chars,
+                                          fn->arity, arg_count);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        if (vm->frame_count >= FRAMES_MAX) {
+                            runtime_error_overflow(vm);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        /* Set up call frame for the method.
+                         * The receiver (instance) is at peek(arg_count) = slots[0] = paw.
+                         * Arguments are at slots[1..arg_count]. */
+                        CallFrame* new_frame = &vm->frames[vm->frame_count++];
+                        new_frame->closure = method;
+                        new_frame->chunk = &fn->chunk;
+                        new_frame->ip = fn->chunk.code;
+                        new_frame->slots = vm->stack_top - arg_count - 1;
+                        new_frame->fn_name = fn->name ? fn->name->chars : method_name->chars;
+                        new_frame->source = frame->source;
+                        new_frame->file_path = frame->file_path;
+
+                        frame = new_frame;
+                        break;
+                    }
+                    /* Future Phase 9+: case OBJ_DICT, case OBJ_SET, etc. */
+                    default:
+                        runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                }
+                break;
             }
 
             case OP_INDEX_GET: {
