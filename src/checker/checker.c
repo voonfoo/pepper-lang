@@ -1441,6 +1441,67 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (recv_type.kind == TYPE_MATRIX) {
+        /* get(row, col) -> float */
+        if (method_name.length == 3 && memcmp(method_name.start, "get", 3) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "get() takes exactly 2 arguments (row, col), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "get() argument %d must be int, got %s, pup!",
+                               i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_FLOAT_VAL;
+        }
+        /* set(row, col, value) -> void */
+        if (method_name.length == 3 && memcmp(method_name.start, "set", 3) == 0) {
+            if (node->call.arg_count != 3) {
+                type_error(c, node, "set() takes exactly 3 arguments (row, col, value), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "set() argument %d must be int, got %s, pup!",
+                               i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            PepperType val_type = check_node(c, node->call.args[2], NULL);
+            if (val_type.kind != TYPE_ERROR &&
+                val_type.kind != TYPE_INT && val_type.kind != TYPE_FLOAT) {
+                type_error(c, node->call.args[2], "set() value must be numeric (int or float), got %s, pup!",
+                           type_name_full(&val_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* rows() -> int */
+        if (method_name.length == 4 && memcmp(method_name.start, "rows", 4) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "rows() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* cols() -> int */
+        if (method_name.length == 4 && memcmp(method_name.start, "cols", 4) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "cols() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        type_error(c, node, "matrix has no method '%.*s', pup! Available: get, set, rows, cols",
+                   method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
     if (recv_type.kind == TYPE_BREED) {
         /* Breed instance method call */
         BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
@@ -1688,6 +1749,40 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         result.breed.name = bi->name;
         result.breed.name_len = bi->name_len;
         return result;
+    }
+
+    /* Built-in Matrix constructor: Matrix(rows, cols) or Matrix(rows, cols, fill) */
+    if (fn_name_len == 6 && memcmp(fn_name, "Matrix", 6) == 0) {
+        if (node->call.arg_count < 2 || node->call.arg_count > 3) {
+            type_error(c, node, "Matrix() takes 2 or 3 arguments (rows, cols [, fill]), got %d, pup!",
+                       node->call.arg_count);
+            return TYPE_ERROR_VAL;
+        }
+        /* Check rows arg: must be int */
+        PepperType rows_type = check_node(c, node->call.args[0], NULL);
+        if (rows_type.kind != TYPE_ERROR && rows_type.kind != TYPE_INT) {
+            type_error(c, node->call.args[0], "Matrix rows must be int, got %s, pup!",
+                       type_name_full(&rows_type));
+            return TYPE_ERROR_VAL;
+        }
+        /* Check cols arg: must be int */
+        PepperType cols_type = check_node(c, node->call.args[1], NULL);
+        if (cols_type.kind != TYPE_ERROR && cols_type.kind != TYPE_INT) {
+            type_error(c, node->call.args[1], "Matrix cols must be int, got %s, pup!",
+                       type_name_full(&cols_type));
+            return TYPE_ERROR_VAL;
+        }
+        /* Check optional fill arg: int or float (int auto-coerces) */
+        if (node->call.arg_count == 3) {
+            PepperType fill_type = check_node(c, node->call.args[2], NULL);
+            if (fill_type.kind != TYPE_ERROR &&
+                fill_type.kind != TYPE_INT && fill_type.kind != TYPE_FLOAT) {
+                type_error(c, node->call.args[2], "Matrix fill must be numeric (int or float), got %s, pup!",
+                           type_name_full(&fill_type));
+                return TYPE_ERROR_VAL;
+            }
+        }
+        return TYPE_MATRIX_VAL;
     }
 
     /* Look up function in registry */

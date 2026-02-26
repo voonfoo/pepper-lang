@@ -1648,6 +1648,18 @@ static void emit_call(Compiler* c, ASTNode* node) {
         return;
     }
 
+    /* Built-in Matrix constructor: Matrix(rows, cols [, fill]) -> OP_MATRIX_NEW */
+    if (node->call.callee->type == NODE_IDENTIFIER) {
+        Token callee_name_tok = node->call.callee->identifier.name;
+        if (callee_name_tok.length == 6 && memcmp(callee_name_tok.start, "Matrix", 6) == 0) {
+            for (int i = 0; i < node->call.arg_count; i++) {
+                emit_node(c, node->call.args[i]);
+            }
+            emit_bytes(c, OP_MATRIX_NEW, (uint8_t)node->call.arg_count, node->line, node->column);
+            return;
+        }
+    }
+
     /* General function call: compile callee (pushes function value),
      * compile each argument, emit OP_CALL with arg count.
      * If this is a breed construction (has arg_names), reorder arguments

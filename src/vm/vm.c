@@ -22,6 +22,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
 static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult run(VM* vm);
 static bool vm_is_stdlib_module(const char* name);
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
@@ -756,6 +757,99 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
     return INTERPRET_RUNTIME_ERROR;
 }
 
+/* --- Matrix method dispatch --- */
+
+static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjMatrix* matrix = AS_MATRIX(receiver);
+
+    /* get(row, col) -> float */
+    if (method_name->length == 3 && memcmp(method_name->chars, "get", 3) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "Ruh-roh! get() takes exactly 2 arguments (row, col), pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value col_val = pop(vm);
+        Value row_val = pop(vm);
+        pop(vm);  /* Pop receiver */
+
+        if (!IS_INT(row_val) || !IS_INT(col_val)) {
+            runtime_error(vm, "Ruh-roh! Matrix indices must be integers, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int r = (int)AS_INT(row_val);
+        int c = (int)AS_INT(col_val);
+        if (r < 0 || r >= matrix->rows || c < 0 || c >= matrix->cols) {
+            runtime_error(vm, "Ruh-roh! Matrix index (%d, %d) out of bounds for %dx%d matrix, pup!",
+                          r, c, matrix->rows, matrix->cols);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (!push(vm, FLOAT_VAL(matrix->data[r * matrix->cols + c]))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* set(row, col, value) -> void */
+    if (method_name->length == 3 && memcmp(method_name->chars, "set", 3) == 0) {
+        if (arg_count != 3) {
+            runtime_error(vm, "Ruh-roh! set() takes exactly 3 arguments (row, col, value), pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value val = pop(vm);
+        Value col_val = pop(vm);
+        Value row_val = pop(vm);
+        pop(vm);  /* Pop receiver */
+
+        if (!IS_INT(row_val) || !IS_INT(col_val)) {
+            runtime_error(vm, "Ruh-roh! Matrix indices must be integers, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int r = (int)AS_INT(row_val);
+        int c = (int)AS_INT(col_val);
+        if (r < 0 || r >= matrix->rows || c < 0 || c >= matrix->cols) {
+            runtime_error(vm, "Ruh-roh! Matrix index (%d, %d) out of bounds for %dx%d matrix, pup!",
+                          r, c, matrix->rows, matrix->cols);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        double dval;
+        if (IS_INT(val)) dval = (double)AS_INT(val);
+        else if (IS_FLOAT(val)) dval = AS_FLOAT(val);
+        else {
+            runtime_error(vm, "Ruh-roh! Matrix values must be numeric, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        matrix->data[r * matrix->cols + c] = dval;
+        /* Push INT_VAL(0) sentinel for OP_POP compatibility (void return) */
+        if (!push(vm, INT_VAL(0))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* rows() -> int */
+    if (method_name->length == 4 && memcmp(method_name->chars, "rows", 4) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! rows() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        if (!push(vm, INT_VAL(matrix->rows))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* cols() -> int */
+    if (method_name->length == 4 && memcmp(method_name->chars, "cols", 4) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! cols() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        if (!push(vm, INT_VAL(matrix->cols))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Ruh-roh! Matrix has no method '%.*s', pup! Available: get, set, rows, cols",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
 /* --- Upvalue management --- */
 
 /* Capture a local variable as an upvalue. Deduplicates: if an open upvalue
@@ -1323,6 +1417,11 @@ static InterpretResult run(VM* vm) {
                         if (result != INTERPRET_OK) return result;
                         break;
                     }
+                    case OBJ_MATRIX: {
+                        InterpretResult result = invoke_matrix_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
                     default:
                         runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -1693,6 +1792,51 @@ static InterpretResult run(VM* vm) {
                 /* Pop the elements off the stack */
                 vm->stack_top -= count;
                 if (!push(vm, OBJ_VAL(tuple))) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_MATRIX_NEW: {
+                uint8_t arg_count = READ_BYTE();
+                int rows, cols;
+                double fill = 0.0;
+
+                if (arg_count == 3) {
+                    Value fill_val = pop(vm);
+                    Value cols_val = pop(vm);
+                    Value rows_val = pop(vm);
+                    if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
+                        runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    rows = (int)AS_INT(rows_val);
+                    cols = (int)AS_INT(cols_val);
+                    if (IS_INT(fill_val)) fill = (double)AS_INT(fill_val);
+                    else if (IS_FLOAT(fill_val)) fill = AS_FLOAT(fill_val);
+                    else {
+                        runtime_error(vm, "Ruh-roh! Matrix fill value must be numeric, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                } else if (arg_count == 2) {
+                    Value cols_val = pop(vm);
+                    Value rows_val = pop(vm);
+                    if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
+                        runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    rows = (int)AS_INT(rows_val);
+                    cols = (int)AS_INT(cols_val);
+                } else {
+                    runtime_error(vm, "Ruh-roh! Matrix() takes 2 or 3 arguments, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                if (rows <= 0 || cols <= 0) {
+                    runtime_error(vm, "Ruh-roh! Matrix dimensions must be positive, got %dx%d, pup!", rows, cols);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjMatrix* matrix = new_matrix(rows, cols, fill);
+                if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
                 break;
             }
 

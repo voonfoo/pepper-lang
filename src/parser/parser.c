@@ -245,7 +245,7 @@ static ASTNode* parse_type_annotation(Parser* p) {
     /* Expect a type keyword or identifier */
     if (check(p, TOKEN_INT_TYPE) || check(p, TOKEN_FLOAT_TYPE) ||
         check(p, TOKEN_STR_TYPE) || check(p, TOKEN_BOOL_TYPE) ||
-        check(p, TOKEN_IDENTIFIER)) {
+        check(p, TOKEN_MATRIX_TYPE) || check(p, TOKEN_IDENTIFIER)) {
         advance(p);
         ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
         node->type_ann.name = p->previous;
@@ -829,7 +829,13 @@ static ASTNode* index_expr(Parser* p, ASTNode* left) {
 }
 
 static ASTNode* member(Parser* p, ASTNode* left) {
-    consume(p, TOKEN_IDENTIFIER, "expected field name after '.'");
+    /* Accept identifier or keyword tokens as member names (e.g., m.set, m.get).
+     * Keywords like 'set' are valid method names after a dot. */
+    if (p->current.type == TOKEN_IDENTIFIER || token_is_keyword(p->current.type)) {
+        advance(p);
+    } else {
+        error_at_current(p, "expected field name after '.'");
+    }
 
     ASTNode* node = make_node(p, NODE_MEMBER);
     node->member.object = left;
