@@ -1,0 +1,74 @@
+# N-Queens Problem (Backtracking)
+#
+# Place N queens on an NxN chessboard so that no two queens
+# threaten each other. Uses recursive backtracking.
+
+fn abs(n: int): int:
+    sniff n < 0:
+        fetch 0 - n
+    fetch n
+
+# Check if placing a queen at (row, col) is safe
+# queens[i] = column of queen in row i (for rows 0..row-1)
+fn is_safe(queens: [int], row: int, col: int): bool:
+    loop i in 0..row:
+        sniff queens[i] == col:
+            fetch false
+        sniff abs(queens[i] - col) == abs(i - row):
+            fetch false
+    fetch true
+
+# Solve N-Queens recursively, appending solutions into results
+fn solve(n: int, row: int, queens: [int], results: [int]):
+    sniff row == n:
+        # Found a solution — append it
+        loop i in 0..n:
+            results.push(queens[i])
+        fetch
+
+    loop col in 0..n:
+        sniff is_safe(queens, row, col):
+            queens[row] = col
+            solve(n, row + 1, queens, results)
+            queens[row] = 0 - 1
+
+fn print_board(queens: [int], n: int):
+    loop row in 0..n:
+        mut line: str = "  "
+        loop col in 0..n:
+            sniff queens[row] == col:
+                line = line + "Q "
+            else:
+                line = line + ". "
+        bark(line)
+
+# --- Solve ---
+let N: int = 6
+
+bark(f"=== {N}-Queens Problem ===")
+bark("")
+
+# Initialize queens array
+mut queens: [int] = []
+loop i in 0..N:
+    queens.push(0 - 1)
+
+mut results: [int] = []
+solve(N, 0, queens, results)
+
+let num_solutions: int = results.length() / N
+bark(f"Found {num_solutions} solutions for N={N}")
+bark("")
+
+# Print first 3 solutions
+mut to_show: int = 3
+sniff num_solutions < to_show:
+    to_show = num_solutions
+
+loop s in 0..to_show:
+    bark(f"Solution {s + 1}:")
+    # Extract this solution into queens array
+    loop i in 0..N:
+        queens[i] = results[s * N + i]
+    print_board(queens, N)
+    bark("")

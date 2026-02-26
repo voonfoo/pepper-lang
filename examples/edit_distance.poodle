@@ -1,0 +1,109 @@
+# Edit Distance / Levenshtein Distance (Dynamic Programming)
+#
+# Find the minimum number of single-character edits
+# (insertions, deletions, substitutions) to transform
+# one string into another.
+
+fn min(a: int, b: int): int:
+    sniff a < b:
+        fetch a
+    fetch b
+
+fn min3(a: int, b: int, c: int): int:
+    fetch min(min(a, b), c)
+
+fn edit_distance(s: str, t: str): int:
+    let m: int = s.length()
+    let n: int = t.length()
+    let cols: int = n + 1
+
+    # dp[i * cols + j] = edit distance of s[0..i] and t[0..j]
+    mut dp: [int] = []
+    loop i in 0..(m + 1) * cols:
+        dp.push(0)
+
+    # Base cases: transforming empty string
+    loop i in 0..m + 1:
+        dp[i * cols + 0] = i
+    loop j in 0..n + 1:
+        dp[0 * cols + j] = j
+
+    loop i in 1..m + 1:
+        loop j in 1..n + 1:
+            sniff s[i - 1] == t[j - 1]:
+                dp[i * cols + j] = dp[(i - 1) * cols + (j - 1)]
+            else:
+                let del: int = dp[(i - 1) * cols + j] + 1
+                let ins: int = dp[i * cols + (j - 1)] + 1
+                let sub: int = dp[(i - 1) * cols + (j - 1)] + 1
+                dp[i * cols + j] = min3(del, ins, sub)
+
+    fetch dp[m * cols + n]
+
+# Reconstruct the sequence of operations
+fn edit_ops(s: str, t: str):
+    let m: int = s.length()
+    let n: int = t.length()
+    let cols: int = n + 1
+
+    mut dp: [int] = []
+    loop i in 0..(m + 1) * cols:
+        dp.push(0)
+
+    loop i in 0..m + 1:
+        dp[i * cols + 0] = i
+    loop j in 0..n + 1:
+        dp[0 * cols + j] = j
+
+    loop i in 1..m + 1:
+        loop j in 1..n + 1:
+            sniff s[i - 1] == t[j - 1]:
+                dp[i * cols + j] = dp[(i - 1) * cols + (j - 1)]
+            else:
+                let del: int = dp[(i - 1) * cols + j] + 1
+                let ins: int = dp[i * cols + (j - 1)] + 1
+                let sub: int = dp[(i - 1) * cols + (j - 1)] + 1
+                dp[i * cols + j] = min3(del, ins, sub)
+
+    # Backtrack to find operations
+    mut i: int = m
+    mut j: int = n
+    mut ops: [str] = []
+    loop while i > 0 or j > 0:
+        sniff i > 0 and j > 0 and s[i - 1] == t[j - 1]:
+            i = i - 1
+            j = j - 1
+        esniff i > 0 and j > 0 and dp[i * cols + j] == dp[(i - 1) * cols + (j - 1)] + 1:
+            ops.push(f"  Substitute '{s[i - 1]}' -> '{t[j - 1]}' at position {i - 1}")
+            i = i - 1
+            j = j - 1
+        esniff j > 0 and dp[i * cols + j] == dp[i * cols + (j - 1)] + 1:
+            ops.push(f"  Insert '{t[j - 1]}' at position {i}")
+            j = j - 1
+        else:
+            ops.push(f"  Delete '{s[i - 1]}' at position {i - 1}")
+            i = i - 1
+
+    # Print in reverse order
+    loop k in 0..ops.length():
+        bark(ops[ops.length() - 1 - k])
+
+# --- Test ---
+bark("=== Edit Distance (Levenshtein) ===")
+bark("")
+
+let a: str = "kitten"
+let b: str = "sitting"
+bark(f"'{a}' -> '{b}'")
+bark(f"Distance: {edit_distance(a, b)}")
+bark("Operations:")
+edit_ops(a, b)
+
+bark("")
+
+let c: str = "saturday"
+let d: str = "sunday"
+bark(f"'{c}' -> '{d}'")
+bark(f"Distance: {edit_distance(c, d)}")
+bark("Operations:")
+edit_ops(c, d)

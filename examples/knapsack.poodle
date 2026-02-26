@@ -1,0 +1,86 @@
+# 0/1 Knapsack Problem (Dynamic Programming)
+#
+# Given items with weights and values, find the maximum value
+# that can fit in a knapsack of limited capacity.
+# Uses a flattened 2D DP table: dp[i * (capacity+1) + w]
+
+fn max(a: int, b: int): int:
+    sniff a > b:
+        fetch a
+    fetch b
+
+fn knapsack(weights: [int], values: [int], capacity: int): int:
+    let n: int = weights.length()
+    let cols: int = capacity + 1
+
+    # dp[(i+1) * cols + w] = max value using first i items with capacity w
+    mut dp: [int] = []
+    loop i in 0..(n + 1) * cols:
+        dp.push(0)
+
+    loop i in 1..n + 1:
+        loop w in 0..cols:
+            let wi: int = weights[i - 1]
+            let vi: int = values[i - 1]
+            let skip: int = dp[(i - 1) * cols + w]
+            sniff wi <= w:
+                let take: int = dp[(i - 1) * cols + (w - wi)] + vi
+                dp[i * cols + w] = max(skip, take)
+            else:
+                dp[i * cols + w] = skip
+
+    fetch dp[n * cols + capacity]
+
+# Backtrack to find which items were selected
+fn knapsack_items(weights: [int], values: [int], capacity: int): [int]:
+    let n: int = weights.length()
+    let cols: int = capacity + 1
+
+    mut dp: [int] = []
+    loop i in 0..(n + 1) * cols:
+        dp.push(0)
+
+    loop i in 1..n + 1:
+        loop w in 0..cols:
+            let wi: int = weights[i - 1]
+            let vi: int = values[i - 1]
+            let skip: int = dp[(i - 1) * cols + w]
+            sniff wi <= w:
+                let take: int = dp[(i - 1) * cols + (w - wi)] + vi
+                dp[i * cols + w] = max(skip, take)
+            else:
+                dp[i * cols + w] = skip
+
+    # Trace back
+    mut selected: [int] = []
+    mut w: int = capacity
+    loop i_rev in 0..n:
+        let i: int = n - i_rev
+        sniff dp[i * cols + w] != dp[(i - 1) * cols + w]:
+            selected.push(i - 1)
+            w = w - weights[i - 1]
+
+    fetch selected
+
+# --- Test ---
+let weights: [int] = [2, 3, 4, 5, 9]
+let values: [int]  = [3, 4, 8, 8, 10]
+let capacity: int = 20
+
+bark("=== 0/1 Knapsack Problem ===")
+bark(f"Items: {weights.length()}")
+bark("Weights: ")
+bark(weights)
+bark("Values:  ")
+bark(values)
+bark(f"Capacity: {capacity}")
+bark("")
+
+let best: int = knapsack(weights, values, capacity)
+bark(f"Maximum value: {best}")
+
+let items: [int] = knapsack_items(weights, values, capacity)
+bark("Selected items (0-indexed):")
+loop i in 0..items.length():
+    let idx: int = items[i]
+    bark(f"  Item {idx}: weight={weights[idx]}, value={values[idx]}")

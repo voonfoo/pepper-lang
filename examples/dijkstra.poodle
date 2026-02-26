@@ -1,0 +1,142 @@
+# Dijkstra's Shortest Path Algorithm
+#
+# Finds shortest paths from a source node in a weighted graph.
+# Uses a simple linear scan for min extraction (no priority queue).
+
+let INF: int = 999999
+
+# Weighted graph as adjacency list:
+#   edge_to[k], edge_wt[k]: target and weight of edge k
+#   adj_start[u], adj_count[u]: edges of node u start at index adj_start[u]
+
+fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int): [int]:
+    mut dist: [int] = []
+    mut visited: [int] = []
+    loop i in 0..n:
+        dist.push(INF)
+        visited.push(0)
+    dist[source] = 0
+
+    loop iter in 0..n:
+        # Find unvisited node with smallest distance
+        mut u: int = 0 - 1
+        mut best: int = INF
+        loop i in 0..n:
+            sniff visited[i] == 0 and dist[i] < best:
+                best = dist[i]
+                u = i
+
+        # All remaining nodes unreachable
+        sniff u == 0 - 1:
+            sit
+
+        visited[u] = 1
+
+        # Relax edges from u
+        let start: int = adj_start[u]
+        let count: int = adj_count[u]
+        loop i in 0..count:
+            let v: int = edge_to[start + i]
+            let w: int = edge_wt[start + i]
+            let new_dist: int = dist[u] + w
+            sniff new_dist < dist[v]:
+                dist[v] = new_dist
+
+    fetch dist
+
+fn dijkstra_path(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int, target: int): [int]:
+    mut dist: [int] = []
+    mut visited: [int] = []
+    mut parent: [int] = []
+    loop i in 0..n:
+        dist.push(INF)
+        visited.push(0)
+        parent.push(0 - 1)
+    dist[source] = 0
+
+    loop iter in 0..n:
+        mut u: int = 0 - 1
+        mut best: int = INF
+        loop i in 0..n:
+            sniff visited[i] == 0 and dist[i] < best:
+                best = dist[i]
+                u = i
+        sniff u == 0 - 1:
+            sit
+        visited[u] = 1
+        let start: int = adj_start[u]
+        let count: int = adj_count[u]
+        loop i in 0..count:
+            let v: int = edge_to[start + i]
+            let w: int = edge_wt[start + i]
+            let new_dist: int = dist[u] + w
+            sniff new_dist < dist[v]:
+                dist[v] = new_dist
+                parent[v] = u
+
+    sniff dist[target] == INF:
+        fetch []
+
+    mut path: [int] = []
+    mut cur: int = target
+    loop while cur != 0 - 1:
+        path.push(cur)
+        cur = parent[cur]
+
+    mut rev: [int] = []
+    loop i in 0..path.length():
+        rev.push(path[path.length() - 1 - i])
+    fetch rev
+
+# --- Build test graph ---
+#
+#     (0)---4---(1)---2---(2)
+#      |         |       / |
+#      1         5     3   6
+#      |         |   /     |
+#     (3)---7---(4)---1---(5)
+#
+# Undirected, so each edge appears twice
+# Edges (sorted by source node):
+# 0->1:4, 0->3:1
+# 1->0:4, 1->2:2, 1->4:5
+# 2->1:2, 2->4:3, 2->5:6
+# 3->0:1, 3->4:7
+# 4->1:5, 4->2:3, 4->3:7, 4->5:1
+# 5->2:6, 5->4:1
+
+let n: int = 6
+let edge_to: [int] = [1, 3, 0, 2, 4, 1, 4, 5, 0, 4, 1, 2, 3, 5, 2, 4]
+let edge_wt: [int] = [4, 1, 4, 2, 5, 2, 3, 6, 1, 7, 5, 3, 7, 1, 6, 1]
+let adj_start: [int] = [0, 2, 5, 8, 10, 14]
+let adj_count: [int] = [2, 3, 3, 2, 4, 2]
+
+bark("=== Dijkstra's Shortest Path ===")
+bark("")
+bark("Graph (undirected, weighted):")
+bark("    (0)---4---(1)---2---(2)")
+bark("     |         |       / |")
+bark("     1         5     3   6")
+bark("     |         |   /     |")
+bark("    (3)---7---(4)---1---(5)")
+bark("")
+
+let dist: [int] = dijkstra(n, edge_to, edge_wt, adj_start, adj_count, 0)
+bark("Shortest distances from node 0:")
+loop i in 0..n:
+    sniff dist[i] == INF:
+        bark(f"  Node {i}: unreachable")
+    else:
+        bark(f"  Node {i}: {dist[i]}")
+
+bark("")
+
+# Show paths
+loop target in 1..n:
+    let path: [int] = dijkstra_path(n, edge_to, edge_wt, adj_start, adj_count, 0, target)
+    mut path_str: str = ""
+    loop i in 0..path.length():
+        sniff i > 0:
+            path_str = path_str + " -> "
+        path_str = path_str + f"{path[i]}"
+    bark(f"Path to {target} (cost {dist[target]}): {path_str}")

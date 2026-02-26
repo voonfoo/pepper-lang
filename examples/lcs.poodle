@@ -1,0 +1,81 @@
+# Longest Common Subsequence (Dynamic Programming)
+#
+# Find the longest subsequence common to two strings.
+# Classic DP problem with O(m*n) time and space.
+
+fn max(a: int, b: int): int:
+    sniff a > b:
+        fetch a
+    fetch b
+
+fn lcs_length(a: str, b: str): int:
+    let m: int = a.length()
+    let n: int = b.length()
+    let cols: int = n + 1
+
+    # dp[i * cols + j] = LCS length of a[0..i] and b[0..j]
+    mut dp: [int] = []
+    loop i in 0..(m + 1) * cols:
+        dp.push(0)
+
+    loop i in 1..m + 1:
+        loop j in 1..n + 1:
+            sniff a[i - 1] == b[j - 1]:
+                dp[i * cols + j] = dp[(i - 1) * cols + (j - 1)] + 1
+            else:
+                dp[i * cols + j] = max(dp[(i - 1) * cols + j], dp[i * cols + (j - 1)])
+
+    fetch dp[m * cols + n]
+
+# Reconstruct the actual LCS string
+fn lcs_string(a: str, b: str): str:
+    let m: int = a.length()
+    let n: int = b.length()
+    let cols: int = n + 1
+
+    mut dp: [int] = []
+    loop i in 0..(m + 1) * cols:
+        dp.push(0)
+
+    loop i in 1..m + 1:
+        loop j in 1..n + 1:
+            sniff a[i - 1] == b[j - 1]:
+                dp[i * cols + j] = dp[(i - 1) * cols + (j - 1)] + 1
+            else:
+                dp[i * cols + j] = max(dp[(i - 1) * cols + j], dp[i * cols + (j - 1)])
+
+    # Backtrack to build the subsequence
+    mut result: str = ""
+    mut i: int = m
+    mut j: int = n
+    loop while i > 0 and j > 0:
+        sniff a[i - 1] == b[j - 1]:
+            result = a[i - 1] + result
+            i = i - 1
+            j = j - 1
+        esniff dp[(i - 1) * cols + j] > dp[i * cols + (j - 1)]:
+            i = i - 1
+        else:
+            j = j - 1
+
+    fetch result
+
+# --- Test ---
+bark("=== Longest Common Subsequence ===")
+bark("")
+
+let s1: str = "ABCBDAB"
+let s2: str = "BDCABA"
+bark(f"String A: {s1}")
+bark(f"String B: {s2}")
+bark(f"LCS length: {lcs_length(s1, s2)}")
+bark(f"LCS string: {lcs_string(s1, s2)}")
+
+bark("")
+
+let s3: str = "AGGTAB"
+let s4: str = "GXTXAYB"
+bark(f"String A: {s3}")
+bark(f"String B: {s4}")
+bark(f"LCS length: {lcs_length(s3, s4)}")
+bark(f"LCS string: {lcs_string(s3, s4)}")
