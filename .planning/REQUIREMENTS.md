@@ -25,23 +25,23 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Dictionaries
 
-- [ ] **DICT-01**: User can create dict literals with `{key: value, ...}` syntax and type annotation `dict[K, V]`
+- [x] **DICT-01**: User can create dict literals with `{key: value, ...}` syntax and type annotation `dict[K, V]`
 - [ ] **DICT-02**: User can get values by key with `d[key]` and set values with `d[key] = value`
 - [ ] **DICT-03**: User can check key existence with `d.has(key)` returning bool
 - [ ] **DICT-04**: User can remove entries with `d.remove(key)` and get length with `d.length()`
 - [ ] **DICT-05**: User can retrieve all keys with `d.keys()` returning `[K]` and all values with `d.values()` returning `[V]`
 - [ ] **DICT-06**: User can safely access keys with `d.get(key, default)` returning default if key missing
-- [ ] **DICT-07**: Dict keys are restricted to hashable types (int, float, str, bool) — enforced by type checker
+- [x] **DICT-07**: Dict keys are restricted to hashable types (int, float, str, bool) — enforced by type checker
 - [ ] **DICT-08**: Dicts support `bark()`, f-string interpolation, and structural equality (`==`/`!=`)
 
 ### Sets
 
-- [ ] **SET-01**: User can create set literals with `{value, ...}` syntax and type annotation `set[T]`
+- [x] **SET-01**: User can create set literals with `{value, ...}` syntax and type annotation `set[T]`
 - [ ] **SET-02**: User can add elements with `s.add(value)` and remove with `s.remove(value)`
 - [ ] **SET-03**: User can test membership with `s.has(value)` returning bool
 - [ ] **SET-04**: User can get set size with `s.length()`
 - [ ] **SET-05**: User can perform set operations: `s.union(other)`, `s.intersect(other)`, `s.diff(other)` — each returns a new set
-- [ ] **SET-06**: Set elements are restricted to hashable types — enforced by type checker
+- [x] **SET-06**: Set elements are restricted to hashable types — enforced by type checker
 - [ ] **SET-07**: Sets support `bark()`, f-string interpolation, and structural equality
 
 ### Tuples
@@ -136,20 +136,20 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DPARM-03 | Phase 8 | Complete |
 | DPARM-04 | Phase 8 | Complete |
 | DPARM-05 | Phase 8 | Complete |
-| DICT-01 | Phase 9 | Pending |
+| DICT-01 | Phase 9 | Complete |
 | DICT-02 | Phase 9 | Pending |
 | DICT-03 | Phase 9 | Pending |
 | DICT-04 | Phase 9 | Pending |
 | DICT-05 | Phase 9 | Pending |
 | DICT-06 | Phase 9 | Pending |
-| DICT-07 | Phase 9 | Pending |
+| DICT-07 | Phase 9 | Complete |
 | DICT-08 | Phase 9 | Pending |
-| SET-01 | Phase 9 | Pending |
+| SET-01 | Phase 9 | Complete |
 | SET-02 | Phase 9 | Pending |
 | SET-03 | Phase 9 | Pending |
 | SET-04 | Phase 9 | Pending |
 | SET-05 | Phase 9 | Pending |
-| SET-06 | Phase 9 | Pending |
+| SET-06 | Phase 9 | Complete |
 | SET-07 | Phase 9 | Pending |
 | TUPL-01 | Phase 10 | Pending |
 | TUPL-02 | Phase 10 | Pending |
