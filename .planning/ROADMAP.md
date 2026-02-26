@@ -93,10 +93,12 @@ Plans:
   2. User can add two matrices with `+`, subtract with `-`, multiply element-wise with `*`, and multiply matrix-by-matrix — result is a new matrix with correct values
   3. User can call `m.transpose()` and get a new matrix with rows and columns swapped; `m.rows()` and `m.cols()` return correct integer dimensions
   4. Barking a matrix prints a formatted row-by-column layout (e.g., `[[1.0, 2.0], [3.0, 4.0]]`)
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 11-01: TBD
+- [ ] 11-01: Runtime foundation — ObjMatrix, TOKEN_MATRIX_TYPE, TYPE_MATRIX, OP_MATRIX_NEW, Matrix() constructor, get/set/rows/cols methods, bark output (Wave 1)
+- [ ] 11-02: Arithmetic operators (+, -, * element-wise, scalar broadcasting), equality, transpose, dot, trace, determinant (Wave 2)
+- [ ] 11-03: Matrix literal syntax `[[1, 2], [3, 4]]` and convenience constructors Matrix.identity(n), Matrix.zeros(r, c) (Wave 3)
 
 ### Phase 12: Breed Inheritance
 **Goal**: Users can define breed hierarchies where child breeds inherit fields and tricks from parents, override tricks, and call parent implementations via super
@@ -143,7 +145,7 @@ Plans:
 | 7. Modules, Standard Library & Polish | v1.0 | 5/5 | Complete | 2026-02-25 |
 | 8. Foundation Infrastructure + Default Parameters | v1.1 | 4/4 | Complete | 2026-02-26 |
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
-| 10. Tuples | 2/2 | Complete   | 2026-02-26 | - |
+| 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
 | 11. Matrices | v1.1 | 0/TBD | Not started | - |
 | 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |
