@@ -391,14 +391,14 @@ void value_to_string(Value value, StringBuffer* buf) {
                     string_buffer_append(buf, "[", 1);
                     for (int c = 0; c < m->cols; c++) {
                         if (c > 0) string_buffer_append(buf, ", ", 2);
-                        char tmp[32];
+                        char mbuf[32];
                         double val = m->data[r * m->cols + c];
                         if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                            snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
+                            snprintf(mbuf, sizeof(mbuf), "%" PRId64, (int64_t)val);
                         } else {
-                            snprintf(tmp, sizeof(tmp), "%.2f", val);
+                            snprintf(mbuf, sizeof(mbuf), "%.2f", val);
                         }
-                        string_buffer_append(buf, tmp, (int)strlen(tmp));
+                        string_buffer_append(buf, mbuf, (int)strlen(mbuf));
                     }
                     string_buffer_append(buf, "]", 1);
                 }
