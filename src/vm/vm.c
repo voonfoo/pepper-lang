@@ -823,8 +823,16 @@ static InterpretResult run(VM* vm) {
                 break;
             }
 
+            case OP_INVOKE_LONG: /* fall through — 16-bit name index variant */
             case OP_INVOKE: {
-                uint8_t name_idx = READ_BYTE();
+                int name_idx;
+                if (instruction == OP_INVOKE_LONG) {
+                    uint8_t hi = READ_BYTE();
+                    uint8_t lo = READ_BYTE();
+                    name_idx = (hi << 8) | lo;
+                } else {
+                    name_idx = READ_BYTE();
+                }
                 uint8_t arg_count = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* method_name = AS_STRING(name_val);

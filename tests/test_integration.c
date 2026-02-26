@@ -784,6 +784,29 @@ void test_string_concat_vars(void) {
     TEST_ASSERT_EQUAL_STRING("hello world\n", captured_output);
 }
 
+/* Regression test: OP_INVOKE with >255 constants in the chunk.
+ * Before the fix, the method name constant index was stored as uint8_t,
+ * silently truncating indices > 255 and invoking the wrong method name. */
+void test_invoke_long_constant_overflow(void) {
+    /* Build a program that creates 130 unique string variables (each adds
+     * ~2 constants: the string literal + variable name), pushing the
+     * constant pool well past 256 before a method call. */
+    static char src[16384];
+    int pos = 0;
+    for (int i = 0; i < 130; i++) {
+        pos += snprintf(src + pos, sizeof(src) - (size_t)pos,
+                        "let v%d: str = \"value_%d\"\n", i, i);
+    }
+    /* Now invoke a method — this will need OP_INVOKE_LONG */
+    pos += snprintf(src + pos, sizeof(src) - (size_t)pos,
+                    "let target: str = \"hello world\"\n"
+                    "bark(target.contains(\"world\"))\n");
+
+    InterpretResult r = run_program(src);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+}
+
 /* ========== DATA-01: Arrays ========== */
 
 void test_array_creation(void) {
@@ -1721,6 +1744,9 @@ int main(void) {
     RUN_TEST(test_retrieve_stdlib_str_to_int);
     RUN_TEST(test_retrieve_stdlib_io_roundtrip);
     RUN_TEST(test_retrieve_stdlib_unknown_name_error);
+
+    /* Regression: OP_INVOKE_LONG (constant pool > 255) */
+    RUN_TEST(test_invoke_long_constant_overflow);
 
     /* DX-04: REPL / compile_repl */
     RUN_TEST(test_compile_repl_expression_returns_value);

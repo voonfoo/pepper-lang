@@ -322,6 +322,13 @@ static Token scan_string(Scanner* s) {
         /* Triple-quote (multiline string) """...""" */
         advance(s); /* consume second " */
         advance(s); /* consume third " */
+
+        /* Save token-start position metadata. Newlines inside the string
+         * will update s->line / s->line_start for correct *subsequent*
+         * scanning, but the token itself should report the opening """. */
+        int start_line = s->line;
+        const char* start_line_start = s->line_start;
+
         while (!is_at_end(s)) {
             if (peek(s) == '\n') {
                 s->line++;
@@ -337,7 +344,14 @@ static Token scan_string(Scanner* s) {
                     advance(s); /* first " */
                     advance(s); /* second " */
                     advance(s); /* third " */
-                    return make_token(s, TOKEN_MULTILINE_STRING);
+                    /* Build token manually with saved position metadata */
+                    Token token;
+                    token.type = TOKEN_MULTILINE_STRING;
+                    token.start = s->start;
+                    token.length = (int)(s->current - s->start);
+                    token.line = start_line;
+                    token.column = (int)(s->start - start_line_start) + 1;
+                    return token;
                 }
             }
             advance(s);
@@ -386,7 +400,11 @@ static Token scan_raw_string(Scanner* s) {
     return make_token(s, TOKEN_RAW_STRING);
 }
 
-/* Scan an f-string: f"..." -- tokenize as single token. */
+/* Scan an f-string: f"..." -- tokenize as single token.
+ * Inside {…} interpolation blocks we must track brace depth and skip
+ * over nested string literals so that characters like '"' and ',' inside
+ * an expression such as  f"...{arr.join(", ")}..."  do not prematurely
+ * end the f-string token or confuse the outer parser. */
 static Token scan_fstring(Scanner* s) {
     /* 'f' and opening '"' already consumed */
     while (!is_at_end(s) && peek(s) != '"') {
@@ -397,6 +415,59 @@ static Token scan_fstring(Scanner* s) {
             advance(s); /* consume backslash */
             if (!is_at_end(s)) advance(s); /* consume escaped char */
             continue;
+        }
+        if (peek(s) == '{') {
+            /* Enter interpolation block — track brace depth */
+            advance(s); /* consume '{' */
+            /* Handle escaped {{ (literal brace) */
+            if (!is_at_end(s) && peek(s) == '{') {
+                advance(s); /* consume second '{' */
+                continue;
+            }
+            int depth = 1;
+            while (!is_at_end(s) && depth > 0) {
+                char c = peek(s);
+                if (c == '{') {
+                    depth++;
+                    advance(s);
+                } else if (c == '}') {
+                    depth--;
+                    advance(s);
+                } else if (c == '"') {
+                    /* Skip over nested string literal inside the expression */
+                    advance(s); /* consume opening '"' */
+                    while (!is_at_end(s) && peek(s) != '"') {
+                        if (peek(s) == '\\') {
+                            advance(s); /* consume backslash */
+                            if (!is_at_end(s)) advance(s);
+                            continue;
+                        }
+                        if (peek(s) == '\n') break; /* malformed */
+                        advance(s);
+                    }
+                    if (!is_at_end(s) && peek(s) == '"') {
+                        advance(s); /* consume closing '"' */
+                    }
+                } else if (c == '\'' ) {
+                    /* Skip over single-quoted string if ever supported */
+                    advance(s);
+                    while (!is_at_end(s) && peek(s) != '\'') {
+                        if (peek(s) == '\\') {
+                            advance(s);
+                            if (!is_at_end(s)) advance(s);
+                            continue;
+                        }
+                        if (peek(s) == '\n') break;
+                        advance(s);
+                    }
+                    if (!is_at_end(s) && peek(s) == '\'') {
+                        advance(s);
+                    }
+                } else {
+                    advance(s);
+                }
+            }
+            continue; /* depth == 0: '}' already consumed, back to outer loop */
         }
         advance(s);
     }

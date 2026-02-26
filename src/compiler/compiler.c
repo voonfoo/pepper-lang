@@ -124,6 +124,100 @@ static void free_breed_registry(void) {
 
 static void emit_node(Compiler* c, ASTNode* node);
 
+/* ---------- Escape sequence processing ---------- */
+
+/* Encode a Unicode codepoint as UTF-8 into buf. Returns number of bytes written. */
+static int encode_utf8(uint32_t codepoint, char* buf) {
+    if (codepoint <= 0x7F) {
+        buf[0] = (char)codepoint;
+        return 1;
+    } else if (codepoint <= 0x7FF) {
+        buf[0] = (char)(0xC0 | (codepoint >> 6));
+        buf[1] = (char)(0x80 | (codepoint & 0x3F));
+        return 2;
+    } else if (codepoint <= 0xFFFF) {
+        buf[0] = (char)(0xE0 | (codepoint >> 12));
+        buf[1] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
+        buf[2] = (char)(0x80 | (codepoint & 0x3F));
+        return 3;
+    } else if (codepoint <= 0x10FFFF) {
+        buf[0] = (char)(0xF0 | (codepoint >> 18));
+        buf[1] = (char)(0x80 | ((codepoint >> 12) & 0x3F));
+        buf[2] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
+        buf[3] = (char)(0x80 | (codepoint & 0x3F));
+        return 4;
+    }
+    /* Invalid codepoint — use replacement character U+FFFD */
+    buf[0] = (char)0xEF; buf[1] = (char)0xBF; buf[2] = (char)0xBD;
+    return 3;
+}
+
+static int hex_digit_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+
+/* Process escape sequences in src (length src_len). Returns a malloc'd
+ * buffer with processed content. Sets *out_len to the result length. */
+static char* process_escapes(const char* src, int src_len, int* out_len) {
+    /* Worst case: same size as input (escapes only shrink). UTF-8 can expand
+     * \uXXXX (6 chars) to at most 3 bytes, so still no growth. */
+    char* buf = malloc((size_t)src_len + 1);
+    if (!buf) { *out_len = 0; return NULL; }
+
+    int j = 0;
+    for (int i = 0; i < src_len; i++) {
+        if (src[i] == '\\' && i + 1 < src_len) {
+            char esc = src[i + 1];
+            switch (esc) {
+                case 'n':  buf[j++] = '\n'; i++; break;
+                case 't':  buf[j++] = '\t'; i++; break;
+                case '\\': buf[j++] = '\\'; i++; break;
+                case '"':  buf[j++] = '"';  i++; break;
+                case '0':  buf[j++] = '\0'; i++; break;
+                case 'r':  buf[j++] = '\r'; i++; break;
+                case 'u': {
+                    /* \uXXXX — 4 hex digits */
+                    if (i + 5 < src_len) {
+                        uint32_t cp = 0;
+                        for (int k = 0; k < 4; k++)
+                            cp = (cp << 4) | (uint32_t)hex_digit_val(src[i + 2 + k]);
+                        j += encode_utf8(cp, buf + j);
+                        i += 5; /* skip \uXXXX */
+                    } else {
+                        buf[j++] = src[i]; /* copy literally if malformed */
+                    }
+                    break;
+                }
+                case 'U': {
+                    /* \UXXXXXXXX — 8 hex digits */
+                    if (i + 9 < src_len) {
+                        uint32_t cp = 0;
+                        for (int k = 0; k < 8; k++)
+                            cp = (cp << 4) | (uint32_t)hex_digit_val(src[i + 2 + k]);
+                        j += encode_utf8(cp, buf + j);
+                        i += 9; /* skip \UXXXXXXXX */
+                    } else {
+                        buf[j++] = src[i]; /* copy literally if malformed */
+                    }
+                    break;
+                }
+                default:
+                    /* Unrecognized escape — copy literally (lexer should have caught this) */
+                    buf[j++] = src[i];
+                    break;
+            }
+        } else {
+            buf[j++] = src[i];
+        }
+    }
+    buf[j] = '\0';
+    *out_len = j;
+    return buf;
+}
+
 /* ---------- Expression compilation ---------- */
 
 static void emit_literal(Compiler* c, ASTNode* node) {
@@ -143,8 +237,26 @@ static void emit_literal(Compiler* c, ASTNode* node) {
             break;
         }
         case TOKEN_STRING: {
-            /* Skip the surrounding quotes */
-            ObjString* s = copy_string(val.start + 1, val.length - 2);
+            /* Skip the surrounding quotes, then process escape sequences */
+            int processed_len;
+            char* processed = process_escapes(val.start + 1, val.length - 2, &processed_len);
+            ObjString* s = copy_string(processed, processed_len);
+            free(processed);
+            emit_constant(c, OBJ_VAL(s), line, col);
+            break;
+        }
+        case TOKEN_RAW_STRING: {
+            /* Raw string: r"..." -- skip the r" prefix and trailing " (no escape processing) */
+            ObjString* s = copy_string(val.start + 2, val.length - 3);
+            emit_constant(c, OBJ_VAL(s), line, col);
+            break;
+        }
+        case TOKEN_MULTILINE_STRING: {
+            /* Triple-quoted string: """...""" -- skip delimiters, process escapes */
+            int processed_len;
+            char* processed = process_escapes(val.start + 3, val.length - 6, &processed_len);
+            ObjString* s = copy_string(processed, processed_len);
+            free(processed);
             emit_constant(c, OBJ_VAL(s), line, col);
             break;
         }
@@ -993,9 +1105,13 @@ static void emit_fstring(Compiler* c, ASTNode* node) {
          * which strips quotes. */
         if (part->type == NODE_LITERAL &&
             part->literal.value.type == TOKEN_STRING) {
-            /* Raw text segment -- create ObjString directly without quote stripping */
-            ObjString* s = copy_string(part->literal.value.start,
-                                       part->literal.value.length);
+            /* Text segment -- process escape sequences, no quote stripping */
+            int processed_len;
+            char* processed = process_escapes(part->literal.value.start,
+                                              part->literal.value.length,
+                                              &processed_len);
+            ObjString* s = copy_string(processed, processed_len);
+            free(processed);
             emit_constant(c, OBJ_VAL(s), part->line, part->column);
         } else {
             /* Expression part -- emit the expression, then convert to string */
@@ -1032,8 +1148,14 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     ObjString* name_str = copy_string(method_name.start, method_name.length);
     int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
 
-    emit_byte(c, OP_INVOKE, line, col);
-    emit_byte(c, (uint8_t)name_idx, line, col);
+    if (name_idx <= UINT8_MAX) {
+        emit_byte(c, OP_INVOKE, line, col);
+        emit_byte(c, (uint8_t)name_idx, line, col);
+    } else {
+        emit_byte(c, OP_INVOKE_LONG, line, col);
+        emit_byte(c, (uint8_t)((name_idx >> 8) & 0xFF), line, col);
+        emit_byte(c, (uint8_t)(name_idx & 0xFF), line, col);
+    }
     emit_byte(c, (uint8_t)node->call.arg_count, line, col);
 }
 

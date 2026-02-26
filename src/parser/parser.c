@@ -594,6 +594,7 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_FLOAT_LITERAL] = { literal,   NULL,       PREC_NONE },
     [TOKEN_STRING]        = { literal,   NULL,       PREC_NONE },
     [TOKEN_RAW_STRING]    = { literal,   NULL,       PREC_NONE },
+    [TOKEN_MULTILINE_STRING] = { literal, NULL,      PREC_NONE },
     [TOKEN_TRUE]          = { literal,   NULL,       PREC_NONE },
     [TOKEN_FALSE]           = { literal,   NULL,       PREC_NONE },
     [TOKEN_FSTRING]       = { fstring,   NULL,       PREC_NONE },

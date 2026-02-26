@@ -60,6 +60,7 @@ typedef enum {
 
     /* Method calls */
     OP_INVOKE,          /* Combined property lookup + call: [opcode][name_constant][arg_count] */
+    OP_INVOKE_LONG,     /* 16-bit constant index invoke: [opcode][hi][lo][arg_count] */
 
     /* Indexing */
     OP_INDEX_GET,       /* Pop index, pop object, push element */

@@ -1,0 +1,318 @@
+# Stress Test: String Edge Cases
+# Tests: empty strings, f-strings with expressions, long concatenation,
+# split/join roundtrip, raw strings, multiline strings, comparison
+
+# --- Test 1: Empty string operations ---
+bark("=== Test 1: Empty string operations ===")
+let empty: str = ""
+bark(f"empty length: {empty.length()}")
+sniff empty.length() == 0:
+    bark("PASS: empty string length")
+else:
+    bark("FAIL: empty string length")
+
+# Concatenation with empty
+let hello: str = "hello"
+let cat1: str = empty + hello
+let cat2: str = hello + empty
+sniff cat1 == hello and cat2 == hello:
+    bark("PASS: empty concatenation")
+else:
+    bark("FAIL: empty concatenation")
+
+# Contains on/with empty
+sniff hello.contains(""):
+    bark("PASS: contains empty string")
+else:
+    bark("FAIL: contains empty string")
+
+sniff empty.contains("") == true:
+    bark("PASS: empty contains empty")
+else:
+    bark("FAIL: empty contains empty")
+
+# --- Test 2: F-string with complex expressions ---
+bark("")
+bark("=== Test 2: Complex f-strings ===")
+let x: int = 10
+let y: int = 20
+bark(f"sum: {x + y}")
+bark(f"product: {x * y}")
+bark(f"expression: {x * 2 + y * 3}")
+
+# F-string with method calls
+let arr: [int] = [1, 2, 3, 4, 5]
+bark(f"array length: {arr.length()}")
+
+# Nested f-string content
+let name: str = "Pepper"
+bark(f"Hello {name}, your name has {name.length()} letters!")
+sniff name.length() == 6:
+    bark("PASS: f-string with method call")
+else:
+    bark("FAIL: f-string with method call")
+
+# --- Test 3: String built character by character (long concatenation) ---
+bark("")
+bark("=== Test 3: Long string concatenation ===")
+mut long_str: str = ""
+loop i in 0..100:
+    long_str = long_str + "a"
+bark(f"100 a's length: {long_str.length()}")
+sniff long_str.length() == 100:
+    bark("PASS: 100 char concatenation")
+else:
+    bark("FAIL: 100 char concatenation")
+
+# Build a numeric string
+mut num_str: str = ""
+loop i in 0..10:
+    sniff i > 0:
+        num_str = num_str + ","
+    num_str = num_str + f"{i}"
+bark(f"num_str: {num_str}")
+sniff num_str == "0,1,2,3,4,5,6,7,8,9":
+    bark("PASS: numeric string building")
+else:
+    bark("FAIL: numeric string building")
+
+# --- Test 4: Split then join roundtrip ---
+bark("")
+bark("=== Test 4: Split/join roundtrip ===")
+let original: str = "alpha,beta,gamma,delta,epsilon"
+let parts: [str] = original.split(",")
+bark(f"split count: {parts.length()}")
+sniff parts.length() == 5:
+    bark("PASS: split count")
+else:
+    bark("FAIL: split count")
+
+let rejoined: str = parts.join(",")
+bark(f"rejoined: {rejoined}")
+sniff rejoined == original:
+    bark("PASS: split/join roundtrip")
+else:
+    bark("FAIL: split/join roundtrip")
+
+# Split with different delimiter, rejoin with another
+let words: str = "the quick brown fox"
+let word_arr: [str] = words.split(" ")
+let dashed: str = word_arr.join("-")
+bark(f"dashed: {dashed}")
+sniff dashed == "the-quick-brown-fox":
+    bark("PASS: split/rejoin different delim")
+else:
+    bark("FAIL: split/rejoin different delim")
+
+# --- Test 5: Split into characters (empty delimiter) ---
+bark("")
+bark("=== Test 5: Character-level split ===")
+let abc: str = "hello"
+let chars: [str] = abc.split("")
+bark(f"char count: {chars.length()}")
+sniff chars.length() == 5:
+    bark("PASS: char split count")
+else:
+    bark("FAIL: char split count")
+
+sniff chars[0] == "h" and chars[4] == "o":
+    bark("PASS: char split values")
+else:
+    bark("FAIL: char split values")
+
+# Rejoin characters
+let rejoined2: str = chars.join("")
+sniff rejoined2 == "hello":
+    bark("PASS: char rejoin")
+else:
+    bark("FAIL: char rejoin")
+
+# --- Test 6: Raw strings ---
+bark("")
+bark("=== Test 6: Raw strings ===")
+let raw: str = r"hello_raw_world"
+bark(f"raw string: {raw}")
+sniff raw == "hello_raw_world":
+    bark("PASS: raw string basic equality")
+else:
+    bark("FAIL: raw string basic equality")
+
+sniff raw.length() == 15:
+    bark("PASS: raw string length")
+else:
+    bark("FAIL: raw string length")
+
+let raw2: str = r"test_raw_string_with_stuff"
+bark(f"raw2: {raw2}")
+sniff raw2.contains("raw"):
+    bark("PASS: raw string contains")
+else:
+    bark("FAIL: raw string contains")
+
+# --- Test 7: Escape sequences ---
+bark("")
+bark("=== Test 7: Escape sequences ===")
+
+# \n should become a real newline (length 11, not 12)
+let esc_n: str = "hello\nworld"
+bark(f"esc_n length: {esc_n.length()}")
+sniff esc_n.length() == 11:
+    bark("PASS: \\n escape length")
+else:
+    bark("FAIL: \\n escape length")
+
+# \t should become a real tab
+let esc_t: str = "col1\tcol2"
+bark(f"esc_t length: {esc_t.length()}")
+sniff esc_t.length() == 9:
+    bark("PASS: \\t escape length")
+else:
+    bark("FAIL: \\t escape length")
+
+# \\ should become a single backslash
+let esc_bs: str = "back\\slash"
+bark(f"esc_bs length: {esc_bs.length()}")
+sniff esc_bs.length() == 10:
+    bark("PASS: \\\\ escape length")
+else:
+    bark("FAIL: \\\\ escape length")
+
+# \" should become a double quote
+let esc_q: str = "say \"hello\""
+bark(f"esc_q length: {esc_q.length()}")
+sniff esc_q.length() == 11:
+    bark("PASS: \\\" escape length")
+else:
+    bark("FAIL: \\\" escape length")
+
+# Raw string should NOT process escapes
+let raw_esc: str = r"hello\nworld"
+bark(f"raw_esc length: {raw_esc.length()}")
+sniff raw_esc.length() == 12:
+    bark("PASS: raw string no escape processing")
+else:
+    bark("FAIL: raw string no escape processing")
+
+# F-string with escape
+let fesc: str = f"a\nb"
+bark(f"fesc length: {fesc.length()}")
+sniff fesc.length() == 3:
+    bark("PASS: f-string escape processing")
+else:
+    bark("FAIL: f-string escape processing")
+
+# --- Test 8: Multiline strings ---
+bark("")
+bark("=== Test 8: Multiline strings ===")
+
+let ml: str = """line one
+line two
+line three"""
+bark(f"multiline length: {ml.length()}")
+sniff ml.contains("line one"):
+    bark("PASS: multiline contains first line")
+else:
+    bark("FAIL: multiline contains first line")
+sniff ml.contains("line three"):
+    bark("PASS: multiline contains last line")
+else:
+    bark("FAIL: multiline contains last line")
+
+# Multiline with escape sequences
+let ml_esc: str = """hello\tworld"""
+sniff ml_esc.length() == 11:
+    bark("PASS: multiline escape processing")
+else:
+    bark("FAIL: multiline escape processing")
+
+# Ensure tokens after multiline string are not corrupted
+let after_ml: str = "ok"
+sniff after_ml == "ok":
+    bark("PASS: token after multiline intact")
+else:
+    bark("FAIL: token after multiline intact")
+
+# --- Test 9: String comparison and equality ---
+bark("")
+bark("=== Test 9: String equality and comparison ===")
+let s1: str = "abc"
+let s2: str = "abc"
+let s3: str = "abd"
+let s4: str = "ab"
+
+sniff s1 == s2:
+    bark("PASS: equal strings")
+else:
+    bark("FAIL: equal strings")
+
+sniff s1 != s3:
+    bark("PASS: unequal strings")
+else:
+    bark("FAIL: unequal strings")
+
+sniff s1 != s4:
+    bark("PASS: different length strings unequal")
+else:
+    bark("FAIL: different length strings unequal")
+
+# --- Test 10: String slice edge cases ---
+bark("")
+bark("=== Test 10: String slicing ===")
+let sliceme: str = "abcdefghij"
+let first_three: str = sliceme.slice(0, 3)
+let last_three: str = sliceme.slice(7, 10)
+let middle: str = sliceme.slice(3, 7)
+
+bark(f"first 3: {first_three}")
+bark(f"last 3: {last_three}")
+bark(f"middle: {middle}")
+
+sniff first_three == "abc":
+    bark("PASS: slice first 3")
+else:
+    bark("FAIL: slice first 3")
+
+sniff last_three == "hij":
+    bark("PASS: slice last 3")
+else:
+    bark("FAIL: slice last 3")
+
+sniff middle == "defg":
+    bark("PASS: slice middle")
+else:
+    bark("FAIL: slice middle")
+
+# Empty slice
+let empty_slice: str = sliceme.slice(5, 5)
+bark(f"empty slice length: {empty_slice.length()}")
+sniff empty_slice == "":
+    bark("PASS: empty slice")
+else:
+    bark("FAIL: empty slice")
+
+# --- Test 11: Contains edge cases ---
+bark("")
+bark("=== Test 11: Contains edge cases ===")
+let haystack: str = "the quick brown fox jumps over the lazy dog"
+sniff haystack.contains("quick brown"):
+    bark("PASS: contains substring")
+else:
+    bark("FAIL: contains substring")
+
+sniff haystack.contains("the") == true:
+    bark("PASS: contains at start")
+else:
+    bark("FAIL: contains at start")
+
+sniff haystack.contains("dog") == true:
+    bark("PASS: contains at end")
+else:
+    bark("FAIL: contains at end")
+
+sniff haystack.contains("cat") == false:
+    bark("PASS: not contains")
+else:
+    bark("FAIL: not contains")
+
+bark("")
+bark("=== String stress tests complete ===")
