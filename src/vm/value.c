@@ -140,7 +140,44 @@ bool values_equal(Value a, Value b) {
         case VAL_BOOL:   return AS_BOOL(a) == AS_BOOL(b);
         case VAL_INT:    return AS_INT(a) == AS_INT(b);
         case VAL_FLOAT:  return AS_FLOAT(a) == AS_FLOAT(b);
-        case VAL_OBJ:    return AS_OBJ(a) == AS_OBJ(b); /* Pointer equality (interned strings) */
+        case VAL_OBJ: {
+            if (AS_OBJ(a) == AS_OBJ(b)) return true;  /* Same pointer = always equal */
+            if (AS_OBJ(a)->type != AS_OBJ(b)->type) return false;
+
+            /* Structural equality for dicts */
+            if (IS_DICT(a)) {
+                ObjDict* da = AS_DICT(a);
+                ObjDict* db = AS_DICT(b);
+                if (da->table.count != db->table.count) return false;
+                /* Check every entry in A exists with equal value in B */
+                for (int i = 0; i < da->table.capacity; i++) {
+                    ValueEntry* entry = &da->table.entries[i];
+                    if (!entry->is_occupied || entry->is_tombstone) continue;
+                    Value found_val;
+                    if (!value_table_get(&db->table, entry->key, &found_val)) return false;
+                    if (!values_equal(entry->value, found_val)) return false;
+                }
+                return true;
+            }
+
+            /* Structural equality for sets */
+            if (IS_SET(a)) {
+                ObjSet* sa = AS_SET(a);
+                ObjSet* sb = AS_SET(b);
+                if (sa->table.count != sb->table.count) return false;
+                /* Check every element in A exists in B */
+                for (int i = 0; i < sa->table.capacity; i++) {
+                    ValueEntry* entry = &sa->table.entries[i];
+                    if (!entry->is_occupied || entry->is_tombstone) continue;
+                    if (!value_table_get(&sb->table, entry->key, NULL)) return false;
+                }
+                return true;
+            }
+
+            /* String equality: pointer equality (interned) */
+            /* Arrays: pointer equality (not structural) */
+            return false;
+        }
         default:         return false;
     }
 }

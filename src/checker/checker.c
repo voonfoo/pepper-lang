@@ -707,11 +707,15 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                 (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
                  left_type.kind == TYPE_STR || left_type.kind == TYPE_BOOL))
                 return TYPE_BOOL_VAL;
+            /* Structural equality for dicts and sets */
+            if (left_type.kind == right_type.kind &&
+                (left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET))
+                return TYPE_BOOL_VAL;
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
                        token_type_name(op),
-                       type_name(left_type.kind),
-                       type_name(right_type.kind));
+                       type_name_full(&left_type),
+                       type_name_full(&right_type));
             return TYPE_ERROR_VAL;
 
         case TOKEN_LESS:
