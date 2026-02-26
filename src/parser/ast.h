@@ -20,6 +20,8 @@ typedef enum {
     NODE_ARRAY_LITERAL,    /* [expr, expr, ...] */
     NODE_DICT_LITERAL,     /* {key: value, ...} */
     NODE_SET_LITERAL,      /* {value, ...} */
+    NODE_TUPLE_LITERAL,    /* (expr, expr, ...) */
+    NODE_TUPLE_DESTRUCTURE, /* let (x, y) = expr */
 
     /* Statements */
     NODE_EXPRESSION_STMT,  /* expr at statement level */
@@ -110,6 +112,17 @@ struct ASTNode {
             int element_count;     /* Number of elements (0 for set[T]() constructor) */
             ASTNode* type_ann;     /* Type annotation for empty set constructor, NULL otherwise */
         } set_literal;
+        struct {
+            ASTNode** elements;    /* Array of element expression nodes */
+            int element_count;     /* Number of elements (>= 1) */
+        } tuple_literal;
+        struct {
+            Token* names;          /* Array of identifier tokens (or "_" for wildcard) */
+            int name_count;        /* Number of bindings */
+            ASTNode* type_ann;     /* Optional tuple type annotation (NULL if omitted) */
+            ASTNode* initializer;  /* The tuple expression on the right side of = */
+            bool is_mutable;       /* true if var (x, y) = ..., false if let */
+        } tuple_destructure;
         struct {
             Token var;             /* Single loop variable (for arrays/sets) */
             Token var2;            /* Second variable for dict k,v destructuring */

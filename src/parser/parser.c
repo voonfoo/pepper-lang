@@ -145,6 +145,56 @@ static void skip_newlines(Parser* p) {
  * ================================================================ */
 
 static ASTNode* parse_type_annotation(Parser* p) {
+    /* Tuple type: (T1, T2, ...) */
+    if (check(p, TOKEN_LEFT_PAREN)) {
+        advance(p);
+        Token paren = p->previous;
+        int line = paren.line;
+        int col = paren.column;
+
+        /* Parse first element type */
+        ASTNode* first_type = parse_type_annotation(p);
+
+        /* Must have comma for tuple type (distinguishes from grouping) */
+        if (!match(p, TOKEN_COMMA)) {
+            error_at_current(p, "expected ',' in tuple type annotation -- single types don't need parentheses");
+            return first_type;  /* Return what we have for error recovery */
+        }
+
+        DynArray elem_types;
+        ARRAY_INIT(elem_types, ASTNode*);
+        ARRAY_PUSH(elem_types, ASTNode*, first_type);
+
+        /* Check for single-element tuple type: (int,) */
+        if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+                ASTNode* t = parse_type_annotation(p);
+                ARRAY_PUSH(elem_types, ASTNode*, t);
+            } while (match(p, TOKEN_COMMA) && !check(p, TOKEN_RIGHT_PAREN));
+        }
+
+        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after tuple type");
+
+        int param_count = elem_types.count;
+        ASTNode** arena_params = arena_new(p->arena, ASTNode*, param_count);
+        for (int i = 0; i < param_count; i++) {
+            arena_params[i] = ARRAY_GET(elem_types, ASTNode*, i);
+        }
+        ARRAY_FREE(elem_types);
+
+        /* Use TOKEN_LEFT_PAREN as the name token to signal "tuple type".
+         * Store element types in fn_param_types/fn_param_count (reuse fields). */
+        ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
+        node->line = line;
+        node->column = col;
+        node->type_ann.name = paren;
+        node->type_ann.inner_type = NULL;
+        node->type_ann.fn_param_types = arena_params;
+        node->type_ann.fn_param_count = param_count;
+        node->type_ann.fn_return_type = NULL;
+        return node;
+    }
+
     /* Dict type: dict[K, V] */
     if (check(p, TOKEN_DICT_TYPE)) {
         advance(p);
@@ -323,6 +373,38 @@ static ASTNode* grouping(Parser* p) {
     int col = p->previous.column;
 
     ASTNode* expr = expression(p);
+
+    if (match(p, TOKEN_COMMA)) {
+        /* This is a tuple literal */
+        DynArray elements;
+        ARRAY_INIT(elements, ASTNode*);
+        ARRAY_PUSH(elements, ASTNode*, expr);
+
+        /* Check for single-element tuple: (42,) */
+        if (!check(p, TOKEN_RIGHT_PAREN)) {
+            do {
+                ASTNode* elem = expression(p);
+                ARRAY_PUSH(elements, ASTNode*, elem);
+            } while (match(p, TOKEN_COMMA) && !check(p, TOKEN_RIGHT_PAREN));
+        }
+        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after tuple elements");
+
+        int count = elements.count;
+        ASTNode** arena_elems = arena_new(p->arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) {
+            arena_elems[i] = ARRAY_GET(elements, ASTNode*, i);
+        }
+        ARRAY_FREE(elements);
+
+        ASTNode* node = make_node(p, NODE_TUPLE_LITERAL);
+        node->line = line;
+        node->column = col;
+        node->tuple_literal.elements = arena_elems;
+        node->tuple_literal.element_count = count;
+        return node;
+    }
+
+    /* No comma -- standard grouping */
     consume(p, TOKEN_RIGHT_PAREN, "expected ')' after expression");
 
     ASTNode* node = arena_new(p->arena, ASTNode, 1);
@@ -886,6 +968,60 @@ static void synchronize(Parser* p) {
 
 static ASTNode* parse_let_or_mut(Parser* p, bool is_mutable) {
     /* TOKEN_LET or TOKEN_MUT already consumed */
+    int line = p->previous.line;
+    int col = p->previous.column;
+
+    /* Tuple destructuring: let (x, y) = expr */
+    if (check(p, TOKEN_LEFT_PAREN)) {
+        advance(p);  /* consume ( */
+
+        DynArray names;
+        ARRAY_INIT(names, Token);
+
+        /* Parse first name */
+        consume(p, TOKEN_IDENTIFIER, "expected variable name in destructuring pattern");
+        Token first_name = p->previous;
+        ARRAY_PUSH(names, Token, first_name);
+
+        /* Parse remaining names separated by commas */
+        while (match(p, TOKEN_COMMA)) {
+            if (check(p, TOKEN_RIGHT_PAREN)) break;  /* trailing comma */
+            consume(p, TOKEN_IDENTIFIER, "expected variable name in destructuring pattern");
+            ARRAY_PUSH(names, Token, p->previous);
+        }
+        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after destructuring pattern");
+
+        /* Optional type annotation */
+        ASTNode* type_ann = NULL;
+        if (match(p, TOKEN_COLON)) {
+            type_ann = parse_type_annotation(p);
+        }
+
+        /* Required initializer */
+        consume(p, TOKEN_EQUAL, "expected '=' in destructuring binding");
+        ASTNode* init = expression(p);
+        consume_newline(p);
+
+        /* Copy names to arena */
+        int name_count = names.count;
+        Token* arena_names = arena_new(p->arena, Token, name_count);
+        for (int i = 0; i < name_count; i++) {
+            arena_names[i] = ARRAY_GET(names, Token, i);
+        }
+        ARRAY_FREE(names);
+
+        ASTNode* node = make_node(p, NODE_TUPLE_DESTRUCTURE);
+        node->line = line;
+        node->column = col;
+        node->tuple_destructure.names = arena_names;
+        node->tuple_destructure.name_count = name_count;
+        node->tuple_destructure.type_ann = type_ann;
+        node->tuple_destructure.initializer = init;
+        node->tuple_destructure.is_mutable = is_mutable;
+        return node;
+    }
+
+    /* Standard variable declaration: let x: type = expr */
     consume(p, TOKEN_IDENTIFIER, "expected variable name");
     Token name = p->previous;
 

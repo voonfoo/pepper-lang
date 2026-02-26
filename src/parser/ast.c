@@ -145,6 +145,27 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         string_buffer_append_char(buf, ')');
         break;
 
+    case NODE_TUPLE_LITERAL:
+        string_buffer_append(buf, "(tuple-literal", 14);
+        for (int i = 0; i < node->tuple_literal.element_count; i++) {
+            string_buffer_append(buf, " ", 1);
+            ast_print(node->tuple_literal.elements[i], buf);
+        }
+        string_buffer_append_char(buf, ')');
+        break;
+
+    case NODE_TUPLE_DESTRUCTURE:
+        string_buffer_append(buf, "(tuple-destructure (", 20);
+        for (int i = 0; i < node->tuple_destructure.name_count; i++) {
+            if (i > 0) string_buffer_append(buf, " ", 1);
+            string_buffer_append(buf, node->tuple_destructure.names[i].start,
+                                 node->tuple_destructure.names[i].length);
+        }
+        string_buffer_append(buf, ") ", 2);
+        ast_print(node->tuple_destructure.initializer, buf);
+        string_buffer_append_char(buf, ')');
+        break;
+
     case NODE_LOOP_EACH:
         string_buffer_append(buf, "(loop-each ", 11);
         if (node->loop_each.is_destructured) {
