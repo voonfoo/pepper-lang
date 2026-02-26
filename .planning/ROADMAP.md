@@ -148,4 +148,4 @@ Plans:
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
 | 11. Matrices | 3/3 | Complete    | 2026-02-26 | - |
 | 12. Breed Inheritance | v1.1 | Complete    | 2026-02-26 | 2026-02-26 |
-| 13. Pattern Matching | 2/2 | Complete   | 2026-02-26 | - |
+| 13. Pattern Matching | 2/2 | Complete    | 2026-02-26 | - |
