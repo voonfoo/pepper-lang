@@ -154,19 +154,18 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
     ObjString* str = AS_STRING(receiver);
 
     /* length() -> int */
-    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+    if (method_name == vm->str_length) {
         if (arg_count != 0) {
             runtime_error(vm, "length() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
         }
         int count = utf8_codepoint_count(str->chars, str->length);
-        vm->stack_top -= arg_count + 1; /* pop receiver + args */
-        push(vm, INT_VAL(count));
+        vm->stack_top[-1] = INT_VAL(count);
         return INTERPRET_OK;
     }
 
     /* contains(substr) -> bool */
-    if (method_name->length == 8 && memcmp(method_name->chars, "contains", 8) == 0) {
+    if (method_name == vm->str_contains) {
         if (arg_count != 1) {
             runtime_error(vm, "contains() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -184,7 +183,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
     }
 
     /* slice(start, end) -> str */
-    if (method_name->length == 5 && memcmp(method_name->chars, "slice", 5) == 0) {
+    if (method_name == vm->str_slice) {
         if (arg_count != 2) {
             runtime_error(vm, "slice() takes exactly 2 arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -218,7 +217,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
     }
 
     /* split(delim) -> [str] */
-    if (method_name->length == 5 && memcmp(method_name->chars, "split", 5) == 0) {
+    if (method_name == vm->str_split) {
         if (arg_count != 1) {
             runtime_error(vm, "split() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -274,33 +273,31 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     ObjArray* arr = AS_ARRAY(receiver);
 
     /* length() -> int */
-    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+    if (method_name == vm->str_length) {
         if (arg_count != 0) {
             runtime_error(vm, "length() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
         }
         int count = arr->elements.count;
-        vm->stack_top -= arg_count + 1;
-        push(vm, INT_VAL(count));
+        vm->stack_top[-1] = INT_VAL(count);
         return INTERPRET_OK;
     }
 
     /* push(val) -> void (returns the array for stack consistency) */
-    if (method_name->length == 4 && memcmp(method_name->chars, "push", 4) == 0) {
+    if (method_name == vm->str_push) {
         if (arg_count != 1) {
             runtime_error(vm, "push() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
         }
-        Value val = peek(vm, 0);
+        Value val = vm->stack_top[-1];
         ARRAY_PUSH(arr->elements, Value, val);
-        vm->stack_top -= arg_count + 1;
-        /* Push the array back (result will be OP_POP'd by expression statement) */
-        push(vm, OBJ_VAL(arr));
+        vm->stack_top--;
+        vm->stack_top[-1] = OBJ_VAL(arr);
         return INTERPRET_OK;
     }
 
     /* pop() -> element */
-    if (method_name->length == 3 && memcmp(method_name->chars, "pop", 3) == 0) {
+    if (method_name == vm->str_pop) {
         if (arg_count != 0) {
             runtime_error(vm, "pop() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -311,13 +308,12 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         }
         Value val = ARRAY_GET(arr->elements, Value, arr->elements.count - 1);
         arr->elements.count--;
-        vm->stack_top -= arg_count + 1;
-        push(vm, val);
+        vm->stack_top[-1] = val;
         return INTERPRET_OK;
     }
 
     /* join(delim) -> str */
-    if (method_name->length == 4 && memcmp(method_name->chars, "join", 4) == 0) {
+    if (method_name == vm->str_join) {
         if (arg_count != 1) {
             runtime_error(vm, "join() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -349,14 +345,13 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     }
 
     /* elements() -> [T] -- returns self (arrays are already indexable) */
-    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+    if (method_name == vm->str_elements) {
         if (arg_count != 0) {
             runtime_error(vm, "elements() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
         }
-        /* Return the array itself */
-        vm->stack_top -= arg_count + 1;
-        push(vm, OBJ_VAL(arr));
+        /* Return the array itself — receiver is already on the stack */
+        vm->stack_top[-1] = OBJ_VAL(arr);
         return INTERPRET_OK;
     }
 
@@ -386,7 +381,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     ObjDict* dict = AS_DICT(receiver);
 
     /* has(key) -> bool */
-    if (method_name->length == 3 && memcmp(method_name->chars, "has", 3) == 0) {
+    if (method_name == vm->str_has) {
         if (arg_count != 1) {
             runtime_error(vm, "has() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -399,7 +394,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* get(key, default) -> V */
-    if (method_name->length == 3 && memcmp(method_name->chars, "get", 3) == 0) {
+    if (method_name == vm->str_get) {
         if (arg_count != 2) {
             runtime_error(vm, "get() takes exactly 2 arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -414,7 +409,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* remove(key) -> void (silent no-op on missing key) */
-    if (method_name->length == 6 && memcmp(method_name->chars, "remove", 6) == 0) {
+    if (method_name == vm->str_remove) {
         if (arg_count != 1) {
             runtime_error(vm, "remove() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -433,7 +428,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* length() -> int */
-    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+    if (method_name == vm->str_length) {
         if (arg_count != 0) {
             runtime_error(vm, "length() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -445,7 +440,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* keys() -> [K] */
-    if (method_name->length == 4 && memcmp(method_name->chars, "keys", 4) == 0) {
+    if (method_name == vm->str_keys) {
         if (arg_count != 0) {
             runtime_error(vm, "keys() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -464,7 +459,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* values() -> [V] */
-    if (method_name->length == 6 && memcmp(method_name->chars, "values", 6) == 0) {
+    if (method_name == vm->str_values) {
         if (arg_count != 0) {
             runtime_error(vm, "values() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -483,7 +478,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     }
 
     /* merge(other) -> dict[K, V] */
-    if (method_name->length == 5 && memcmp(method_name->chars, "merge", 5) == 0) {
+    if (method_name == vm->str_merge) {
         if (arg_count != 1) {
             runtime_error(vm, "merge() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -540,7 +535,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     ObjSet* set = AS_SET(receiver);
 
     /* add(value) -> void */
-    if (method_name->length == 3 && memcmp(method_name->chars, "add", 3) == 0) {
+    if (method_name == vm->str_add) {
         if (arg_count != 1) {
             runtime_error(vm, "add() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -556,7 +551,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* remove(value) -> void (silent no-op on missing) */
-    if (method_name->length == 6 && memcmp(method_name->chars, "remove", 6) == 0) {
+    if (method_name == vm->str_remove) {
         if (arg_count != 1) {
             runtime_error(vm, "remove() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -572,7 +567,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* has(value) -> bool */
-    if (method_name->length == 3 && memcmp(method_name->chars, "has", 3) == 0) {
+    if (method_name == vm->str_has) {
         if (arg_count != 1) {
             runtime_error(vm, "has() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -585,7 +580,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* length() -> int */
-    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+    if (method_name == vm->str_length) {
         if (arg_count != 0) {
             runtime_error(vm, "length() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -695,7 +690,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* elements() -> [T] -- returns array of set elements */
-    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+    if (method_name == vm->str_elements) {
         if (arg_count != 0) {
             runtime_error(vm, "elements() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -725,18 +720,17 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
     ObjTuple* tuple = AS_TUPLE(receiver);
 
     /* length() -> int */
-    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+    if (method_name == vm->str_length) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! length() takes no arguments, got %d, pup!", arg_count);
             return INTERPRET_RUNTIME_ERROR;
         }
-        pop(vm);  /* Pop receiver */
-        if (!push(vm, INT_VAL(tuple->count))) return INTERPRET_RUNTIME_ERROR;
+        vm->stack_top[-1] = INT_VAL(tuple->count);
         return INTERPRET_OK;
     }
 
     /* elements() -> array (for for-each loop compatibility) */
-    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+    if (method_name == vm->str_elements) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! elements() takes no arguments, got %d, pup!", arg_count);
             return INTERPRET_RUNTIME_ERROR;
@@ -1026,6 +1020,26 @@ static void close_upvalues(VM* vm, Value* last) {
 static InterpretResult run(VM* vm) {
     CallFrame* frame = &vm->frames[vm->frame_count - 1];
 
+    /* Cache interned method name strings for pointer-equality dispatch.
+     * copy_string() returns the existing interned pointer if already present. */
+    if (vm->str_length == NULL) {
+        vm->str_length   = copy_string("length", 6);
+        vm->str_push     = copy_string("push", 4);
+        vm->str_pop      = copy_string("pop", 3);
+        vm->str_join     = copy_string("join", 4);
+        vm->str_elements = copy_string("elements", 8);
+        vm->str_has      = copy_string("has", 3);
+        vm->str_get      = copy_string("get", 3);
+        vm->str_remove   = copy_string("remove", 6);
+        vm->str_keys     = copy_string("keys", 4);
+        vm->str_values   = copy_string("values", 6);
+        vm->str_add      = copy_string("add", 3);
+        vm->str_contains = copy_string("contains", 8);
+        vm->str_slice    = copy_string("slice", 5);
+        vm->str_split    = copy_string("split", 5);
+        vm->str_merge    = copy_string("merge", 5);
+    }
+
 #define READ_BYTE() (*frame->ip++)
 #define READ_SHORT() \
     (frame->ip += 2, (uint16_t)((frame->ip[-2] << 8) | frame->ip[-1]))
@@ -1103,6 +1117,8 @@ static void* dispatch_table[] = {
     [OP_IMPORT]         = &&op_OP_IMPORT,
     [OP_FOR_INT_INIT]   = &&op_OP_FOR_INT_INIT,
     [OP_FOR_INT_STEP]   = &&op_OP_FOR_INT_STEP,
+    [OP_LENGTH]         = &&op_OP_LENGTH,
+    [OP_ARRAY_PUSH]     = &&op_OP_ARRAY_PUSH,
 };
 #define DISPATCH()  goto *dispatch_table[*frame->ip++]
 #define CASE(op)    op_##op
@@ -1691,6 +1707,21 @@ static void* dispatch_table[] = {
                 ObjString* method_name = AS_STRING(name_val);
 
                 Value receiver = PEEK(arg_count);
+
+                /* Fast path: array length/push (most common in benchmarks) */
+                if (IS_OBJ(receiver) && AS_OBJ(receiver)->type == OBJ_ARRAY) {
+                    ObjArray* arr = AS_ARRAY(receiver);
+                    if (method_name == vm->str_length && arg_count == 0) {
+                        vm->stack_top[-1] = INT_VAL(arr->elements.count);
+                        DISPATCH();
+                    }
+                    if (method_name == vm->str_push && arg_count == 1) {
+                        ARRAY_PUSH(arr->elements, Value, vm->stack_top[-1]);
+                        vm->stack_top--;
+                        vm->stack_top[-1] = OBJ_VAL(arr);
+                        DISPATCH();
+                    }
+                }
 
                 /* Primitive types have no methods */
                 if (!IS_OBJ(receiver)) {
@@ -2332,6 +2363,42 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_LENGTH): {
+                Value receiver = vm->stack_top[-1];
+                if (IS_OBJ(receiver)) {
+                    switch (AS_OBJ(receiver)->type) {
+                        case OBJ_ARRAY:
+                            vm->stack_top[-1] = INT_VAL(AS_ARRAY(receiver)->elements.count);
+                            DISPATCH();
+                        case OBJ_STRING:
+                            vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(
+                                AS_STRING(receiver)->chars, AS_STRING(receiver)->length));
+                            DISPATCH();
+                        case OBJ_DICT:
+                            vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
+                            DISPATCH();
+                        case OBJ_SET:
+                            vm->stack_top[-1] = INT_VAL(AS_SET(receiver)->table.count);
+                            DISPATCH();
+                        case OBJ_TUPLE:
+                            vm->stack_top[-1] = INT_VAL(AS_TUPLE(receiver)->count);
+                            DISPATCH();
+                        default: break;
+                    }
+                }
+                runtime_error(vm, "Ruh-roh! Type has no length(), pup!");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+
+            CASE(OP_ARRAY_PUSH): {
+                Value val = vm->stack_top[-1];
+                Value receiver = vm->stack_top[-2];
+                ObjArray* arr = AS_ARRAY(receiver);
+                ARRAY_PUSH(arr->elements, Value, val);
+                vm->stack_top--;  /* pop value, leave array on stack */
+                DISPATCH();
+            }
+
     LOOP_END
 
 #ifdef __GNUC__
@@ -2710,6 +2777,23 @@ void vm_init(VM* vm) {
     vm->peak_stack_depth = 0;
     vm->last_result = BOOL_VAL(false);
     vm->has_last_result = false;
+
+    /* Cached method name strings — initialized lazily in run() */
+    vm->str_length = NULL;
+    vm->str_push = NULL;
+    vm->str_pop = NULL;
+    vm->str_join = NULL;
+    vm->str_elements = NULL;
+    vm->str_has = NULL;
+    vm->str_get = NULL;
+    vm->str_remove = NULL;
+    vm->str_keys = NULL;
+    vm->str_values = NULL;
+    vm->str_add = NULL;
+    vm->str_contains = NULL;
+    vm->str_slice = NULL;
+    vm->str_split = NULL;
+    vm->str_merge = NULL;
 }
 
 void vm_free(VM* vm) {

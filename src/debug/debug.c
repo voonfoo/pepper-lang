@@ -221,6 +221,10 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             fprintf(stderr, "%-16s var=%d -> %d\n", "OP_FOR_INT_STEP", var_slot, target);
             return offset + 4;
         }
+        case OP_LENGTH:
+            return simple_instruction("OP_LENGTH", offset);
+        case OP_ARRAY_PUSH:
+            return simple_instruction("OP_ARRAY_PUSH", offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;

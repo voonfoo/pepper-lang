@@ -1498,12 +1498,29 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
 
     /* node is NODE_CALL whose callee is NODE_MEMBER */
     ASTNode* member_node = node->call.callee;
+    Token mname = member_node->member.name;
+
+    /* Fast path: .length() with 0 args -> OP_LENGTH */
+    if (node->call.arg_count == 0 &&
+        mname.length == 6 && memcmp(mname.start, "length", 6) == 0) {
+        emit_node(c, member_node->member.object);
+        emit_byte(c, OP_LENGTH, line, col);
+        return;
+    }
+
+    /* Fast path: .push(val) with 1 arg -> OP_ARRAY_PUSH */
+    if (node->call.arg_count == 1 &&
+        mname.length == 4 && memcmp(mname.start, "push", 4) == 0) {
+        emit_node(c, member_node->member.object);
+        emit_node(c, node->call.args[0]);
+        emit_byte(c, OP_ARRAY_PUSH, line, col);
+        return;
+    }
 
     /* Emit the receiver object */
     emit_node(c, member_node->member.object);
 
     /* Check for method defaults that need filling */
-    Token mname = member_node->member.name;
     FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
 
     int emit_arg_count = node->call.arg_count;

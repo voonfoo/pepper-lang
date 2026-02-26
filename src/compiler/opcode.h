@@ -91,6 +91,10 @@ typedef enum {
     /* Specialized loop opcodes */
     OP_FOR_INT_INIT,    /* Range loop init: [opcode][var_slot][end_slot][hi][lo] -- skip body if var >= end */
     OP_FOR_INT_STEP,    /* Range loop step: [opcode][var_slot][hi][lo] -- increment var, jump back */
+
+    /* Specialized fast-path opcodes */
+    OP_LENGTH,          /* Pop receiver, push length as int. Works for array/string/dict/set/tuple. */
+    OP_ARRAY_PUSH,      /* Stack: [array, value] -> [array]. Append value, leave array. */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

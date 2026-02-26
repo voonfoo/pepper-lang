@@ -987,24 +987,21 @@ void test_compile_fstring_empty(void) {
 }
 
 void test_compile_method_call(void) {
-    /* name.length() -> OP_GET_LOCAL + OP_INVOKE(length, 0) */
+    /* name.length() -> OP_GET_LOCAL + OP_LENGTH (specialized opcode) */
     TestCompileResult r = compile_source(
         "let name: str = \"hello\"\nname.length()\n"
     );
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* Should contain OP_INVOKE */
-    bool has_invoke = false;
+    /* Should contain OP_LENGTH (fast path replaces OP_INVOKE for .length()) */
+    bool has_length = false;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_INVOKE) {
-            has_invoke = true;
-            /* arg_count should be 0 */
-            uint8_t arg_count = r.chunk->code[i + 2];
-            TEST_ASSERT_EQUAL_UINT8(0, arg_count);
+        if (r.chunk->code[i] == OP_LENGTH) {
+            has_length = true;
             break;
         }
     }
-    TEST_ASSERT_TRUE(has_invoke);
+    TEST_ASSERT_TRUE(has_length);
 }
 
 void test_compile_method_call_with_arg(void) {
@@ -1119,19 +1116,18 @@ void test_compile_array_index(void) {
 }
 
 void test_compile_array_method(void) {
-    /* nums.push(4) -> OP_GET_LOCAL + constant 4 + OP_INVOKE(push, 1) */
+    /* nums.push(3) -> OP_GET_LOCAL + constant 3 + OP_ARRAY_PUSH (specialized opcode) */
     TestCompileResult r = compile_source("mut nums: [int] = [1, 2]\nnums.push(3)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    bool has_invoke = false;
+    bool has_array_push = false;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_INVOKE) {
-            TEST_ASSERT_EQUAL_UINT8(1, r.chunk->code[i + 2]);  /* arg_count = 1 */
-            has_invoke = true;
+        if (r.chunk->code[i] == OP_ARRAY_PUSH) {
+            has_array_push = true;
             break;
         }
     }
-    TEST_ASSERT_TRUE(has_invoke);
+    TEST_ASSERT_TRUE(has_array_push);
 }
 
 /* ========== Phase 6 Plan 02: Array checker validation tests ========== */
