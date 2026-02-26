@@ -1555,6 +1555,80 @@ void test_normal_compile_still_pops_expression(void) {
     vm_free(&vm);
 }
 
+/* ========== DPARM-01..05: Default parameters ========== */
+
+void test_default_param_basic(void) {
+    InterpretResult r = run_program(
+        "fn greet(name: str, greeting: str = \"Hello\"):\n"
+        "    bark(f\"{greeting}, {name}\")\n"
+        "greet(\"world\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Hello, world\n", captured_output);
+}
+
+void test_default_param_override(void) {
+    InterpretResult r = run_program(
+        "fn greet(name: str, greeting: str = \"Hello\"):\n"
+        "    bark(f\"{greeting}, {name}\")\n"
+        "greet(\"world\", \"Hi\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Hi, world\n", captured_output);
+}
+
+void test_default_param_multiple(void) {
+    InterpretResult r = run_program(
+        "fn add(a: int, b: int = 10, c: int = 20):\n"
+        "    bark(a + b + c)\n"
+        "add(1)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("31\n", captured_output);
+}
+
+void test_default_param_named(void) {
+    InterpretResult r = run_program(
+        "fn f(a: int, b: int = 10, c: int = 20):\n"
+        "    bark(a + b + c)\n"
+        "f(1, c: 5)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("16\n", captured_output);
+}
+
+void test_default_param_type_error(void) {
+    InterpretResult r = run_program(
+        "fn bad(x: int = \"wrong\"):\n"
+        "    bark(x)\n"
+        "bad()\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_default_param_ordering_error(void) {
+    InterpretResult r = run_program(
+        "fn bad(a: int = 5, b: int):\n"
+        "    bark(a + b)\n"
+        "bad(1, 2)\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_default_param_breed_method(void) {
+    InterpretResult r = run_program(
+        "breed Logger:\n"
+        "    name: str\n"
+        "    trick log(msg: str, level: str = \"INFO\"):\n"
+        "        bark(f\"[{level}] {paw.name}: {msg}\")\n"
+        "let logger: Logger = Logger(name: \"app\")\n"
+        "logger.log(\"started\")\n"
+        "logger.log(\"failed\", \"ERROR\")\n"
+    );
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[INFO] app: started\n[ERROR] app: failed\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1747,6 +1821,15 @@ int main(void) {
 
     /* Regression: OP_INVOKE_LONG (constant pool > 255) */
     RUN_TEST(test_invoke_long_constant_overflow);
+
+    /* DPARM-01..05: Default parameters */
+    RUN_TEST(test_default_param_basic);
+    RUN_TEST(test_default_param_override);
+    RUN_TEST(test_default_param_multiple);
+    RUN_TEST(test_default_param_named);
+    RUN_TEST(test_default_param_type_error);
+    RUN_TEST(test_default_param_ordering_error);
+    RUN_TEST(test_default_param_breed_method);
 
     /* DX-04: REPL / compile_repl */
     RUN_TEST(test_compile_repl_expression_returns_value);

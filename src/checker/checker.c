@@ -116,6 +116,8 @@ typedef struct {
     int name_len;
     PepperType* param_types;   /* Arena-allocated array */
     int param_count;
+    int required_param_count;  /* params without defaults (min args) */
+    bool* has_default;         /* parallel array, has_default[i] = true if param i has a default */
     PepperType return_type;
     bool accepts_any;          /* For bark() built-in */
     int decl_line;
@@ -342,12 +344,29 @@ static void register_function_signature(Checker* c, ASTNode* fn_def) {
         }
     }
 
+    /* Process default parameter info */
+    int default_count = fn_def->fn_def.default_count;
+    int required = param_count - default_count;
+    bool* has_default = NULL;
+    if (param_count > 0) {
+        has_default = arena_new(c->arena, bool, param_count);
+        for (int i = 0; i < param_count; i++) {
+            has_default[i] = (fn_def->fn_def.defaults != NULL &&
+                              fn_def->fn_def.defaults[i] != NULL);
+        }
+    }
+
+    /* Note: default value type validation deferred to check_fn_def (Pass 2)
+     * because check_node is not yet forward-declared at registration time. */
+
     /* Create and store signature */
     FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
     sig->name = name.start;
     sig->name_len = name.length;
     sig->param_types = param_types;
     sig->param_count = param_count;
+    sig->required_param_count = required;
+    sig->has_default = has_default;
     sig->return_type = return_type;
     sig->accepts_any = false;
     sig->decl_line = fn_def->line;
@@ -377,6 +396,8 @@ static void register_builtin_bark(Checker* c) {
     sig->name_len = 4;
     sig->param_types = NULL;
     sig->param_count = 1;
+    sig->required_param_count = 1;
+    sig->has_default = NULL;
     sig->return_type = TYPE_VOID_VAL;
     sig->accepts_any = true;
     sig->decl_line = 0;
@@ -392,6 +413,8 @@ static void register_builtin_input(Checker* c) {
     sig->param_types = arena_new(c->arena, PepperType, 1);
     sig->param_types[0] = TYPE_STR_VAL;
     sig->param_count = 1;
+    sig->required_param_count = 1;
+    sig->has_default = NULL;
     sig->return_type = TYPE_STR_VAL;
     sig->accepts_any = false;
     sig->decl_line = 0;
@@ -970,16 +993,25 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             return TYPE_ERROR_VAL;
         }
 
-        /* Check argument count */
-        if (node->call.arg_count != sig->param_count) {
-            type_error(c, node, "'%.*s.%.*s' expects %d argument(s), got %d",
-                       bi->name_len, bi->name,
-                       method_name.length, method_name.start,
-                       sig->param_count, node->call.arg_count);
+        /* Check argument count -- allow range for defaults */
+        int m_min = sig->required_param_count;
+        int m_max = sig->param_count;
+        if (node->call.arg_count < m_min || node->call.arg_count > m_max) {
+            if (m_min == m_max) {
+                type_error(c, node, "'%.*s.%.*s' expects %d argument(s), got %d",
+                           bi->name_len, bi->name,
+                           method_name.length, method_name.start,
+                           sig->param_count, node->call.arg_count);
+            } else {
+                type_error(c, node, "'%.*s.%.*s' expects %d to %d argument(s), got %d",
+                           bi->name_len, bi->name,
+                           method_name.length, method_name.start,
+                           m_min, m_max, node->call.arg_count);
+            }
             return TYPE_ERROR_VAL;
         }
 
-        /* Check argument types */
+        /* Check argument types (only explicitly provided args) */
         for (int i = 0; i < node->call.arg_count; i++) {
             const PepperType* exp = (sig->param_types != NULL) ? &sig->param_types[i] : NULL;
             PepperType arg_type = check_node(c, node->call.args[i], exp);
@@ -1196,11 +1228,17 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
-    /* Check argument count */
-    if (node->call.arg_count != sig->param_count) {
-        type_error(c, node, "'%.*s' expects %d argument(s), got %d",
-                   fn_name_len, fn_name,
-                   sig->param_count, node->call.arg_count);
+    /* Check argument count -- allow range for defaults */
+    int min_args = sig->required_param_count;
+    int max_args = sig->param_count;
+    if (node->call.arg_count < min_args || node->call.arg_count > max_args) {
+        if (min_args == max_args) {
+            type_error(c, node, "'%.*s' expects %d argument(s), got %d",
+                       fn_name_len, fn_name, sig->param_count, node->call.arg_count);
+        } else {
+            type_error(c, node, "'%.*s' expects %d to %d argument(s), got %d",
+                       fn_name_len, fn_name, min_args, max_args, node->call.arg_count);
+        }
         return TYPE_ERROR_VAL;
     }
 
@@ -1218,7 +1256,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return sig->return_type;
     }
 
-    /* For regular functions: check each argument type */
+    /* For regular functions: check each explicitly provided argument type */
     for (int i = 0; i < node->call.arg_count; i++) {
         const PepperType* expected_arg = (sig->param_types != NULL) ? &sig->param_types[i] : NULL;
         PepperType arg_type = check_node(c, node->call.args[i], expected_arg);
@@ -1273,6 +1311,24 @@ static PepperType check_fn_def(Checker* c, ASTNode* node) {
         sym->decl_line = param->line;
         sym->decl_column = param->column;
         symtable_define(&c->symbols, param_name.start, param_name.length, sym);
+    }
+
+    /* Validate default value types match parameter types */
+    if (node->fn_def.defaults != NULL) {
+        for (int i = 0; i < node->fn_def.param_count; i++) {
+            if (node->fn_def.defaults[i] != NULL) {
+                PepperType ptype = resolve_type(c, node->fn_def.params[i]->param.type_ann);
+                PepperType dtype = check_node(c, node->fn_def.defaults[i], &ptype);
+                if (dtype.kind != TYPE_ERROR && !types_equal(&dtype, &ptype)) {
+                    type_error(c, node->fn_def.defaults[i],
+                               "default value type mismatch: parameter '%.*s' is %s, but default is %s",
+                               node->fn_def.params[i]->param.name.length,
+                               node->fn_def.params[i]->param.name.start,
+                               type_name_full(&ptype),
+                               type_name_full(&dtype));
+                }
+            }
+        }
     }
 
     /* Pass 1: Pre-register nested function signatures so they can be
@@ -1575,11 +1631,25 @@ static void register_breed(Checker* c, ASTNode* node) {
                 }
             }
 
+            /* Process default parameter info for methods */
+            int m_default_count = member->fn_def.default_count;
+            int m_required = param_count - m_default_count;
+            bool* m_has_default = NULL;
+            if (param_count > 0) {
+                m_has_default = arena_new(c->arena, bool, param_count);
+                for (int k = 0; k < param_count; k++) {
+                    m_has_default[k] = (member->fn_def.defaults != NULL &&
+                                        member->fn_def.defaults[k] != NULL);
+                }
+            }
+
             FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
             sig->name = key;
             sig->name_len = key_len;
             sig->param_types = param_types;
             sig->param_count = param_count;
+            sig->required_param_count = m_required;
+            sig->has_default = m_has_default;
             sig->return_type = return_type;
             sig->accepts_any = false;
             sig->decl_line = member->line;
@@ -1628,6 +1698,24 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
                 sym->decl_line = param->line;
                 sym->decl_column = param->column;
                 symtable_define(&c->symbols, param_name.start, param_name.length, sym);
+            }
+
+            /* Validate default value types for method parameters */
+            if (member->fn_def.defaults != NULL) {
+                for (int j = 0; j < member->fn_def.param_count; j++) {
+                    if (member->fn_def.defaults[j] != NULL) {
+                        PepperType ptype = resolve_type(c, member->fn_def.params[j]->param.type_ann);
+                        PepperType dtype = check_node(c, member->fn_def.defaults[j], &ptype);
+                        if (dtype.kind != TYPE_ERROR && !types_equal(&dtype, &ptype)) {
+                            type_error(c, member->fn_def.defaults[j],
+                                       "default value type mismatch: parameter '%.*s' is %s, but default is %s",
+                                       member->fn_def.params[j]->param.name.length,
+                                       member->fn_def.params[j]->param.name.start,
+                                       type_name_full(&ptype),
+                                       type_name_full(&dtype));
+                        }
+                    }
+                }
             }
 
             /* Check body */

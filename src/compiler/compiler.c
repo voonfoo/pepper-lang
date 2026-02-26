@@ -120,6 +120,74 @@ static void free_breed_registry(void) {
     breed_registry = NULL;
 }
 
+/* ---------- Function defaults registry (for call-site default filling) ---------- */
+
+typedef struct FunctionDefaultsInfo {
+    const char* name;
+    int name_len;
+    bool owns_name;         /* If true, name was malloc'd and should be freed */
+    int param_count;
+    int required_count;
+    ASTNode** defaults;     /* Parallel array: NODE_LITERAL or NULL */
+    Token* param_names;     /* Parameter name tokens for named arg resolution */
+    struct FunctionDefaultsInfo* next;
+} FunctionDefaultsInfo;
+
+static FunctionDefaultsInfo* fn_defaults_registry = NULL;
+
+static void register_function_defaults(const char* name, int name_len,
+                                        bool owns_name,
+                                        int param_count, int required_count,
+                                        ASTNode** defaults, Token* param_names) {
+    FunctionDefaultsInfo* info = malloc(sizeof(FunctionDefaultsInfo));
+    info->name = name;
+    info->name_len = name_len;
+    info->owns_name = owns_name;
+    info->param_count = param_count;
+    info->required_count = required_count;
+    info->defaults = defaults;
+    info->param_names = param_names;
+    info->next = fn_defaults_registry;
+    fn_defaults_registry = info;
+}
+
+static FunctionDefaultsInfo* find_function_defaults(const char* name, int name_len) {
+    for (FunctionDefaultsInfo* info = fn_defaults_registry; info != NULL; info = info->next) {
+        if (info->name_len == name_len &&
+            memcmp(info->name, name, (size_t)name_len) == 0) {
+            return info;
+        }
+    }
+    return NULL;
+}
+
+static FunctionDefaultsInfo* find_method_defaults(const char* method_name, int method_name_len) {
+    /* Search for any entry whose key ends with ".methodName" */
+    for (FunctionDefaultsInfo* info = fn_defaults_registry; info != NULL; info = info->next) {
+        /* Check if name contains a dot and the part after is the method name */
+        if (info->name_len > method_name_len + 1) {
+            int dot_pos = info->name_len - method_name_len - 1;
+            if (info->name[dot_pos] == '.' &&
+                memcmp(info->name + dot_pos + 1, method_name, (size_t)method_name_len) == 0) {
+                return info;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void free_fn_defaults_registry(void) {
+    FunctionDefaultsInfo* info = fn_defaults_registry;
+    while (info != NULL) {
+        FunctionDefaultsInfo* next = info->next;
+        if (info->owns_name) free((void*)info->name);
+        free(info->param_names);
+        free(info);
+        info = next;
+    }
+    fn_defaults_registry = NULL;
+}
+
 /* ---------- Forward declarations ---------- */
 
 static void emit_node(Compiler* c, ASTNode* node);
@@ -946,6 +1014,19 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
         emit_byte(c, child.upvalues[i].index, line, col);
     }
 
+    /* Register defaults for call-site filling */
+    if (node->fn_def.default_count > 0) {
+        Token* pnames = malloc(sizeof(Token) * (size_t)node->fn_def.param_count);
+        for (int i = 0; i < node->fn_def.param_count; i++) {
+            pnames[i] = node->fn_def.params[i]->param.name;
+        }
+        register_function_defaults(node->fn_def.name.start, node->fn_def.name.length,
+                                    false,  /* name points to source, not owned */
+                                    node->fn_def.param_count,
+                                    node->fn_def.param_count - node->fn_def.default_count,
+                                    node->fn_def.defaults, pnames);
+    }
+
     /* Add the function name as a local variable in the parent scope */
     add_local(c, node->fn_def.name, false);
 }
@@ -1062,6 +1143,27 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
             emit_byte(c, child.upvalues[j].index, line, col);
         }
 
+        /* Register defaults for breed method (keyed as "BreedName.methodName") */
+        if (member->fn_def.default_count > 0) {
+            int key_len = node->breed_def.name.length + 1 + member->fn_def.name.length;
+            char* method_key = malloc((size_t)(key_len + 1));
+            memcpy(method_key, node->breed_def.name.start, (size_t)node->breed_def.name.length);
+            method_key[node->breed_def.name.length] = '.';
+            memcpy(method_key + node->breed_def.name.length + 1,
+                   member->fn_def.name.start, (size_t)member->fn_def.name.length);
+            method_key[key_len] = '\0';
+
+            Token* mpnames = malloc(sizeof(Token) * (size_t)member->fn_def.param_count);
+            for (int j = 0; j < member->fn_def.param_count; j++) {
+                mpnames[j] = member->fn_def.params[j]->param.name;
+            }
+            register_function_defaults(method_key, key_len,
+                                        true,  /* method_key was malloc'd, owns_name */
+                                        member->fn_def.param_count,
+                                        member->fn_def.param_count - member->fn_def.default_count,
+                                        member->fn_def.defaults, mpnames);
+        }
+
         /* Emit OP_METHOD with method name constant */
         ObjString* method_name = copy_string(member->fn_def.name.start,
                                               member->fn_def.name.length);
@@ -1141,14 +1243,31 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     /* Emit the receiver object */
     emit_node(c, member_node->member.object);
 
-    /* Emit each argument */
-    for (int i = 0; i < node->call.arg_count; i++) {
-        emit_node(c, node->call.args[i]);
+    /* Check for method defaults that need filling */
+    Token mname = member_node->member.name;
+    FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
+
+    int emit_arg_count = node->call.arg_count;
+
+    if (fd != NULL && node->call.arg_count < fd->param_count) {
+        /* Fill defaults for method call: emit explicit args then defaults */
+        for (int i = 0; i < node->call.arg_count; i++) {
+            emit_node(c, node->call.args[i]);
+        }
+        /* Fill remaining slots with defaults */
+        for (int i = node->call.arg_count; i < fd->param_count; i++) {
+            emit_node(c, fd->defaults[i]);
+        }
+        emit_arg_count = fd->param_count;
+    } else {
+        /* Emit each argument normally */
+        for (int i = 0; i < node->call.arg_count; i++) {
+            emit_node(c, node->call.args[i]);
+        }
     }
 
     /* Emit OP_INVOKE with method name as constant and arg count */
-    Token method_name = member_node->member.name;
-    ObjString* name_str = copy_string(method_name.start, method_name.length);
+    ObjString* name_str = copy_string(mname.start, mname.length);
     int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
 
     if (name_idx <= UINT8_MAX) {
@@ -1159,7 +1278,7 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
         emit_byte(c, (uint8_t)((name_idx >> 8) & 0xFF), line, col);
         emit_byte(c, (uint8_t)(name_idx & 0xFF), line, col);
     }
-    emit_byte(c, (uint8_t)node->call.arg_count, line, col);
+    emit_byte(c, (uint8_t)emit_arg_count, line, col);
 }
 
 /* ---------- Array literal compilation ---------- */
@@ -1224,13 +1343,68 @@ static void emit_call(Compiler* c, ASTNode* node) {
      * to match field declaration order. */
     emit_node(c, node->call.callee);
 
-    if (node->call.arg_names != NULL && node->call.arg_count > 0) {
-        /* Named argument call (breed construction).
-         * Look up field declaration order and emit args in that order. */
-        Token callee_name = {0};
-        if (node->call.callee->type == NODE_IDENTIFIER) {
-            callee_name = node->call.callee->identifier.name;
+    /* Check if callee has defaults that need filling */
+    Token callee_name = {0};
+    if (node->call.callee->type == NODE_IDENTIFIER) {
+        callee_name = node->call.callee->identifier.name;
+    }
+
+    FunctionDefaultsInfo* fd = NULL;
+    if (callee_name.start != NULL) {
+        fd = find_function_defaults(callee_name.start, callee_name.length);
+    }
+
+    if (fd != NULL && (node->call.arg_count < fd->param_count ||
+                       node->call.arg_names != NULL)) {
+        /* Call-site default filling: build full argument list in parameter order.
+         * Fill positional args left-to-right, named args by matching param names,
+         * then fill remaining empty slots with defaults. */
+        bool slot_filled[256] = {0};
+        ASTNode* slot_args[256] = {0};
+
+        /* Fill positional args */
+        int positional_count = 0;
+        for (int i = 0; i < node->call.arg_count; i++) {
+            if (node->call.arg_names == NULL || node->call.arg_names[i].start == NULL) {
+                slot_args[positional_count] = node->call.args[i];
+                slot_filled[positional_count] = true;
+                positional_count++;
+            }
         }
+
+        /* Fill named args */
+        if (node->call.arg_names != NULL) {
+            for (int i = 0; i < node->call.arg_count; i++) {
+                if (node->call.arg_names[i].start != NULL) {
+                    /* Find matching param by name */
+                    for (int p = 0; p < fd->param_count; p++) {
+                        if (fd->param_names[p].length == node->call.arg_names[i].length &&
+                            memcmp(fd->param_names[p].start, node->call.arg_names[i].start,
+                                   (size_t)node->call.arg_names[i].length) == 0) {
+                            slot_args[p] = node->call.args[i];
+                            slot_filled[p] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Emit all slots in order: explicit arg or default literal */
+        for (int i = 0; i < fd->param_count; i++) {
+            if (slot_filled[i]) {
+                emit_node(c, slot_args[i]);
+            } else {
+                /* Emit the default literal as a constant */
+                emit_node(c, fd->defaults[i]);
+            }
+        }
+
+        /* OP_CALL with full param count to maintain arg_count == arity invariant */
+        emit_bytes(c, OP_CALL, (uint8_t)fd->param_count, node->line, node->column);
+    } else if (node->call.arg_names != NULL && node->call.arg_count > 0) {
+        /* Named argument call (breed construction) -- no defaults.
+         * Look up field declaration order and emit args in that order. */
         BreedFieldInfo* info = NULL;
         if (callee_name.start != NULL) {
             info = find_breed_fields(callee_name.start, callee_name.length);
@@ -1262,12 +1436,13 @@ static void emit_call(Compiler* c, ASTNode* node) {
                 emit_node(c, node->call.args[i]);
             }
         }
+        emit_bytes(c, OP_CALL, (uint8_t)node->call.arg_count, node->line, node->column);
     } else {
         for (int i = 0; i < node->call.arg_count; i++) {
             emit_node(c, node->call.args[i]);
         }
+        emit_bytes(c, OP_CALL, (uint8_t)node->call.arg_count, node->line, node->column);
     }
-    emit_bytes(c, OP_CALL, (uint8_t)node->call.arg_count, node->line, node->column);
 }
 
 /* ---------- Statement compilation ---------- */
@@ -1462,8 +1637,9 @@ CompileResult compile(ASTNode* program, const char* source) {
     compiler_repl_mode = false;
     emit_node(&compiler, program);
 
-    /* Clean up breed field registry */
+    /* Clean up registries */
     free_breed_registry();
+    free_fn_defaults_registry();
 
     CompileResult result;
     result.had_error = compiler.had_error;
@@ -1482,8 +1658,9 @@ CompileResult compile_repl(ASTNode* program, const char* source) {
     emit_node(&compiler, program);
     compiler_repl_mode = false;
 
-    /* Clean up breed field registry */
+    /* Clean up registries */
     free_breed_registry();
+    free_fn_defaults_registry();
 
     CompileResult result;
     result.had_error = compiler.had_error;
