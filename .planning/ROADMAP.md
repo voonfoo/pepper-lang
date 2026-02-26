@@ -30,7 +30,7 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
 - [x] **Phase 9: Dictionaries + Sets** — Full dict and set types with literal syntax, all methods, type checking, and opcodes (completed 2026-02-26)
 - [x] **Phase 10: Tuples** — Immutable heterogeneous collections with destructuring, hashability, and structural equality (completed 2026-02-26)
 - [x] **Phase 11: Matrices** — 2D numeric arrays with arithmetic, transpose, and dimension queries (completed 2026-02-26)
-- [ ] **Phase 12: Breed Inheritance** — Single inheritance with copy-down method dispatch, field inheritance, override, and super
+- [x] **Phase 12: Breed Inheritance** — Single inheritance with copy-down method dispatch, field inheritance, override, and super (completed 2026-02-26)
 - [ ] **Phase 13: Pattern Matching** — Extended sniff with case arms for value, type, wildcard, binding, and guard patterns
 
 ## Phase Details
@@ -110,11 +110,11 @@ Plans:
   3. Inside an overriding Dog trick, user can call `super.speak()` to invoke the Animal version and get the Animal's output
   4. User can write `let a: Animal = Dog(...)` — the assignment is accepted by the type checker; calling a shared trick on `a` dispatches to Dog's implementation at runtime
   5. Defining a breed that extends a non-existent breed, or a cycle (A extends B, B extends A), is rejected by the type checker with a clear error
-**Plans**: TBD
+**Plans**: 2/2 Complete
 
 Plans:
-- [ ] 12-01: TBD
-- [ ] 12-02: TBD
+- [x] 12-01: Checker infrastructure -- lexer keywords, parser AST, checker validation (types_assignable, override, super, cycles) (Wave 1)
+- [x] 12-02: Compiler/VM -- OP_INHERIT copy-down, OP_SUPER_INVOKE, merged field emission, super call compilation (Wave 2)
 
 ### Phase 13: Pattern Matching
 **Goal**: Users can write multi-arm sniff expressions that match on values, types, wildcards, and guard conditions — binding matched values to variables
@@ -147,5 +147,5 @@ Plans:
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
 | 11. Matrices | 3/3 | Complete    | 2026-02-26 | - |
-| 12. Breed Inheritance | 1/2 | In Progress|  | - |
+| 12. Breed Inheritance | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |

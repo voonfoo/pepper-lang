@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Language Completeness
 status: in-progress
-last_updated: "2026-02-26T07:11:06Z"
+last_updated: "2026-02-26T07:24:30Z"
 progress:
   total_phases: 5
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 14
-  completed_plans: 13
+  completed_plans: 14
 ---
 
 # Project State
@@ -23,18 +23,18 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 12 of 13 (Breed Inheritance)
-Plan: 1 of 2 in current phase (12-01 complete)
-Status: Phase 12 In Progress
-Last activity: 2026-02-26 — Plan 12-01 completed (lexer/parser/checker inheritance infrastructure)
+Plan: 2 of 2 in current phase (12-02 complete)
+Status: Phase 12 Complete
+Last activity: 2026-02-26 — Plan 12-02 completed (compiler/VM inheritance with copy-down dispatch)
 
-Progress: [#########-] 93% (v1.1)
+Progress: [##########] 100% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 13
-- Average duration: 7min
-- Total execution time: 95min
+- Total plans completed: 14
+- Average duration: 8min
+- Total execution time: 105min
 
 **By Phase:**
 
@@ -44,7 +44,7 @@ Progress: [#########-] 93% (v1.1)
 | 09 | 3 | 30min | 10min |
 | 10 | 2 | 15min | 8min |
 | 11 | 3 | 21min | 7min |
-| 12 | 1 | 1min | 1min |
+| 12 | 2 | 11min | 6min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -60,6 +60,7 @@ Progress: [#########-] 93% (v1.1)
 - 11-02: 5min (2 tasks, 3 files)
 - 11-03: 6min (2 tasks, 3 files)
 - 12-01: 1min (2 tasks, 7 files)
+- 12-02: 10min (2 tasks, 6 files)
 
 *Updated after each plan completion*
 
@@ -104,6 +105,8 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 12]: types_assignable walks full parent chain for breed subtype assignment; types_equal unchanged for override signature matching
 - [Phase 12]: BreedInfo merges parent fields first then child fields; inherited method signatures copied to child prefix in functions table
 - [Phase 12]: super resolves to parent breed type in check_identifier; super.method() validated in check_call before general method dispatch
+- [Phase 12]: OP_INHERIT stack protocol: [child, parent(top)], pops parent, leaves child; copy-down before child OP_METHOD calls
+- [Phase 12]: ObjClass.superclass reference counted via obj_retain/obj_release in obj_free; emission order: OP_CLASS -> push parent -> OP_INHERIT -> add_local -> methods
 
 ### Pending Todos
 
@@ -116,5 +119,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 12-01-PLAN.md
+Stopped at: Completed 12-02-PLAN.md (Phase 12 complete)
 Resume file: None
