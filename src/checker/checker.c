@@ -212,12 +212,14 @@ static void symtable_init(SymbolTable* st) {
     st->scope_count = 0;
     st->scope_capacity = 8;
     st->scopes = calloc((size_t)st->scope_capacity, sizeof(Table));
+    if (st->scopes == NULL) return;
 }
 
 static void symtable_push_scope(SymbolTable* st) {
     if (st->scope_count >= st->scope_capacity) {
         int new_cap = st->scope_capacity * 2;
         Table* new_scopes = calloc((size_t)new_cap, sizeof(Table));
+        if (new_scopes == NULL) return;
         memcpy(new_scopes, st->scopes, (size_t)st->scope_count * sizeof(Table));
         free(st->scopes);
         st->scopes = new_scopes;

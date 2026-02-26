@@ -16,6 +16,10 @@
 #include <stdint.h>
 #include <inttypes.h>
 
+#define MAX_TUPLE_ELEMENTS  256
+#define MAX_IMPORT_NAMES    256
+#define PATH_BUF_SIZE      1024
+
 /* Forward declarations for method dispatch. */
 static void runtime_error(VM* vm, const char* format, ...);
 static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint8_t arg_count);
@@ -431,12 +435,12 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(dict->key_type);
-        for (int i = 0; i < dict->table.capacity; i++) {
-            ValueEntry* entry = &dict->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                value_retain(entry->key);
-                ARRAY_PUSH(arr->elements, Value, entry->key);
-            }
+        int found = 0;
+        ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&dict->table, entry) {
+            value_retain(entry->key);
+            ARRAY_PUSH(arr->elements, Value, entry->key);
+            if (++found == dict->table.count) break;
         }
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(arr));
@@ -450,12 +454,12 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(dict->value_type);
-        for (int i = 0; i < dict->table.capacity; i++) {
-            ValueEntry* entry = &dict->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                value_retain(entry->value);
-                ARRAY_PUSH(arr->elements, Value, entry->value);
-            }
+        int found = 0;
+        ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&dict->table, entry) {
+            value_retain(entry->value);
+            ARRAY_PUSH(arr->elements, Value, entry->value);
+            if (++found == dict->table.count) break;
         }
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(arr));
@@ -476,29 +480,27 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
         ObjDict* result = new_dict(dict->key_type, dict->value_type);
 
         /* Copy all from self */
-        for (int i = 0; i < dict->table.capacity; i++) {
-            ValueEntry* entry = &dict->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                value_retain(entry->key);
-                value_retain(entry->value);
-                value_table_set(&result->table, entry->key, entry->value);
-            }
-        }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&dict->table, entry) {
+            value_retain(entry->key);
+            value_retain(entry->value);
+            value_table_set(&result->table, entry->key, entry->value);
+            if (++found == dict->table.count) break;
+        }}
         /* Overwrite with entries from other */
-        for (int i = 0; i < other->table.capacity; i++) {
-            ValueEntry* entry = &other->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                Value old_val;
-                bool had = value_table_get(&result->table, entry->key, &old_val);
-                value_retain(entry->key);
-                value_retain(entry->value);
-                value_table_set(&result->table, entry->key, entry->value);
-                if (had) {
-                    value_release(entry->key);  /* Duplicate key, release extra retain */
-                    value_release(old_val);
-                }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&other->table, entry) {
+            Value old_val;
+            bool had = value_table_get(&result->table, entry->key, &old_val);
+            value_retain(entry->key);
+            value_retain(entry->value);
+            value_table_set(&result->table, entry->key, entry->value);
+            if (had) {
+                value_release(entry->key);  /* Duplicate key, release extra retain */
+                value_release(old_val);
             }
-        }
+            if (++found == other->table.count) break;
+        }}
 
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(result));
@@ -565,7 +567,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* union(other) -> set[T] */
-    if (method_name->length == 5 && memcmp(method_name->chars, "union", 5) == 0) {
+    if (method_name == vm->str_union) {
         CHECK_ARGS(vm, "union", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
@@ -576,23 +578,21 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         ObjSet* result = new_set(set->element_type);
 
         /* Add all from self */
-        for (int i = 0; i < set->table.capacity; i++) {
-            ValueEntry* entry = &set->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                value_retain(entry->key);
-                value_table_set(&result->table, entry->key, BOOL_VAL(true));
-            }
-        }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&set->table, entry) {
+            value_retain(entry->key);
+            value_table_set(&result->table, entry->key, BOOL_VAL(true));
+            if (++found == set->table.count) break;
+        }}
         /* Add all from other (duplicates are no-ops for the table) */
-        for (int i = 0; i < other->table.capacity; i++) {
-            ValueEntry* entry = &other->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                bool is_new = value_table_set(&result->table, entry->key, BOOL_VAL(true));
-                if (is_new) {
-                    value_retain(entry->key);
-                }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&other->table, entry) {
+            bool is_new = value_table_set(&result->table, entry->key, BOOL_VAL(true));
+            if (is_new) {
+                value_retain(entry->key);
             }
-        }
+            if (++found == other->table.count) break;
+        }}
 
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(result));
@@ -600,7 +600,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* intersect(other) -> set[T] */
-    if (method_name->length == 9 && memcmp(method_name->chars, "intersect", 9) == 0) {
+    if (method_name == vm->str_intersect) {
         CHECK_ARGS(vm, "intersect", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
@@ -611,15 +611,14 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         ObjSet* result = new_set(set->element_type);
 
         /* Only add elements from self that also exist in other */
-        for (int i = 0; i < set->table.capacity; i++) {
-            ValueEntry* entry = &set->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                if (value_table_get(&other->table, entry->key, NULL)) {
-                    value_retain(entry->key);
-                    value_table_set(&result->table, entry->key, BOOL_VAL(true));
-                }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&set->table, entry) {
+            if (value_table_get(&other->table, entry->key, NULL)) {
+                value_retain(entry->key);
+                value_table_set(&result->table, entry->key, BOOL_VAL(true));
             }
-        }
+            if (++found == set->table.count) break;
+        }}
 
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(result));
@@ -627,7 +626,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     }
 
     /* diff(other) -> set[T] */
-    if (method_name->length == 4 && memcmp(method_name->chars, "diff", 4) == 0) {
+    if (method_name == vm->str_diff) {
         CHECK_ARGS(vm, "diff", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
@@ -638,15 +637,14 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         ObjSet* result = new_set(set->element_type);
 
         /* Only add elements from self that do NOT exist in other */
-        for (int i = 0; i < set->table.capacity; i++) {
-            ValueEntry* entry = &set->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                if (!value_table_get(&other->table, entry->key, NULL)) {
-                    value_retain(entry->key);
-                    value_table_set(&result->table, entry->key, BOOL_VAL(true));
-                }
+        { int found = 0; ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&set->table, entry) {
+            if (!value_table_get(&other->table, entry->key, NULL)) {
+                value_retain(entry->key);
+                value_table_set(&result->table, entry->key, BOOL_VAL(true));
             }
-        }
+            if (++found == set->table.count) break;
+        }}
 
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(result));
@@ -660,12 +658,12 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(set->element_type);
-        for (int i = 0; i < set->table.capacity; i++) {
-            ValueEntry* entry = &set->table.entries[i];
-            if (entry->is_occupied && !entry->is_tombstone) {
-                value_retain(entry->key);
-                ARRAY_PUSH(arr->elements, Value, entry->key);
-            }
+        int found = 0;
+        ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&set->table, entry) {
+            value_retain(entry->key);
+            ARRAY_PUSH(arr->elements, Value, entry->key);
+            if (++found == set->table.count) break;
         }
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(arr));
@@ -752,7 +750,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     ObjMatrix* matrix = AS_MATRIX(receiver);
 
     /* get(row, col) -> float */
-    if (method_name->length == 3 && memcmp(method_name->chars, "get", 3) == 0) {
+    if (method_name == vm->str_get) {
         if (arg_count != 2) {
             runtime_error(vm, "Ruh-roh! get() takes exactly 2 arguments (row, col), pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -777,7 +775,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* set(row, col, value) -> void */
-    if (method_name->length == 3 && memcmp(method_name->chars, "set", 3) == 0) {
+    if (method_name == vm->str_set_method) {
         if (arg_count != 3) {
             runtime_error(vm, "Ruh-roh! set() takes exactly 3 arguments (row, col, value), pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -812,7 +810,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* rows() -> int */
-    if (method_name->length == 4 && memcmp(method_name->chars, "rows", 4) == 0) {
+    if (method_name == vm->str_rows) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! rows() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -823,7 +821,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* cols() -> int */
-    if (method_name->length == 4 && memcmp(method_name->chars, "cols", 4) == 0) {
+    if (method_name == vm->str_cols) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! cols() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -834,7 +832,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* transpose() -> new matrix */
-    if (method_name->length == 9 && memcmp(method_name->chars, "transpose", 9) == 0) {
+    if (method_name == vm->str_transpose) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! transpose() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -851,7 +849,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* dot(other) -> matrix multiplication */
-    if (method_name->length == 3 && memcmp(method_name->chars, "dot", 3) == 0) {
+    if (method_name == vm->str_dot) {
         if (arg_count != 1) {
             runtime_error(vm, "Ruh-roh! dot() takes exactly 1 argument, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -885,7 +883,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* trace() -> float (sum of diagonal, square matrices only) */
-    if (method_name->length == 5 && memcmp(method_name->chars, "trace", 5) == 0) {
+    if (method_name == vm->str_trace) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! trace() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -905,7 +903,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     }
 
     /* determinant() -> float (square matrices, max 10x10) */
-    if (method_name->length == 11 && memcmp(method_name->chars, "determinant", 11) == 0) {
+    if (method_name == vm->str_determinant) {
         if (arg_count != 0) {
             runtime_error(vm, "Ruh-roh! determinant() takes no arguments, pup!");
             return INTERPRET_RUNTIME_ERROR;
@@ -1043,6 +1041,16 @@ static InterpretResult run(VM* vm) {
         vm->str_slice    = copy_string("slice", 5);
         vm->str_split    = copy_string("split", 5);
         vm->str_merge    = copy_string("merge", 5);
+        vm->str_union       = copy_string("union", 5);
+        vm->str_intersect   = copy_string("intersect", 9);
+        vm->str_diff        = copy_string("diff", 4);
+        vm->str_rows        = copy_string("rows", 4);
+        vm->str_cols        = copy_string("cols", 4);
+        vm->str_transpose   = copy_string("transpose", 9);
+        vm->str_dot         = copy_string("dot", 3);
+        vm->str_trace       = copy_string("trace", 5);
+        vm->str_determinant = copy_string("determinant", 11);
+        vm->str_set_method  = copy_string("set", 3);
     }
 
 #define READ_BYTE() (*frame->ip++)
@@ -1647,6 +1655,25 @@ static void* dispatch_table[] = {
                     }
                 }
 
+                /* Fast path: .length() for string, dict, set, tuple */
+                if (method_name == vm->str_length && arg_count == 0 && IS_OBJ(receiver)) {
+                    ObjType otype = AS_OBJ(receiver)->type;
+                    if (otype == OBJ_STRING) {
+                        ObjString* s = AS_STRING(receiver);
+                        vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(s->chars, s->length));
+                        DISPATCH();
+                    } else if (otype == OBJ_DICT) {
+                        vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
+                        DISPATCH();
+                    } else if (otype == OBJ_SET) {
+                        vm->stack_top[-1] = INT_VAL(AS_SET(receiver)->table.count);
+                        DISPATCH();
+                    } else if (otype == OBJ_TUPLE) {
+                        vm->stack_top[-1] = INT_VAL(AS_TUPLE(receiver)->count);
+                        DISPATCH();
+                    }
+                }
+
                 /* Primitive types have no methods */
                 if (!IS_OBJ(receiver)) {
                     runtime_error(vm, "Ruh-roh! Type '%s' has no methods, pup!",
@@ -2176,7 +2203,7 @@ static void* dispatch_table[] = {
             CASE(OP_TUPLE_NEW): {
                 uint8_t count = READ_BYTE();
                 /* Stack has: [elem0, elem1, ..., elemN-1] with elemN-1 on top */
-                Value temp[256];  /* Max tuple size = 255 (uint8_t operand) */
+                Value temp[MAX_TUPLE_ELEMENTS];  /* Max tuple size = 255 (uint8_t operand) */
                 for (int i = count - 1; i >= 0; i--) {
                     temp[i] = PEEK(count - 1 - i);
                 }
@@ -2302,7 +2329,7 @@ static void* dispatch_table[] = {
                 ObjString* path_str = AS_STRING(path_val);
 
                 /* Read name constants */
-                const char* import_names[256];
+                const char* import_names[MAX_IMPORT_NAMES];
                 for (int i = 0; i < import_name_count; i++) {
                     uint8_t name_idx = READ_BYTE();
                     Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
@@ -2491,7 +2518,7 @@ static bool resolve_module_path(const char* importer_path, const char* module_pa
  * try appending .poodle.
  * Returns the resolved path (static buffer) or NULL. */
 static const char* try_open_module_file(const char* path) {
-    static char path_buf[1024];
+    static char path_buf[PATH_BUF_SIZE];
 
     /* Try as-is first */
     FILE* f = NULL;
@@ -2541,7 +2568,7 @@ static const char* try_open_module_file(const char* path) {
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
                                         const char* module_path_raw,
                                         const char** names, int name_count) {
-    char resolved[1024];
+    char resolved[PATH_BUF_SIZE];
 
     /* Resolve relative path */
     if (!resolve_module_path(importer_path, module_path_raw, resolved, (int)sizeof(resolved))) {
@@ -2756,6 +2783,16 @@ void vm_init(VM* vm) {
     vm->str_slice = NULL;
     vm->str_split = NULL;
     vm->str_merge = NULL;
+    vm->str_union = NULL;
+    vm->str_intersect = NULL;
+    vm->str_diff = NULL;
+    vm->str_rows = NULL;
+    vm->str_cols = NULL;
+    vm->str_transpose = NULL;
+    vm->str_dot = NULL;
+    vm->str_trace = NULL;
+    vm->str_determinant = NULL;
+    vm->str_set_method = NULL;
 }
 
 void vm_free(VM* vm) {

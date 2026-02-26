@@ -18,6 +18,12 @@ typedef struct {
     int capacity;   /* Power-of-2 allocated slots */
 } ValueTable;
 
+/* Iterate over live (non-tombstone) entries in a ValueTable. */
+#define VALUE_TABLE_FOREACH(table, entry_var)                      \
+    for (int _vt_i = 0; _vt_i < (table)->capacity; _vt_i++)       \
+        if (((entry_var) = &(table)->entries[_vt_i]),              \
+            (entry_var)->is_occupied && !(entry_var)->is_tombstone)
+
 void value_table_init(ValueTable* table);
 void value_table_free(ValueTable* table);
 

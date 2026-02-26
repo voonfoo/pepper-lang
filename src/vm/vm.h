@@ -63,6 +63,16 @@ typedef struct VM {
     ObjString* str_slice;
     ObjString* str_split;
     ObjString* str_merge;
+    ObjString* str_union;
+    ObjString* str_intersect;
+    ObjString* str_diff;
+    ObjString* str_rows;
+    ObjString* str_cols;
+    ObjString* str_transpose;
+    ObjString* str_dot;
+    ObjString* str_trace;
+    ObjString* str_determinant;
+    ObjString* str_set_method;  /* "set" for matrix.set() — avoids shadowing set type */
 
     /* REPL support: last script return value (set on OP_RETURN from top-level) */
     Value last_result;
