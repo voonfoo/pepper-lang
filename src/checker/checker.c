@@ -638,6 +638,7 @@ static FunctionSignature* lookup_function(Checker* c, const char* name,
 /* ---------- Forward declarations for check functions ---------- */
 
 static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected);
+static PepperType check_dig(Checker* c, ASTNode* node);
 
 /* ---------- all_paths_return analysis ---------- */
 
@@ -2243,6 +2244,256 @@ static PepperType check_if(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
+/* ---------- Dig/bone pattern matching type checking ---------- */
+
+static PepperType check_dig(Checker* c, ASTNode* node) {
+    /* 1. Check the subject expression */
+    PepperType subject_type = check_node(c, node->dig_stmt.subject, NULL);
+    if (subject_type.kind == TYPE_ERROR) {
+        return TYPE_VOID_VAL;  /* Don't cascade errors */
+    }
+
+    int bone_count = node->dig_stmt.bone_count;
+
+    /* 2. Enforce one pattern kind per dig (wildcards are compatible with any kind) */
+    if (bone_count > 0) {
+        BonePatternKind dominant_kind = node->dig_stmt.bone_kinds[0];
+        /* Find first non-wildcard to determine dominant kind */
+        if (dominant_kind == BONE_WILDCARD) {
+            for (int i = 1; i < bone_count; i++) {
+                if (node->dig_stmt.bone_kinds[i] != BONE_WILDCARD) {
+                    dominant_kind = node->dig_stmt.bone_kinds[i];
+                    break;
+                }
+            }
+        }
+
+        for (int i = 0; i < bone_count; i++) {
+            BonePatternKind kind = node->dig_stmt.bone_kinds[i];
+            if (kind == BONE_WILDCARD) continue;  /* Wildcards always OK */
+            if (kind != dominant_kind) {
+                type_error(c, node, "all bone arms in a dig must use the same pattern kind -- cannot mix %s with %s, pup!",
+                    kind == BONE_VALUE ? "value patterns" :
+                    kind == BONE_TYPE ? "type patterns" : "binding patterns",
+                    dominant_kind == BONE_VALUE ? "value patterns" :
+                    dominant_kind == BONE_TYPE ? "type patterns" : "binding patterns");
+                break;
+            }
+        }
+    }
+
+    /* 3. Validate each bone arm */
+    for (int i = 0; i < bone_count; i++) {
+        BonePatternKind kind = node->dig_stmt.bone_kinds[i];
+
+        switch (kind) {
+            case BONE_VALUE: {
+                /* Type-check each value literal and verify it matches subject type */
+                for (int v = 0; v < node->dig_stmt.bone_value_counts[i]; v++) {
+                    ASTNode* val_node = node->dig_stmt.bone_values[i][v];
+                    PepperType val_type = check_node(c, val_node, NULL);
+
+                    if (val_type.kind != TYPE_ERROR &&
+                        !types_equal(&subject_type, &val_type)) {
+                        type_error(c, val_node,
+                            "bone value type mismatch: dig subject is %s but bone value is %s, pup!",
+                            type_name(subject_type.kind),
+                            type_name(val_type.kind));
+                    }
+
+                    /* Duplicate literal detection: check against earlier arms */
+                    for (int prev_arm = 0; prev_arm < i; prev_arm++) {
+                        if (node->dig_stmt.bone_kinds[prev_arm] != BONE_VALUE) continue;
+                        for (int pv = 0; pv < node->dig_stmt.bone_value_counts[prev_arm]; pv++) {
+                            ASTNode* prev_val = node->dig_stmt.bone_values[prev_arm][pv];
+                            /* Compare literal tokens */
+                            if (val_node->type == NODE_LITERAL && prev_val->type == NODE_LITERAL) {
+                                Token a = val_node->literal.value;
+                                Token b = prev_val->literal.value;
+                                if (a.type == b.type && a.length == b.length &&
+                                    memcmp(a.start, b.start, (size_t)a.length) == 0) {
+                                    type_error(c, val_node,
+                                        "duplicate bone value '%.*s' -- already matched in an earlier arm, pup!",
+                                        a.length, a.start);
+                                }
+                            }
+                            /* For unary minus (negative numbers), compare the operand */
+                            if (val_node->type == NODE_UNARY && prev_val->type == NODE_UNARY &&
+                                val_node->unary.op == TOKEN_MINUS && prev_val->unary.op == TOKEN_MINUS) {
+                                ASTNode* a_inner = val_node->unary.operand;
+                                ASTNode* b_inner = prev_val->unary.operand;
+                                if (a_inner->type == NODE_LITERAL && b_inner->type == NODE_LITERAL) {
+                                    Token a = a_inner->literal.value;
+                                    Token b = b_inner->literal.value;
+                                    if (a.type == b.type && a.length == b.length &&
+                                        memcmp(a.start, b.start, (size_t)a.length) == 0) {
+                                        type_error(c, val_node,
+                                            "duplicate bone value '-%.*s' -- already matched in an earlier arm, pup!",
+                                            a.length, a.start);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    /* Also check within the same multi-value arm */
+                    for (int pv = 0; pv < v; pv++) {
+                        ASTNode* prev_val = node->dig_stmt.bone_values[i][pv];
+                        if (val_node->type == NODE_LITERAL && prev_val->type == NODE_LITERAL) {
+                            Token a = val_node->literal.value;
+                            Token b = prev_val->literal.value;
+                            if (a.type == b.type && a.length == b.length &&
+                                memcmp(a.start, b.start, (size_t)a.length) == 0) {
+                                type_error(c, val_node,
+                                    "duplicate bone value '%.*s' in multi-value arm, pup!",
+                                    a.length, a.start);
+                            }
+                        }
+                    }
+                }
+
+                /* Check arm body in its own scope */
+                symtable_push_scope(&c->symbols);
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
+
+            case BONE_TYPE: {
+                /* Validate type name exists */
+                Token type_tok = node->dig_stmt.bone_type_names[i];
+                bool valid_type = false;
+                bool is_breed = false;
+                BreedInfo* type_bi = NULL;
+
+                if (type_tok.type == TOKEN_INT_TYPE) { valid_type = true; }
+                else if (type_tok.type == TOKEN_FLOAT_TYPE) { valid_type = true; }
+                else if (type_tok.type == TOKEN_STR_TYPE) { valid_type = true; }
+                else if (type_tok.type == TOKEN_BOOL_TYPE) { valid_type = true; }
+                else {
+                    /* Check if it's a registered breed */
+                    type_bi = (BreedInfo*)table_get(&c->breeds, type_tok.start, type_tok.length);
+                    if (type_bi != NULL) {
+                        valid_type = true;
+                        is_breed = true;
+                    }
+                }
+
+                if (!valid_type) {
+                    type_error(c, node,
+                        "unknown type '%.*s' in bone is pattern, pup!",
+                        type_tok.length, type_tok.start);
+                }
+
+                /* Unreachable type detection: check if any earlier type arm is an ancestor */
+                for (int prev = 0; prev < i; prev++) {
+                    if (node->dig_stmt.bone_kinds[prev] != BONE_TYPE) continue;
+                    Token prev_tok = node->dig_stmt.bone_type_names[prev];
+
+                    /* Check if prev_tok's type is an ancestor of type_tok */
+                    if (is_breed && type_bi != NULL) {
+                        BreedInfo* ancestor = type_bi->parent;
+                        while (ancestor != NULL) {
+                            if (ancestor->name_len == prev_tok.length &&
+                                memcmp(ancestor->name, prev_tok.start, (size_t)prev_tok.length) == 0) {
+                                type_error(c, node,
+                                    "bone is %.*s is unreachable -- earlier arm 'bone is %.*s' already matches all %.*s instances (parent type before child type), pup!",
+                                    type_tok.length, type_tok.start,
+                                    prev_tok.length, prev_tok.start,
+                                    type_tok.length, type_tok.start);
+                                break;
+                            }
+                            ancestor = ancestor->parent;
+                        }
+                    }
+                    /* Check for exact duplicate type */
+                    if (type_tok.length == prev_tok.length &&
+                        memcmp(type_tok.start, prev_tok.start, (size_t)type_tok.length) == 0) {
+                        type_error(c, node,
+                            "duplicate type '%.*s' in bone is pattern -- already matched in an earlier arm, pup!",
+                            type_tok.length, type_tok.start);
+                    }
+                }
+
+                /* Check arm body with optional type binding */
+                symtable_push_scope(&c->symbols);
+                Token binding = node->dig_stmt.bone_binding_names[i];
+                if (binding.length > 0) {
+                    /* Resolve the type for the binding */
+                    PepperType bind_type = subject_type;
+                    if (valid_type) {
+                        if (is_breed && type_bi != NULL) {
+                            bind_type.kind = TYPE_BREED;
+                            bind_type.breed.name = type_bi->name;
+                            bind_type.breed.name_len = type_bi->name_len;
+                        } else if (type_tok.type == TOKEN_INT_TYPE) {
+                            bind_type = TYPE_INT_VAL;
+                        } else if (type_tok.type == TOKEN_FLOAT_TYPE) {
+                            bind_type = TYPE_FLOAT_VAL;
+                        } else if (type_tok.type == TOKEN_STR_TYPE) {
+                            bind_type = TYPE_STR_VAL;
+                        } else if (type_tok.type == TOKEN_BOOL_TYPE) {
+                            bind_type = TYPE_BOOL_VAL;
+                        }
+                    }
+                    /* Register binding as immutable local */
+                    Symbol* sym = arena_new(c->arena, Symbol, 1);
+                    sym->type = bind_type;
+                    sym->is_mutable = false;
+                    sym->decl_line = binding.line;
+                    sym->decl_column = binding.column;
+                    symtable_define(&c->symbols, binding.start, binding.length, sym);
+                }
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
+
+            case BONE_BINDING: {
+                /* Register binding variable in a new scope */
+                symtable_push_scope(&c->symbols);
+
+                Token binding = node->dig_stmt.bone_binding_names[i];
+                Symbol* sym = arena_new(c->arena, Symbol, 1);
+                sym->type = subject_type;
+                sym->is_mutable = false;  /* Bound variables are immutable */
+                sym->decl_line = binding.line;
+                sym->decl_column = binding.column;
+                symtable_define(&c->symbols, binding.start, binding.length, sym);
+
+                /* Check guard expression if present */
+                if (node->dig_stmt.bone_guards[i] != NULL) {
+                    PepperType guard_type = check_node(c, node->dig_stmt.bone_guards[i], NULL);
+                    if (guard_type.kind != TYPE_ERROR && guard_type.kind != TYPE_BOOL) {
+                        type_error(c, node->dig_stmt.bone_guards[i],
+                            "bone 'when' guard must be a bool expression, got %s, pup!",
+                            type_name(guard_type.kind));
+                    }
+                }
+
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
+
+            case BONE_WILDCARD: {
+                /* Wildcard always matches -- just check the body */
+                symtable_push_scope(&c->symbols);
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
+        }
+    }
+
+    /* 4. Check the mandatory else body */
+    symtable_push_scope(&c->symbols);
+    check_block_stmts(c, node->dig_stmt.else_body);
+    symtable_pop_scope(&c->symbols);
+
+    /* dig is statement-only -- returns void */
+    return TYPE_VOID_VAL;
+}
+
 /* ---------- Loop range type checking ---------- */
 
 static PepperType check_loop_range(Checker* c, ASTNode* node) {
@@ -3286,6 +3537,7 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
         case NODE_CALL:            return check_call(c, node);
         case NODE_FN_DEF:          return check_fn_def(c, node);
         case NODE_IF:              return check_if(c, node);
+        case NODE_DIG:             return check_dig(c, node);
         case NODE_LOOP_RANGE:      return check_loop_range(c, node);
         case NODE_LOOP_WHILE:      return check_loop_while(c, node);
         case NODE_LOOP_EACH:       return check_loop_each(c, node);
