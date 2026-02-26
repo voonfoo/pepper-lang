@@ -2,7 +2,7 @@
 
 ## What This Is
 
-Pepper is a statically-typed, compiled programming language with Python-like indentation-based syntax and selective dog-themed keywords. It compiles to custom bytecode running on a stack-based Pepper VM, with the compiler and VM bootstrapped from C. The language supports variables, functions with closures, conditionals, loops, typed arrays, string operations, breed (struct) types with methods, a module system, standard library, and an interactive REPL. Cross-platform (Windows, Linux, macOS).
+Pepper is a statically-typed, compiled programming language with Python-like indentation-based syntax and selective dog-themed keywords. It compiles to custom bytecode running on a stack-based Pepper VM, with the compiler and VM bootstrapped from C. The language supports variables, functions with closures and default parameters, conditionals, loops, typed arrays, dictionaries, sets, tuples, matrices, breed (struct) types with single inheritance and pattern matching, a module system, standard library, and an interactive REPL. Cross-platform (Windows, Linux, macOS).
 
 ## Core Value
 
@@ -22,16 +22,17 @@ A working compiled language with dog-themed personality that can compile and run
 - ✓ Dog-themed keyword set (bark, retrieve, fetch, sniff, etc.) — v1.0
 - ✓ Basic standard library (I/O, math, string operations) — v1.0
 - ✓ REPL and script execution mode — v1.0
+- ✓ Default parameter values for functions — v1.1
+- ✓ Dictionaries/maps with typed keys and values — v1.1
+- ✓ Sets with typed elements — v1.1
+- ✓ Tuples as immutable fixed-size heterogeneous collections — v1.1
+- ✓ Matrices as 2D numeric arrays with math operations — v1.1
+- ✓ Pattern matching (dig/bone) for value and type matching — v1.1
+- ✓ Single inheritance for breed types with trick overriding and super — v1.1
 
 ### Active
 
-- [ ] Default parameter values for functions
-- [ ] Dictionaries/maps with typed keys and values
-- [ ] Sets with typed elements
-- [ ] Tuples as immutable fixed-size heterogeneous collections
-- [ ] Matrices as 2D numeric arrays with math operations
-- [ ] Pattern matching extending sniff for value and type matching
-- [ ] Single inheritance for breed types with trick overriding and virtual dispatch
+(None — define in next milestone)
 
 ### Out of Scope
 
@@ -46,12 +47,15 @@ A working compiled language with dog-themed personality that can compile and run
 - Implicit type conversions — require explicit casting
 - "Did you mean?" suggestions — nice DX but not language completeness priority
 - Built-in testing framework — defer to v2+
+- Dict iteration with two-variable unpacking — v2+ (elements() workaround exists)
+- Exhaustive pattern matching — v2+ (else arm required for now)
+- Abstract methods / interfaces — v2+
 
 ## Context
 
-**Current State (v1.0 shipped):**
+**Current State (v1.1 shipped):**
 
-21,028 lines of C (22,904 including vendored libs). Tech stack: C17, CMake, Ninja, Unity test framework. ASan/UBSan enabled from day one. Zero external dependencies beyond linenoise (vendored).
+28,771 lines of C (including vendored libs). Tech stack: C17, CMake, Ninja, Unity test framework. ASan/UBSan enabled from day one. Zero external dependencies beyond linenoise (vendored). 13 phases, 39 plans completed across 2 milestones.
 
 **Language Design:**
 
@@ -134,19 +138,19 @@ fizzbuzz(100)
 | ObjFunction per-function Chunk (clox pattern) | Clean function compilation model | ✓ Good — closures and recursion work correctly |
 | Linenoise vendored for REPL | Cross-platform line editing without heavy deps | ✓ Good — fgets fallback on Windows |
 | Module execution in fresh temporary VM | Prevents corrupting caller execution state | ✓ Good — clean isolation |
+| Call-site default filling (not VM-side) | Keeps OP_CALL arg_count == arity invariant simple | ✓ Good — no VM complexity |
+| Copy-down inheritance (clox pattern) | Zero runtime dispatch overhead for breed methods | ✓ Good — simple and fast |
+| ValueTable with open addressing | O(1) avg lookup for dict/set; SplitMix64/FNV-1a hashing | ✓ Good — clean hash table |
+| Flat double* for ObjMatrix (not Value*) | No ref counting overhead for numeric arrays | ✓ Good — performant numerics |
+| Cascading jumps for dig/bone | Reuses sniff/esniff compilation model for pattern matching | ✓ Good — consistent approach |
+| Contextual keywords (is, as, when) | Stay as TOKEN_IDENTIFIER; only recognized in bone arm parsing | ✓ Good — no keyword pollution |
 
-## Current Milestone: v1.1 Language Completeness
+## Shipped Milestones
 
-**Goal:** Make Pepper feel like a complete language with rich data structures, pattern matching, and breed inheritance.
+- **v1.0 MVP** — Full compilation pipeline, core language, stdlib, REPL (2026-02-26)
+- **v1.1 Language Completeness** — Dicts, sets, tuples, matrices, inheritance, pattern matching (2026-02-26)
 
-**Target features:**
-- Default parameter values for functions
-- Dictionaries (typed maps)
-- Sets (typed sets)
-- Tuples (immutable heterogeneous collections)
-- Matrices (2D numeric arrays)
-- Pattern matching (value + type matching via sniff)
-- Breed inheritance with trick overriding (virtual dispatch)
+See `.planning/MILESTONES.md` for full details.
 
 ---
-*Last updated: 2026-02-26 after v1.1 milestone start*
+*Last updated: 2026-02-26 after v1.1 milestone*
