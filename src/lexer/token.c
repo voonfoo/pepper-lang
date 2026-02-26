@@ -58,6 +58,10 @@ static const char* token_names[] = {
     [TOKEN_OVERRIDE]        = "override",
     [TOKEN_SUPER]           = "super",
 
+    /* Pattern matching keywords */
+    [TOKEN_DIG]             = "dig",
+    [TOKEN_BONE]            = "bone",
+
     /* Conventional keywords */
     [TOKEN_FN]              = "fn",
     [TOKEN_LET]             = "let",

@@ -62,6 +62,10 @@ typedef enum {
     TOKEN_OVERRIDE,         /* method override marker: override trick speak(): */
     TOKEN_SUPER,            /* parent method call: super.speak() */
 
+    /* Pattern matching keywords */
+    TOKEN_DIG,              /* pattern match subject: dig x: */
+    TOKEN_BONE,             /* pattern match arm: bone 1: / bone is Dog: / bone n when ...: */
+
     /* Conventional keywords */
     TOKEN_FN,               /* function definition */
     TOKEN_LET,              /* immutable variable */

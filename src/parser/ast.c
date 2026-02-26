@@ -227,6 +227,47 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         break;
     }
 
+    case NODE_DIG: {
+        string_buffer_append(buf, "(dig ", 5);
+        ast_print(node->dig_stmt.subject, buf);
+        for (int i = 0; i < node->dig_stmt.bone_count; i++) {
+            string_buffer_append(buf, " (bone ", 7);
+            switch (node->dig_stmt.bone_kinds[i]) {
+                case BONE_VALUE:
+                    for (int v = 0; v < node->dig_stmt.bone_value_counts[i]; v++) {
+                        if (v > 0) string_buffer_append(buf, ", ", 2);
+                        ast_print(node->dig_stmt.bone_values[i][v], buf);
+                    }
+                    break;
+                case BONE_TYPE:
+                    string_buffer_append(buf, "is ", 3);
+                    append_token_text(buf, node->dig_stmt.bone_type_names[i]);
+                    if (node->dig_stmt.bone_binding_names[i].length > 0) {
+                        string_buffer_append(buf, " as ", 4);
+                        append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
+                    }
+                    break;
+                case BONE_BINDING:
+                    append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
+                    if (node->dig_stmt.bone_guards[i] != NULL) {
+                        string_buffer_append(buf, " when ", 6);
+                        ast_print(node->dig_stmt.bone_guards[i], buf);
+                    }
+                    break;
+                case BONE_WILDCARD:
+                    string_buffer_append(buf, "_", 1);
+                    break;
+            }
+            string_buffer_append(buf, " ", 1);
+            ast_print(node->dig_stmt.bone_bodies[i], buf);
+            string_buffer_append_char(buf, ')');
+        }
+        string_buffer_append(buf, " (else ", 7);
+        ast_print(node->dig_stmt.else_body, buf);
+        string_buffer_append(buf, "))", 2);
+        break;
+    }
+
     case NODE_IF: {
         string_buffer_append(buf, "(if ", 4);
         ast_print(node->if_stmt.condition, buf);

@@ -54,6 +54,7 @@ static ASTNode* expression(Parser* p);
 /* Forward declarations for statement parsers */
 static ASTNode* parse_declaration(Parser* p);
 static ASTNode* parse_block(Parser* p);
+static ASTNode* parse_dig(Parser* p);
 static void synchronize(Parser* p);
 
 /* ================================================================
@@ -960,6 +961,7 @@ static void synchronize(Parser* p) {
             case TOKEN_FETCH:
             case TOKEN_BARK:
             case TOKEN_BREED:
+            case TOKEN_DIG:
             case TOKEN_SIT:
             case TOKEN_STAY:
                 return;
@@ -1649,6 +1651,217 @@ static ASTNode* parse_retrieve(Parser* p) {
     return node;
 }
 
+/* --- dig/bone pattern matching --- */
+
+static ASTNode* parse_dig(Parser* p) {
+    /* TOKEN_DIG already consumed */
+    ASTNode* subject = expression(p);
+    consume(p, TOKEN_COLON, "expected ':' after dig subject");
+    consume_newline(p);
+    consume(p, TOKEN_INDENT, "expected indented block after dig");
+
+    /* Collect bone arms using DynArrays */
+    DynArray kinds, values, value_counts, type_names, binding_names, guards, bodies;
+    ARRAY_INIT(kinds, BonePatternKind);
+    ARRAY_INIT(values, ASTNode**);
+    ARRAY_INIT(value_counts, int);
+    ARRAY_INIT(type_names, Token);
+    ARRAY_INIT(binding_names, Token);
+    ARRAY_INIT(guards, ASTNode*);
+    ARRAY_INIT(bodies, ASTNode*);
+
+    while (match(p, TOKEN_BONE)) {
+        Token zero_token;
+        memset(&zero_token, 0, sizeof(Token));
+
+        if (check_identifier(p, "is")) {
+            /* Type pattern: bone is Type: or bone is Type as name: */
+            advance(p); /* consume "is" */
+
+            /* The type name could be a keyword token (int, str, float, bool)
+             * or an identifier (breed name). Accept either. */
+            Token type_name;
+            if (check(p, TOKEN_INT_TYPE) || check(p, TOKEN_FLOAT_TYPE) ||
+                check(p, TOKEN_STR_TYPE) || check(p, TOKEN_BOOL_TYPE) ||
+                check(p, TOKEN_IDENTIFIER)) {
+                type_name = p->current;
+                advance(p);
+            } else {
+                error_at_current(p, "expected type name after 'is' in bone arm");
+                type_name = zero_token;
+            }
+
+            Token binding = zero_token;
+            if (check_identifier(p, "as")) {
+                advance(p); /* consume "as" */
+                consume(p, TOKEN_IDENTIFIER, "expected variable name after 'as'");
+                binding = p->previous;
+            }
+
+            consume(p, TOKEN_COLON, "expected ':' after bone type pattern");
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_TYPE);
+            ARRAY_PUSH(values, ASTNode**, NULL);
+            ARRAY_PUSH(value_counts, int, 0);
+            ARRAY_PUSH(type_names, Token, type_name);
+            ARRAY_PUSH(binding_names, Token, binding);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_IDENTIFIER) && p->current.length == 1 &&
+                   p->current.start[0] == '_') {
+            /* Wildcard: bone _: */
+            advance(p); /* consume "_" */
+            consume(p, TOKEN_COLON, "expected ':' after bone wildcard");
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_WILDCARD);
+            ARRAY_PUSH(values, ASTNode**, NULL);
+            ARRAY_PUSH(value_counts, int, 0);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, zero_token);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_INT_LITERAL) || check(p, TOKEN_FLOAT_LITERAL) ||
+                   check(p, TOKEN_STRING) || check(p, TOKEN_TRUE) || check(p, TOKEN_FALSE) ||
+                   (check(p, TOKEN_MINUS) /* negative literal */)) {
+            /* Value pattern: bone 1: or bone 1, 2, 3: */
+            DynArray vals;
+            ARRAY_INIT(vals, ASTNode*);
+
+            ASTNode* val = expression(p);
+            ARRAY_PUSH(vals, ASTNode*, val);
+
+            while (match(p, TOKEN_COMMA)) {
+                val = expression(p);
+                ARRAY_PUSH(vals, ASTNode*, val);
+            }
+
+            consume(p, TOKEN_COLON, "expected ':' after bone value pattern");
+
+            int count = vals.count;
+            ASTNode** val_array = arena_new(p->arena, ASTNode*, count);
+            for (int vi = 0; vi < count; vi++) {
+                val_array[vi] = ARRAY_GET(vals, ASTNode*, vi);
+            }
+            ARRAY_FREE(vals);
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_VALUE);
+            ARRAY_PUSH(values, ASTNode**, val_array);
+            ARRAY_PUSH(value_counts, int, count);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, zero_token);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_IDENTIFIER)) {
+            /* Binding pattern: bone n: or bone n when cond: */
+            Token binding = p->current;
+            advance(p);
+
+            ASTNode* guard = NULL;
+            if (check_identifier(p, "when")) {
+                advance(p); /* consume "when" */
+                guard = expression(p);
+            }
+
+            consume(p, TOKEN_COLON, "expected ':' after bone binding pattern");
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_BINDING);
+            ARRAY_PUSH(values, ASTNode**, NULL);
+            ARRAY_PUSH(value_counts, int, 0);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, binding);
+            ARRAY_PUSH(guards, ASTNode*, guard);
+
+        } else {
+            error_at_current(p, "expected pattern after 'bone' (literal, 'is Type', identifier, or '_')");
+            if (p->panic_mode) synchronize(p);
+            skip_newlines(p);
+            continue;
+        }
+
+        /* Parse arm body block */
+        consume_newline(p);
+        ASTNode* body = parse_block(p);
+        ARRAY_PUSH(bodies, ASTNode*, body);
+
+        skip_newlines(p);
+    }
+
+    /* Mandatory else */
+    if (!match(p, TOKEN_ELSE)) {
+        error_at_current(p, "dig requires an 'else:' arm -- every dig must handle all cases");
+    }
+    consume(p, TOKEN_COLON, "expected ':' after else");
+    consume_newline(p);
+    ASTNode* else_body = parse_block(p);
+
+    consume(p, TOKEN_DEDENT, "expected dedent after dig block");
+
+    /* Build NODE_DIG */
+    int bone_count = kinds.count;
+    ASTNode* node = make_node(p, NODE_DIG);
+
+    node->dig_stmt.subject = subject;
+    node->dig_stmt.bone_count = bone_count;
+    node->dig_stmt.else_body = else_body;
+
+    /* Copy DynArrays to arena-allocated arrays */
+    if (bone_count > 0) {
+        node->dig_stmt.bone_kinds = arena_new(p->arena, BonePatternKind, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_kinds[i] = ARRAY_GET(kinds, BonePatternKind, i);
+        }
+
+        node->dig_stmt.bone_values = arena_new(p->arena, ASTNode**, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_values[i] = ARRAY_GET(values, ASTNode**, i);
+        }
+
+        node->dig_stmt.bone_value_counts = arena_new(p->arena, int, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_value_counts[i] = ARRAY_GET(value_counts, int, i);
+        }
+
+        node->dig_stmt.bone_type_names = arena_new(p->arena, Token, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_type_names[i] = ARRAY_GET(type_names, Token, i);
+        }
+
+        node->dig_stmt.bone_binding_names = arena_new(p->arena, Token, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_binding_names[i] = ARRAY_GET(binding_names, Token, i);
+        }
+
+        node->dig_stmt.bone_guards = arena_new(p->arena, ASTNode*, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_guards[i] = ARRAY_GET(guards, ASTNode*, i);
+        }
+
+        node->dig_stmt.bone_bodies = arena_new(p->arena, ASTNode*, bone_count);
+        for (int i = 0; i < bone_count; i++) {
+            node->dig_stmt.bone_bodies[i] = ARRAY_GET(bodies, ASTNode*, i);
+        }
+    } else {
+        node->dig_stmt.bone_kinds = NULL;
+        node->dig_stmt.bone_values = NULL;
+        node->dig_stmt.bone_value_counts = NULL;
+        node->dig_stmt.bone_type_names = NULL;
+        node->dig_stmt.bone_binding_names = NULL;
+        node->dig_stmt.bone_guards = NULL;
+        node->dig_stmt.bone_bodies = NULL;
+    }
+
+    /* Free DynArrays (data was copied to arena) */
+    ARRAY_FREE(kinds);
+    ARRAY_FREE(values);
+    ARRAY_FREE(value_counts);
+    ARRAY_FREE(type_names);
+    ARRAY_FREE(binding_names);
+    ARRAY_FREE(guards);
+    ARRAY_FREE(bodies);
+
+    return node;
+}
+
 /* --- Top-level declaration dispatcher --- */
 
 static ASTNode* parse_declaration(Parser* p) {
@@ -1661,6 +1874,7 @@ static ASTNode* parse_declaration(Parser* p) {
     if (match(p, TOKEN_STAY))     return parse_continue(p);
     if (match(p, TOKEN_FETCH))    return parse_return(p);
     if (match(p, TOKEN_BREED))    return parse_breed(p);
+    if (match(p, TOKEN_DIG))     return parse_dig(p);
     if (match(p, TOKEN_RETRIEVE)) return parse_retrieve(p);
 
     return parse_expression_statement(p);

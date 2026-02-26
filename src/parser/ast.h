@@ -32,6 +32,7 @@ typedef enum {
 
     /* Control flow */
     NODE_IF,               /* sniff/esniff/else */
+    NODE_DIG,              /* dig/bone pattern matching */
     NODE_LOOP_RANGE,       /* loop i in expr..expr: */
     NODE_LOOP_WHILE,       /* loop while cond: */
     NODE_LOOP_EACH,        /* loop x in collection: / loop (k, v) in dict: */
@@ -51,6 +52,15 @@ typedef enum {
     NODE_PROGRAM,          /* root: list of top-level statements */
     NODE_RETRIEVE,         /* retrieve name1, name2 from "module_path" */
 } NodeType;
+
+/* ---------- Pattern matching arm kinds ---------- */
+
+typedef enum {
+    BONE_VALUE,        /* bone 1: or bone 1, 2, 3: */
+    BONE_TYPE,         /* bone is Dog: or bone is Dog as d: */
+    BONE_BINDING,      /* bone n: or bone n when cond: */
+    BONE_WILDCARD,     /* bone _: */
+} BonePatternKind;
 
 /* ---------- AST node ---------- */
 
@@ -80,6 +90,21 @@ struct ASTNode {
             ASTNode** esniff_conditions; ASTNode** esniff_blocks;
             int esniff_count; ASTNode* else_block;
         } if_stmt;
+        struct {
+            ASTNode* subject;              /* The expression after 'dig' */
+
+            /* Bone arms (parallel arrays, bone_count elements each) */
+            BonePatternKind* bone_kinds;   /* Pattern kind per arm */
+            ASTNode*** bone_values;        /* For VALUE: array of literal nodes per arm (NULL for non-value) */
+            int* bone_value_counts;        /* For VALUE: count of literals per arm (multi-value) */
+            Token* bone_type_names;        /* For TYPE: type name token per arm */
+            Token* bone_binding_names;     /* For TYPE (as) or BINDING: bound variable name token */
+            ASTNode** bone_guards;         /* For BINDING: guard expression (NULL if none) */
+            ASTNode** bone_bodies;         /* Block body per arm */
+            int bone_count;                /* Number of bone arms (not counting else) */
+
+            ASTNode* else_body;            /* Mandatory else block */
+        } dig_stmt;
         struct { Token var; ASTNode* start; ASTNode* end; ASTNode* body; } loop_range;
         struct { ASTNode* condition; ASTNode* body; } loop_while;
         struct { ASTNode* value; } return_stmt;
