@@ -1577,8 +1577,6 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
         /* Emit receiver (paw = slot 0 of current method) */
         emit_bytes(c, OP_GET_LOCAL, 0, line, col);
 
-        Token mname = member_node->member.name;
-
         /* Check for method defaults that need filling for super call */
         FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
         int emit_arg_count = node->call.arg_count;
