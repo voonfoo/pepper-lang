@@ -847,6 +847,227 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     c->is_range_loop = saved_is_range;
 }
 
+/* ---------- Control flow: For-each loop (loop x in collection:) ---------- */
+
+static void emit_loop_each(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    begin_scope(c);
+
+    /* Step 1: Emit iterable -> hidden _coll local */
+    emit_node(c, node->loop_each.iterable);
+    Token coll_token;
+    memset(&coll_token, 0, sizeof(Token));
+    coll_token.start = "$coll";
+    coll_token.length = 5;
+    coll_token.line = line;
+    coll_token.column = col;
+    add_local(c, coll_token, false);
+    int coll_slot = c->local_count - 1;
+
+    int indexable_slot;  /* Slot of the array we iterate by index */
+
+    if (node->loop_each.is_destructured) {
+        /* Dict for-each: _keys = _dict.keys() */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)coll_slot, line, col);
+        ObjString* keys_str = copy_string("keys", 4);
+        int keys_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(keys_str));
+        emit_byte(c, OP_INVOKE, line, col);
+        emit_byte(c, (uint8_t)keys_idx, line, col);
+        emit_byte(c, 0, line, col);  /* 0 args */
+        Token keys_token;
+        memset(&keys_token, 0, sizeof(Token));
+        keys_token.start = "$keys";
+        keys_token.length = 5;
+        keys_token.line = line;
+        keys_token.column = col;
+        add_local(c, keys_token, false);
+        indexable_slot = c->local_count - 1;
+    } else {
+        /* Check if set: call .elements() to get an indexable array.
+         * For arrays, the collection itself is indexable.
+         * The compiler doesn't track types -- we use a simple heuristic:
+         * Since the checker validated the iterable type, we can let the
+         * compiler emit .elements() unconditionally for non-array iterables.
+         * But we don't know the type here... Instead, always try to use
+         * the collection directly. The VM will handle index operations.
+         *
+         * Actually, sets don't support integer indexing, so we MUST call
+         * .elements() for sets. But the compiler doesn't know the type.
+         *
+         * Solution: The checker has already validated the types. We can
+         * look at the iterable AST node to see if the checker annotated it.
+         * Or simpler: just always call .elements() for safety -- but that
+         * fails on arrays since arrays don't have .elements().
+         *
+         * Best approach: emit a conditional at compile time based on the
+         * type. But we don't have the type at the compiler level.
+         *
+         * Practical solution: Since the parser/checker pipeline ensures
+         * only arrays and sets reach this code path (non-destructured),
+         * and the plan requires us to handle both, we'll use a two-path
+         * approach. We have access to the iterable's type through the
+         * checker. However, the compiler doesn't get type info directly.
+         *
+         * SIMPLEST FIX: Always emit .elements() for the non-destructured
+         * case. Then add an .elements() method to arrays too.
+         * OR: Add a flag on the AST node for the iterable type.
+         *
+         * Let's take the pragmatic approach: emit .elements() for both
+         * cases. For arrays, we need to add an elements() method too.
+         * BUT that's scope creep...
+         *
+         * FINAL APPROACH: For the simple non-destructured case, the compiler
+         * just iterates by index. Arrays support OP_INDEX_GET with int index.
+         * Sets need .elements() first. The compiler can't distinguish.
+         *
+         * We'll use the collection directly and let the runtime handle it.
+         * Actually, OP_INDEX_GET on a set will fail at runtime since sets
+         * don't support indexing. So we need to always convert to array.
+         *
+         * Let's add a simple array elements() that returns itself. */
+
+        /* Emit .elements() to get an indexable array.
+         * For sets: returns array of elements.
+         * For arrays: we'll add elements() that returns self. */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)coll_slot, line, col);
+        ObjString* elems_str = copy_string("elements", 8);
+        int elems_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(elems_str));
+        emit_byte(c, OP_INVOKE, line, col);
+        emit_byte(c, (uint8_t)elems_idx, line, col);
+        emit_byte(c, 0, line, col);  /* 0 args */
+        Token elems_token;
+        memset(&elems_token, 0, sizeof(Token));
+        elems_token.start = "$elems";
+        elems_token.length = 6;
+        elems_token.line = line;
+        elems_token.column = col;
+        add_local(c, elems_token, false);
+        indexable_slot = c->local_count - 1;
+    }
+
+    /* Step 2: _len = indexable.length() */
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)indexable_slot, line, col);
+    ObjString* len_str = copy_string("length", 6);
+    int len_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(len_str));
+    emit_byte(c, OP_INVOKE, line, col);
+    emit_byte(c, (uint8_t)len_idx, line, col);
+    emit_byte(c, 0, line, col);
+    Token len_token;
+    memset(&len_token, 0, sizeof(Token));
+    len_token.start = "$len";
+    len_token.length = 4;
+    len_token.line = line;
+    len_token.column = col;
+    add_local(c, len_token, false);
+    int len_slot = c->local_count - 1;
+
+    /* Step 3: _i = 0 */
+    emit_constant(c, INT_VAL(0), line, col);
+    Token i_token;
+    memset(&i_token, 0, sizeof(Token));
+    i_token.start = "$i";
+    i_token.length = 2;
+    i_token.line = line;
+    i_token.column = col;
+    add_local(c, i_token, false);
+    int i_slot = c->local_count - 1;
+
+    /* Save previous loop context */
+    int saved_loop_start = c->innermost_loop_start;
+    int saved_loop_continue = c->innermost_loop_continue;
+    int saved_loop_scope = c->innermost_loop_scope;
+    int saved_break_count = c->break_count;
+    int saved_continue_count = c->continue_jump_count;
+    bool saved_is_range = c->is_range_loop;
+
+    /* Set new loop context */
+    int loop_start = current_chunk(c)->count;
+    c->innermost_loop_start = loop_start;
+    c->innermost_loop_continue = -1;  /* Will be set via continue_jumps */
+    c->innermost_loop_scope = c->scope_depth;
+    c->break_count = 0;
+    c->continue_jump_count = 0;
+    c->is_range_loop = true;  /* Use forward-jump continue (like range loops) */
+
+    /* Condition: _i < _len */
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)len_slot, line, col);
+    emit_byte(c, OP_LESS, line, col);
+
+    /* Exit if false */
+    int exit_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+
+    /* Begin inner scope for user variables (so continue/break clean them up) */
+    begin_scope(c);
+
+    if (node->loop_each.is_destructured) {
+        /* Dict destructured: k = _keys[_i]; v = _dict[k] */
+        /* k = _keys[_i] */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)indexable_slot, line, col);
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
+        emit_byte(c, OP_INDEX_GET, line, col);
+        add_local(c, node->loop_each.var, false);
+        int k_slot = c->local_count - 1;
+
+        /* v = _dict[k] */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)coll_slot, line, col);
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)k_slot, line, col);
+        emit_byte(c, OP_INDEX_GET, line, col);
+        add_local(c, node->loop_each.var2, false);
+    } else {
+        /* Simple for-each: x = indexable[_i] */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)indexable_slot, line, col);
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
+        emit_byte(c, OP_INDEX_GET, line, col);
+        add_local(c, node->loop_each.var, false);
+    }
+
+    /* Compile loop body (body is a NODE_BLOCK) */
+    if (node->loop_each.body != NULL) {
+        emit_block(c, node->loop_each.body);
+    }
+
+    /* End inner scope: pops user variables (x, or k/v) */
+    end_scope(c, line, col);
+
+    /* Patch all pending continue jumps to HERE (before increment, after user var cleanup) */
+    for (int i = 0; i < c->continue_jump_count; i++) {
+        patch_jump(c, c->continue_jumps[i]);
+    }
+
+    /* Increment: _i = _i + 1 */
+    emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
+    emit_constant(c, INT_VAL(1), line, col);
+    emit_byte(c, OP_ADD, line, col);
+    emit_bytes(c, OP_SET_LOCAL, (uint8_t)i_slot, line, col);
+    emit_byte(c, OP_POP, line, col);  /* Pop the SET result */
+
+    /* Loop back to condition */
+    emit_loop_op(c, loop_start, line, col);
+
+    /* Patch exit jump */
+    patch_jump(c, exit_jump);
+    emit_byte(c, OP_POP, line, col);  /* Pop condition (false exit path) */
+
+    /* Patch all pending break jumps to here */
+    for (int i = 0; i < c->break_count; i++) {
+        patch_jump(c, c->break_jumps[i]);
+    }
+
+    /* Restore previous loop context */
+    c->innermost_loop_start = saved_loop_start;
+    c->innermost_loop_continue = saved_loop_continue;
+    c->innermost_loop_scope = saved_loop_scope;
+    c->break_count = saved_break_count;
+    c->continue_jump_count = saved_continue_count;
+    c->is_range_loop = saved_is_range;
+
+    end_scope(c, line, col);
+}
+
 /* ---------- Control flow: Break (sit) ---------- */
 
 static void emit_break(Compiler* c, ASTNode* node) {
@@ -1598,6 +1819,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_LOOP_WHILE:
             emit_loop_while(c, node);
+            break;
+        case NODE_LOOP_EACH:
+            emit_loop_each(c, node);
             break;
         case NODE_BREAK:
             emit_break(c, node);

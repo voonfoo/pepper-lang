@@ -346,6 +346,18 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
+    /* elements() -> [T] -- returns self (arrays are already indexable) */
+    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "elements() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        /* Return the array itself */
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
     runtime_error(vm, "Array has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
@@ -680,7 +692,26 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Set has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff",
+    /* elements() -> [T] -- returns array of set elements */
+    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "elements() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* arr = new_array(set->element_type);
+        for (int i = 0; i < set->table.capacity; i++) {
+            ValueEntry* entry = &set->table.entries[i];
+            if (entry->is_occupied && !entry->is_tombstone) {
+                value_retain(entry->key);
+                ARRAY_PUSH(arr->elements, Value, entry->key);
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Set has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff, elements",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }

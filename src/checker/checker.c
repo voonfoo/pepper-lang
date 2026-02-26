@@ -1096,7 +1096,15 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_STR_VAL;
         }
-        type_error(c, node, "array has no method '%.*s', pup! Available methods: push, pop, length, join",
+        /* elements() -> [T] -- returns self (arrays are already indexable) */
+        if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "elements() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* Returns same array type */
+        }
+        type_error(c, node, "array has no method '%.*s', pup! Available methods: push, pop, length, join, elements",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -1322,7 +1330,18 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return recv_type;
         }
-        type_error(c, node, "%s has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff",
+        /* elements() -> [T] -- returns array of set elements */
+        if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "elements() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = recv_type.set.element_type;
+            return result;
+        }
+        type_error(c, node, "%s has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff, elements",
                    type_name_full(&recv_type), method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -1855,6 +1874,80 @@ static PepperType check_loop_while(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
+/* ---------- Loop each (for-each) type checking ---------- */
+
+static PepperType check_loop_each(Checker* c, ASTNode* node) {
+    PepperType iter_type = check_node(c, node->loop_each.iterable, NULL);
+    if (iter_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    /* Push scope for loop variables and body */
+    symtable_push_scope(&c->symbols);
+
+    if (node->loop_each.is_destructured) {
+        /* loop (k, v) in dict: -- iterable must be TYPE_DICT */
+        if (iter_type.kind != TYPE_DICT) {
+            type_error(c, node->loop_each.iterable,
+                       "destructured for-each requires a dict, got %s",
+                       type_name_full(&iter_type));
+            symtable_pop_scope(&c->symbols);
+            return TYPE_ERROR_VAL;
+        }
+        /* Register k as key type, v as value type */
+        PepperType key_type = iter_type.dict.key_type ? *iter_type.dict.key_type : TYPE_ERROR_VAL;
+        PepperType val_type = iter_type.dict.value_type ? *iter_type.dict.value_type : TYPE_ERROR_VAL;
+
+        Token var_k = node->loop_each.var;
+        Symbol* sym_k = arena_new(c->arena, Symbol, 1);
+        sym_k->type = key_type;
+        sym_k->is_mutable = false;
+        sym_k->decl_line = node->line;
+        sym_k->decl_column = node->column;
+        symtable_define(&c->symbols, var_k.start, var_k.length, sym_k);
+
+        Token var_v = node->loop_each.var2;
+        Symbol* sym_v = arena_new(c->arena, Symbol, 1);
+        sym_v->type = val_type;
+        sym_v->is_mutable = false;
+        sym_v->decl_line = node->line;
+        sym_v->decl_column = node->column;
+        symtable_define(&c->symbols, var_v.start, var_v.length, sym_v);
+    } else {
+        /* loop x in collection: */
+        PepperType elem_type;
+        if (iter_type.kind == TYPE_ARRAY) {
+            elem_type = iter_type.array.element_type ? *iter_type.array.element_type : TYPE_ERROR_VAL;
+        } else if (iter_type.kind == TYPE_SET) {
+            elem_type = iter_type.set.element_type ? *iter_type.set.element_type : TYPE_ERROR_VAL;
+        } else {
+            type_error(c, node->loop_each.iterable,
+                       "for-each requires an array, set, or dict (with destructuring), got %s",
+                       type_name_full(&iter_type));
+            symtable_pop_scope(&c->symbols);
+            return TYPE_ERROR_VAL;
+        }
+
+        Token var = node->loop_each.var;
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
+        sym->type = elem_type;
+        sym->is_mutable = false;
+        sym->decl_line = node->line;
+        sym->decl_column = node->column;
+        symtable_define(&c->symbols, var.start, var.length, sym);
+    }
+
+    /* Type-check the loop body */
+    c->loop_depth++;
+    if (node->loop_each.body != NULL) {
+        check_block_stmts(c, node->loop_each.body);
+    }
+    c->loop_depth--;
+
+    /* Pop scope */
+    symtable_pop_scope(&c->symbols);
+
+    return TYPE_VOID_VAL;
+}
+
 /* ---------- Return (fetch) type checking ---------- */
 
 static PepperType check_return(Checker* c, ASTNode* node) {
@@ -2379,6 +2472,7 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
         case NODE_IF:              return check_if(c, node);
         case NODE_LOOP_RANGE:      return check_loop_range(c, node);
         case NODE_LOOP_WHILE:      return check_loop_while(c, node);
+        case NODE_LOOP_EACH:       return check_loop_each(c, node);
         case NODE_RETURN:          return check_return(c, node);
         case NODE_FSTRING:         return check_fstring(c, node);
         case NODE_BREED_DEF:       return check_breed_def(c, node);
