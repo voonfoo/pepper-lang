@@ -1,6 +1,7 @@
 #include "vm/value.h"
 #include "vm/object.h"
 #include "common/strings.h"
+#include "common/table.h"
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -169,4 +170,52 @@ void value_to_string(Value value, StringBuffer* buf) {
             }
             break;
     }
+}
+
+/* --- Hashing --- */
+
+static uint32_t hash_int64(int64_t v) {
+    uint64_t x = (uint64_t)v;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    x = x ^ (x >> 31);
+    return (uint32_t)(x & 0xFFFFFFFF);
+}
+
+static uint32_t hash_double(double v) {
+    if (v == 0.0) v = 0.0; /* Normalize -0.0 to +0.0 */
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    if ((bits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
+        (bits & 0x000FFFFFFFFFFFFFULL) != 0) {
+        bits = 0x7FF8000000000000ULL; /* Canonical NaN */
+    }
+    memcpy(&v, &bits, sizeof(v));
+    return fnv1a_hash((const char*)&v, sizeof(v));
+}
+
+uint32_t value_hash(Value value) {
+    switch (value.type) {
+        case VAL_BOOL:  return AS_BOOL(value) ? 1u : 0u;
+        case VAL_INT:   return hash_int64(AS_INT(value));
+        case VAL_FLOAT: return hash_double(AS_FLOAT(value));
+        case VAL_OBJ:
+            if (IS_STRING(value)) {
+                return AS_STRING(value)->hash;
+            }
+            return 0;
+    }
+    return 0;
+}
+
+bool value_is_hashable(Value value) {
+    switch (value.type) {
+        case VAL_BOOL:
+        case VAL_INT:
+        case VAL_FLOAT:
+            return true;
+        case VAL_OBJ:
+            return IS_STRING(value);
+    }
+    return false;
 }

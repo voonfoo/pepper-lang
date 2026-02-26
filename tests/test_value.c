@@ -411,6 +411,46 @@ void test_disassemble_constant_long_returns_offset_plus_3(void) {
     chunk_free(&chunk);
 }
 
+/* ========== value_hash tests ========== */
+
+void test_value_hash_int(void) {
+    uint32_t h1 = value_hash(INT_VAL(42));
+    uint32_t h2 = value_hash(INT_VAL(42));
+    TEST_ASSERT_EQUAL_UINT32(h1, h2); /* Consistent */
+    TEST_ASSERT_NOT_EQUAL(value_hash(INT_VAL(0)), value_hash(INT_VAL(1)));
+}
+
+void test_value_hash_float(void) {
+    uint32_t h1 = value_hash(FLOAT_VAL(3.14));
+    uint32_t h2 = value_hash(FLOAT_VAL(3.14));
+    TEST_ASSERT_EQUAL_UINT32(h1, h2); /* Consistent */
+    /* -0.0 and +0.0 must hash the same */
+    TEST_ASSERT_EQUAL_UINT32(value_hash(FLOAT_VAL(-0.0)), value_hash(FLOAT_VAL(0.0)));
+}
+
+void test_value_hash_bool(void) {
+    TEST_ASSERT_EQUAL_UINT32(1u, value_hash(BOOL_VAL(true)));
+    TEST_ASSERT_EQUAL_UINT32(0u, value_hash(BOOL_VAL(false)));
+}
+
+void test_value_hash_string(void) {
+    ObjString* str = copy_string("hello", 5);
+    Value val = OBJ_VAL(str);
+    /* Hash of Value should match the cached ObjString hash */
+    TEST_ASSERT_EQUAL_UINT32(str->hash, value_hash(val));
+}
+
+void test_value_is_hashable(void) {
+    TEST_ASSERT_TRUE(value_is_hashable(INT_VAL(42)));
+    TEST_ASSERT_TRUE(value_is_hashable(FLOAT_VAL(3.14)));
+    TEST_ASSERT_TRUE(value_is_hashable(BOOL_VAL(true)));
+    ObjString* str = copy_string("key", 3);
+    TEST_ASSERT_TRUE(value_is_hashable(OBJ_VAL(str)));
+    /* Arrays are not hashable */
+    ObjArray* arr = new_array(ELEM_INT);
+    TEST_ASSERT_FALSE(value_is_hashable(OBJ_VAL(arr)));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -473,6 +513,13 @@ int main(void) {
     RUN_TEST(test_disassemble_byte_instruction_returns_offset_plus_2);
     RUN_TEST(test_disassemble_jump_instruction_returns_offset_plus_3);
     RUN_TEST(test_disassemble_constant_long_returns_offset_plus_3);
+
+    /* value_hash tests */
+    RUN_TEST(test_value_hash_int);
+    RUN_TEST(test_value_hash_float);
+    RUN_TEST(test_value_hash_bool);
+    RUN_TEST(test_value_hash_string);
+    RUN_TEST(test_value_is_hashable);
 
     return UNITY_END();
 }

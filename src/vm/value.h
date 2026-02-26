@@ -61,4 +61,11 @@ bool values_equal(Value a, Value b);
  * Appends to the given StringBuffer. */
 void value_to_string(Value value, StringBuffer* buf);
 
+/* Hash a Value for use as a dict/set key. Returns a uint32_t hash.
+ * Only valid for hashable types (int, float, str, bool). */
+uint32_t value_hash(Value value);
+
+/* Check if a Value is hashable (can be used as a dict/set key). */
+bool value_is_hashable(Value value);
+
 #endif /* PEPPER_VALUE_H */

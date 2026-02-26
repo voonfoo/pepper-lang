@@ -322,6 +322,10 @@ void obj_free(Obj* obj) {
         }
         case OBJ_ARRAY: {
             ObjArray* arr = (ObjArray*)obj;
+            for (int i = 0; i < arr->elements.count; i++) {
+                Value elem = ARRAY_GET(arr->elements, Value, i);
+                value_release(elem);
+            }
             ARRAY_FREE(arr->elements);
             FREE(arr);
             break;

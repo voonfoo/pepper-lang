@@ -202,4 +202,14 @@ void obj_release(Obj* obj);
 /* Free an object based on its type. */
 void obj_free(Obj* obj);
 
+/* Retain a Value if it wraps a heap object. No-op for primitives. */
+static inline void value_retain(Value v) {
+    if (IS_OBJ(v)) obj_retain(AS_OBJ(v));
+}
+
+/* Release a Value if it wraps a heap object. No-op for primitives. */
+static inline void value_release(Value v) {
+    if (IS_OBJ(v)) obj_release(AS_OBJ(v));
+}
+
 #endif /* PEPPER_OBJECT_H */
