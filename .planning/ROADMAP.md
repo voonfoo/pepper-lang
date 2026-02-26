@@ -143,7 +143,7 @@ Plans:
 | 7. Modules, Standard Library & Polish | v1.0 | 5/5 | Complete | 2026-02-25 |
 | 8. Foundation Infrastructure + Default Parameters | v1.1 | 4/4 | Complete | 2026-02-26 |
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
-| 10. Tuples | v1.1 | 0/TBD | Not started | - |
+| 10. Tuples | 1/2 | In Progress|  | - |
 | 11. Matrices | v1.1 | 0/TBD | Not started | - |
 | 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |

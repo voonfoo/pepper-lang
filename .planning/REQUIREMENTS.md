@@ -46,9 +46,9 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Tuples
 
-- [ ] **TUPL-01**: User can create tuple literals with `(a, b, c)` syntax — type is per-position `(int, str, bool)`
+- [x] **TUPL-01**: User can create tuple literals with `(a, b, c)` syntax — type is per-position `(int, str, bool)`
 - [ ] **TUPL-02**: User can access tuple elements by constant index `t[0]`
-- [ ] **TUPL-03**: User can destructure tuples with `let (x, y) = t` binding each element to a variable
+- [x] **TUPL-03**: User can destructure tuples with `let (x, y) = t` binding each element to a variable
 - [ ] **TUPL-04**: Tuples are immutable — mutation rejected at compile time and runtime
 - [ ] **TUPL-05**: Tuples are hashable when all elements are hashable (can be used as dict keys)
 - [ ] **TUPL-06**: Tuples support `bark()`, f-string interpolation, and structural equality
@@ -151,9 +151,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SET-05 | Phase 9 | Complete |
 | SET-06 | Phase 9 | Complete |
 | SET-07 | Phase 9 | Complete |
-| TUPL-01 | Phase 10 | Pending |
+| TUPL-01 | Phase 10 | Complete |
 | TUPL-02 | Phase 10 | Pending |
-| TUPL-03 | Phase 10 | Pending |
+| TUPL-03 | Phase 10 | Complete |
 | TUPL-04 | Phase 10 | Pending |
 | TUPL-05 | Phase 10 | Pending |
 | TUPL-06 | Phase 10 | Pending |
