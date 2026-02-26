@@ -4,6 +4,7 @@
 #include "common/arena.h"
 #include "common/array.h"
 #include "common/table.h"
+#include "common/strings.h"
 #include "lexer/token.h"
 
 #include <stdarg.h>
@@ -28,43 +29,65 @@ const char* type_name(PepperTypeKind kind) {
     return "<unknown>";
 }
 
+static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
+    switch (type->kind) {
+        case TYPE_INT:      string_buffer_append(buf, "int", 3); break;
+        case TYPE_FLOAT:    string_buffer_append(buf, "float", 5); break;
+        case TYPE_BOOL:     string_buffer_append(buf, "bool", 4); break;
+        case TYPE_STR:      string_buffer_append(buf, "str", 3); break;
+        case TYPE_VOID:     string_buffer_append(buf, "void", 4); break;
+        case TYPE_ERROR:    string_buffer_append(buf, "<error>", 7); break;
+        case TYPE_ARRAY:
+            string_buffer_append_char(buf, '[');
+            if (type->array.element_type != NULL) {
+                type_name_to_buffer(type->array.element_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
+        case TYPE_BREED:
+            if (type->breed.name != NULL) {
+                string_buffer_append(buf, type->breed.name, type->breed.name_len);
+            } else {
+                string_buffer_append(buf, "<breed>", 7);
+            }
+            break;
+        case TYPE_FUNCTION:
+            string_buffer_append(buf, "fn(", 3);
+            for (int i = 0; i < type->function.param_count; i++) {
+                if (i > 0) string_buffer_append(buf, ", ", 2);
+                type_name_to_buffer(&type->function.param_types[i], buf);
+            }
+            string_buffer_append_char(buf, ')');
+            if (type->function.return_type != NULL &&
+                type->function.return_type->kind != TYPE_VOID) {
+                string_buffer_append(buf, ": ", 2);
+                type_name_to_buffer(type->function.return_type, buf);
+            }
+            break;
+        default:
+            string_buffer_append(buf, "<unknown>", 9);
+            break;
+    }
+}
+
 const char* type_name_full(const PepperType* type) {
-    static char buf[256];
-    if (type->kind == TYPE_ARRAY && type->array.element_type != NULL) {
-        const char* inner = type_name_full(type->array.element_type);
-        size_t inner_len = strlen(inner);
-        if (inner_len + 3 > sizeof(buf)) inner_len = sizeof(buf) - 3;
-        buf[0] = '[';
-        memcpy(buf + 1, inner, inner_len);
-        buf[1 + inner_len] = ']';
-        buf[2 + inner_len] = '\0';
-        return buf;
+    /* Simple types: return a string literal (no buffer needed).
+     * This allows two type_name_full calls in the same printf to work
+     * because the pointers are independent static strings. */
+    if (type->kind != TYPE_ARRAY && type->kind != TYPE_BREED &&
+        type->kind != TYPE_FUNCTION) {
+        return type_name(type->kind);
     }
-    if (type->kind == TYPE_BREED && type->breed.name != NULL) {
-        int len = type->breed.name_len;
-        if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
-        memcpy(buf, type->breed.name, (size_t)len);
-        buf[len] = '\0';
-        return buf;
+    static StringBuffer buf = {0};
+    if (buf.data != NULL) {
+        buf.count = 0; /* Reset without free -- reuse existing allocation */
+    } else {
+        string_buffer_init(&buf);
     }
-    if (type->kind == TYPE_FUNCTION) {
-        /* Format as "fn(int, str): int" */
-        int pos = 0;
-        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "fn(");
-        for (int i = 0; i < type->function.param_count; i++) {
-            if (i > 0) pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, ", ");
-            const char* pname = type_name_full(&type->function.param_types[i]);
-            pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%s", pname);
-        }
-        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, ")");
-        if (type->function.return_type != NULL &&
-            type->function.return_type->kind != TYPE_VOID) {
-            const char* rname = type_name_full(type->function.return_type);
-            snprintf(buf + pos, sizeof(buf) - (size_t)pos, ": %s", rname);
-        }
-        return buf;
-    }
-    return type_name(type->kind);
+    type_name_to_buffer(type, &buf);
+    return string_buffer_to_cstr(&buf);
 }
 
 bool types_equal(const PepperType* a, const PepperType* b) {
