@@ -8,7 +8,7 @@ progress:
   total_phases: 2
   completed_phases: 1
   total_plans: 7
-  completed_plans: 5
+  completed_plans: 6
 ---
 
 # Project State
@@ -23,25 +23,25 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 9 of 13 (Dictionaries + Sets)
-Plan: 1 of 3 in current phase
+Plan: 2 of 3 in current phase
 Status: In Progress
-Last activity: 2026-02-26 — Plan 09-01 completed (dict/set foundation)
+Last activity: 2026-02-26 — Plan 09-02 completed (checker/compiler/VM for dict/set)
 
 Progress: [##░░░░░░░░] 10% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 5
-- Average duration: 7min
-- Total execution time: 34min
+- Total plans completed: 6
+- Average duration: 8min
+- Total execution time: 50min
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 08 | 4 | 28min | 7min |
-| 09 | 1 | 6min | 6min |
+| 09 | 2 | 22min | 11min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -49,6 +49,7 @@ Progress: [##░░░░░░░░] 10% (v1.1)
 - 08-03: 9min (2 tasks, 5 files)
 - 08-04: 3min (1 task, 1 file)
 - 09-01: 6min (2 tasks, 10 files)
+- 09-02: 16min (2 tasks, 6 files)
 
 *Updated after each plan completion*
 
@@ -71,6 +72,8 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 08]: Simple types in type_name_full return string literals directly to preserve printf caller safety when two calls appear in same format string
 - [Phase 09]: dict[K,V] type annotation: inner_type=key, fn_param_types[0]=value, fn_param_count=1; set[T]: inner_type=elem, fn_param_count=0
 - [Phase 09]: ObjDict/ObjSet follow ObjArray pattern: obj_release handles entry release, obj_free handles table memory
+- [Phase 09]: Void-returning methods (dict.remove, set.add, set.remove) push INT_VAL(0) sentinel for OP_POP compatibility
+- [Phase 09]: value_table_delete must decrement count on tombstone placement (bug fix)
 
 ### Pending Todos
 
@@ -83,5 +86,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 09-01-PLAN.md
+Stopped at: Completed 09-02-PLAN.md
 Resume file: None
