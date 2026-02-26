@@ -1283,49 +1283,142 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
 
 /* ---------- Breed definition compilation ---------- */
 
+/* Copy inherited method defaults from parent breed(s) to child breed prefix.
+ * This ensures that calling inherited methods with defaults on child instances
+ * finds the right defaults via "ChildName.methodName" lookup. */
+static void copy_inherited_defaults(const char* child_name, int child_name_len,
+                                     const char* parent_name, int parent_name_len) {
+    /* Collect child's own method names to skip overrides */
+    for (FunctionDefaultsInfo* di = fn_defaults_registry; di != NULL; di = di->next) {
+        /* Check if this entry is prefixed with parent breed name + "." */
+        if (di->name_len > parent_name_len + 1 &&
+            memcmp(di->name, parent_name, (size_t)parent_name_len) == 0 &&
+            di->name[parent_name_len] == '.') {
+
+            const char* method_part = di->name + parent_name_len + 1;
+            int method_part_len = di->name_len - parent_name_len - 1;
+
+            /* Build child key: "ChildName.methodName" */
+            int child_key_len = child_name_len + 1 + method_part_len;
+            char* child_key = malloc((size_t)(child_key_len + 1));
+            memcpy(child_key, child_name, (size_t)child_name_len);
+            child_key[child_name_len] = '.';
+            memcpy(child_key + child_name_len + 1, method_part, (size_t)method_part_len);
+            child_key[child_key_len] = '\0';
+
+            /* Check if child already has this method (don't overwrite overrides) */
+            FunctionDefaultsInfo* existing = find_function_defaults(child_key, child_key_len);
+            if (existing == NULL) {
+                /* Copy param_names array so each entry owns its own copy */
+                Token* copied_pnames = NULL;
+                if (di->param_names != NULL && di->param_count > 0) {
+                    copied_pnames = malloc(sizeof(Token) * (size_t)di->param_count);
+                    memcpy(copied_pnames, di->param_names, sizeof(Token) * (size_t)di->param_count);
+                }
+                /* Register inherited defaults under child prefix */
+                register_function_defaults(child_key, child_key_len,
+                                           true,  /* owns_name: child_key was malloc'd */
+                                           di->param_count, di->required_count,
+                                           di->defaults, copied_pnames);
+            } else {
+                free(child_key);
+            }
+        }
+    }
+}
+
 static void emit_breed_def(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
 
-    /* Count fields in the breed */
-    int field_count = 0;
+    /* --- Build merged field list: parent fields first, then child fields --- */
+
+    /* Count child's own fields */
+    int own_field_count = 0;
     for (int i = 0; i < node->breed_def.member_count; i++) {
         if (node->breed_def.members[i]->type == NODE_PARAM) {
-            field_count++;
+            own_field_count++;
         }
     }
 
-    /* Register field names in the breed registry for named-arg reordering */
-    const char** field_names = NULL;
-    int* field_name_lens = NULL;
-    if (field_count > 0) {
-        field_names = malloc(sizeof(const char*) * (size_t)field_count);
-        field_name_lens = malloc(sizeof(int) * (size_t)field_count);
-        int fi = 0;
+    /* Get parent's field info from breed_registry */
+    int parent_field_count = 0;
+    BreedFieldInfo* parent_info = NULL;
+    if (node->breed_def.has_parent) {
+        parent_info = find_breed_fields(node->breed_def.parent_name.start,
+                                         node->breed_def.parent_name.length);
+        if (parent_info != NULL) {
+            parent_field_count = parent_info->field_count;
+        }
+    }
+
+    int total_field_count = parent_field_count + own_field_count;
+
+    /* Build merged field name arrays (for breed_registry and OP_CLASS) */
+    const char** merged_field_names = NULL;
+    int* merged_field_name_lens = NULL;
+    if (total_field_count > 0) {
+        merged_field_names = malloc(sizeof(const char*) * (size_t)total_field_count);
+        merged_field_name_lens = malloc(sizeof(int) * (size_t)total_field_count);
+
+        /* Copy parent fields first */
+        for (int i = 0; i < parent_field_count; i++) {
+            merged_field_names[i] = parent_info->field_names[i];
+            merged_field_name_lens[i] = parent_info->field_name_lens[i];
+        }
+
+        /* Then child's own fields */
+        int fi = parent_field_count;
         for (int i = 0; i < node->breed_def.member_count; i++) {
             ASTNode* member = node->breed_def.members[i];
             if (member->type == NODE_PARAM) {
-                field_names[fi] = member->param.name.start;
-                field_name_lens[fi] = member->param.name.length;
+                merged_field_names[fi] = member->param.name.start;
+                merged_field_name_lens[fi] = member->param.name.length;
                 fi++;
             }
         }
     }
-    register_breed_fields(node->breed_def.name.start, node->breed_def.name.length,
-                          field_names, field_name_lens, field_count);
 
-    /* Emit OP_CLASS with breed name as constant */
+    /* Register merged fields in breed_registry for named-arg reordering */
+    register_breed_fields(node->breed_def.name.start, node->breed_def.name.length,
+                          merged_field_names, merged_field_name_lens, total_field_count);
+
+    /* Emit OP_CLASS with breed name as constant + MERGED field count + MERGED field names */
     ObjString* name_str = copy_string(node->breed_def.name.start,
                                        node->breed_def.name.length);
     int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
     emit_bytes(c, OP_CLASS, (uint8_t)name_idx, line, col);
 
     /* Emit field count and field name constants so the VM can populate ObjClass */
-    emit_byte(c, (uint8_t)field_count, line, col);
-    for (int i = 0; i < field_count; i++) {
-        ObjString* fname = copy_string(field_names[i], field_name_lens[i]);
+    emit_byte(c, (uint8_t)total_field_count, line, col);
+    for (int i = 0; i < total_field_count; i++) {
+        ObjString* fname = copy_string(merged_field_names[i], merged_field_name_lens[i]);
         int fidx = chunk_add_constant(current_chunk(c), OBJ_VAL(fname));
         emit_byte(c, (uint8_t)fidx, line, col);
+    }
+
+    /* --- Emit OP_INHERIT if this breed extends a parent --- */
+    if (node->breed_def.has_parent) {
+        /* The parent breed is a local variable in the enclosing scope.
+         * It must have been defined earlier in source order (checked by type checker). */
+        Token parent_token = node->breed_def.parent_name;
+
+        /* Look up parent as a local, upvalue, or global */
+        int parent_slot = resolve_local(c, &parent_token);
+        if (parent_slot != -1) {
+            emit_bytes(c, OP_GET_LOCAL, (uint8_t)parent_slot, line, col);
+        } else {
+            int upvalue_idx = resolve_upvalue(c, &parent_token);
+            if (upvalue_idx != -1) {
+                emit_bytes(c, OP_GET_UPVALUE, (uint8_t)upvalue_idx, line, col);
+            } else {
+                ObjString* parent_str = copy_string(parent_token.start, parent_token.length);
+                int pidx = chunk_add_constant(current_chunk(c), OBJ_VAL(parent_str));
+                emit_bytes(c, OP_GET_GLOBAL, (uint8_t)pidx, line, col);
+            }
+        }
+        emit_byte(c, OP_INHERIT, line, col);
+        /* After OP_INHERIT: parent is popped, child stays on stack */
     }
 
     /* Add the breed name as a local variable (the class object is on the stack) */
@@ -1420,6 +1513,12 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
         int method_name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(method_name));
         emit_bytes(c, OP_METHOD, (uint8_t)method_name_idx, line, col);
     }
+
+    /* Copy inherited method defaults from parent(s) to child prefix */
+    if (node->breed_def.has_parent) {
+        copy_inherited_defaults(node->breed_def.name.start, node->breed_def.name.length,
+                                node->breed_def.parent_name.start, node->breed_def.parent_name.length);
+    }
 }
 
 /* ---------- Property access compilation ---------- */
@@ -1489,6 +1588,45 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
 
     /* node is NODE_CALL whose callee is NODE_MEMBER */
     ASTNode* member_node = node->call.callee;
+
+    /* --- Check for super.method() call --- */
+    ASTNode* recv_obj = member_node->member.object;
+    if (recv_obj->type == NODE_IDENTIFIER &&
+        recv_obj->identifier.name.length == 5 &&
+        memcmp(recv_obj->identifier.name.start, "super", 5) == 0) {
+
+        /* Emit receiver (paw = slot 0 of current method) */
+        emit_bytes(c, OP_GET_LOCAL, 0, line, col);
+
+        Token mname = member_node->member.name;
+
+        /* Check for method defaults that need filling for super call */
+        FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
+        int emit_arg_count = node->call.arg_count;
+
+        if (fd != NULL && node->call.arg_count < fd->param_count) {
+            for (int i = 0; i < node->call.arg_count; i++) {
+                emit_node(c, node->call.args[i]);
+            }
+            for (int i = node->call.arg_count; i < fd->param_count; i++) {
+                emit_node(c, fd->defaults[i]);
+            }
+            emit_arg_count = fd->param_count;
+        } else {
+            for (int i = 0; i < node->call.arg_count; i++) {
+                emit_node(c, node->call.args[i]);
+            }
+        }
+
+        /* Emit OP_SUPER_INVOKE with method name constant and arg count */
+        ObjString* name_str = copy_string(mname.start, mname.length);
+        int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        emit_bytes(c, OP_SUPER_INVOKE, (uint8_t)name_idx, line, col);
+        emit_byte(c, (uint8_t)emit_arg_count, line, col);
+        return;
+    }
+
+    /* --- Regular method invocation --- */
 
     /* Emit the receiver object */
     emit_node(c, member_node->member.object);
