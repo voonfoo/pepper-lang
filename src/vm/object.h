@@ -29,6 +29,7 @@ typedef enum {
     OBJ_ARRAY,
     OBJ_DICT,
     OBJ_SET,
+    OBJ_TUPLE,
     OBJ_CLASS,
     OBJ_INSTANCE,
     OBJ_NATIVE,
@@ -101,6 +102,13 @@ typedef struct {
     ValueTable table;          /* Backing hash table (values are sentinels) */
 } ObjSet;
 
+/* Heap-allocated immutable tuple object. */
+typedef struct {
+    Obj obj;            /* Base object (must be first field) */
+    int count;          /* Number of elements (fixed at creation) */
+    Value* elements;    /* Heap-allocated array of Values (fixed size, NOT DynArray) */
+} ObjTuple;
+
 /* Heap-allocated breed class (struct definition). */
 typedef struct {
     Obj obj;                /* Base object (must be first field) */
@@ -146,6 +154,8 @@ typedef struct {
 #define AS_DICT(value)       ((ObjDict*)AS_OBJ(value))
 #define IS_SET(value)        (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_SET)
 #define AS_SET(value)        ((ObjSet*)AS_OBJ(value))
+#define IS_TUPLE(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_TUPLE)
+#define AS_TUPLE(value)      ((ObjTuple*)AS_OBJ(value))
 #define IS_CLASS(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLASS)
 #define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
 #define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
@@ -177,6 +187,10 @@ ObjDict* new_dict(ElemTypeKind key_type, ElemTypeKind val_type);
 /* Allocate a new ObjSet. Initializes empty ValueTable, sets element type.
  * Registered in the object linked list. */
 ObjSet* new_set(ElemTypeKind elem_type);
+
+/* Allocate a new ObjTuple. Copies elements into a new allocation, retains each.
+ * Registered in the object linked list. */
+ObjTuple* new_tuple(Value* elements, int count);
 
 /* Allocate a new ObjClass with the given name.
  * Initializes methods table, sets field_names=NULL, field_count=0.

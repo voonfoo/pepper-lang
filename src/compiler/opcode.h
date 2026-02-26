@@ -70,6 +70,7 @@ typedef enum {
     OP_ARRAY_NEW,       /* Create array from stack: [opcode][count] -- pop count values, push ObjArray */
     OP_DICT_NEW,        /* Create dict from stack: [opcode][count] -- pop count*2 values (k,v pairs), push ObjDict */
     OP_SET_NEW,         /* Create set from stack: [opcode][count] -- pop count values, push ObjSet */
+    OP_TUPLE_NEW,       /* Create tuple from stack: [opcode][count] -- pop count values, push ObjTuple */
 
     /* Closures */
     OP_CLOSURE,         /* Create closure: [opcode][constant_idx] + N * [is_local][index] */

@@ -159,6 +159,25 @@ ObjSet* new_set(ElemTypeKind elem_type) {
     return set;
 }
 
+ObjTuple* new_tuple(Value* elements, int count) {
+    ObjTuple* tuple = ALLOC(ObjTuple, 1);
+    if (tuple == NULL) return NULL;
+
+    tuple->obj.type = OBJ_TUPLE;
+    tuple->obj.ref_count = 1;
+    tuple->obj.next = objects;
+    objects = (Obj*)tuple;
+
+    tuple->count = count;
+    tuple->elements = ALLOC(Value, count);
+    for (int i = 0; i < count; i++) {
+        tuple->elements[i] = elements[i];
+        value_retain(elements[i]);  /* Retain heap-allocated elements */
+    }
+
+    return tuple;
+}
+
 void intern_table_init(void) {
     table_init(&intern_table);
     objects = NULL;
@@ -284,6 +303,13 @@ void obj_release(Obj* obj) {
             }
         }
 
+        if (obj->type == OBJ_TUPLE) {
+            ObjTuple* tuple = (ObjTuple*)obj;
+            for (int i = 0; i < tuple->count; i++) {
+                value_release(tuple->elements[i]);
+            }
+        }
+
         /* Remove from objects linked list. */
         if (objects == obj) {
             objects = obj->next;
@@ -404,6 +430,13 @@ void obj_free(Obj* obj) {
             /* Element release is handled in obj_release (not here). */
             value_table_free(&set->table);
             FREE(set);
+            break;
+        }
+        case OBJ_TUPLE: {
+            ObjTuple* tuple = (ObjTuple*)obj;
+            /* Element release is handled in obj_release (not here). */
+            FREE(tuple->elements);
+            FREE(tuple);
             break;
         }
         case OBJ_CLASS: {
