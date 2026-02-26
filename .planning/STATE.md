@@ -1,14 +1,14 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.1
+milestone: v1.0
 milestone_name: Language Completeness
 status: in-progress
-last_updated: "2026-02-26T03:55:00Z"
+last_updated: "2026-02-26T04:57:42Z"
 progress:
   total_phases: 3
   completed_phases: 3
-  total_plans: 9
-  completed_plans: 9
+  total_plans: 12
+  completed_plans: 10
 ---
 
 # Project State
@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Milestone v1.1 Language Completeness — Phase 10: Tuples
+**Current focus:** Milestone v1.1 Language Completeness — Phase 11: Matrices
 
 ## Current Position
 
-Phase: 10 of 13 (Tuples) -- COMPLETE
-Plan: 2 of 2 in current phase (all done)
-Status: Phase 10 Complete
-Last activity: 2026-02-26 — Plan 10-02 completed (tuple checker/compiler/VM: TYPE_TUPLE, compilation, structural equality)
+Phase: 11 of 13 (Matrices)
+Plan: 1 of 3 in current phase (11-01 complete)
+Status: Phase 11 In Progress
+Last activity: 2026-02-26 — Plan 11-01 completed (matrix foundations: ObjMatrix, constructor, methods, bark output)
 
-Progress: [##░░░░░░░░] 19% (v1.1)
+Progress: [##░░░░░░░░] 22% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 9
+- Total plans completed: 10
 - Average duration: 8min
-- Total execution time: 73min
+- Total execution time: 83min
 
 **By Phase:**
 
@@ -43,6 +43,7 @@ Progress: [##░░░░░░░░] 19% (v1.1)
 | 08 | 4 | 28min | 7min |
 | 09 | 3 | 30min | 10min |
 | 10 | 2 | 15min | 8min |
+| 11 | 1 | 10min | 10min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -54,6 +55,7 @@ Progress: [##░░░░░░░░] 19% (v1.1)
 - 09-03: 8min (2 tasks, 4 files)
 - 10-01: 3min (2 tasks, 7 files)
 - 10-02: 12min (2 tasks, 5 files)
+- 11-01: 10min (2 tasks, 13 files)
 
 *Updated after each plan completion*
 
@@ -86,6 +88,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 10]: Replaced is_hashable_type(kind) with recursive is_hashable_type_full(type*) for compound type traversal
 - [Phase 10]: Tuple elements() returns array typed with first element type for heterogeneous tuples
 - [Phase 10]: Tuple destructuring uses hidden $tup local with sequential OP_INDEX_GET
+- [Phase 11]: Parser member() accepts keyword tokens as member names after dot (fixes m.set where 'set' is TOKEN_SET_TYPE)
+- [Phase 11]: ObjMatrix uses flat double* data (not Value*) -- no ref-counted elements, no obj_release handling needed
+- [Phase 11]: Bark matrix output uses two-pass column alignment with smart float display (whole numbers as int, fractional as %.2f)
 
 ### Pending Todos
 
@@ -98,5 +103,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 10-02-PLAN.md (Phase 10 complete)
+Stopped at: Completed 11-01-PLAN.md
 Resume file: None
