@@ -7,6 +7,14 @@
 #include <string.h>
 #include <inttypes.h>
 
+/* Format a matrix value as int (if exact) or float with 2 decimals. */
+static int format_matrix_value(char* buf, size_t size, double val) {
+    if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
+        return snprintf(buf, size, "%" PRId64, (int64_t)val);
+    }
+    return snprintf(buf, size, "%.2f", val);
+}
+
 /* Pretty-print a matrix with column-aligned formatting. */
 static void print_matrix(ObjMatrix* m, FILE* stream) {
     fprintf(stream, "matrix(%dx%d):\n", m->rows, m->cols);
@@ -18,13 +26,7 @@ static void print_matrix(ObjMatrix* m, FILE* stream) {
     for (int r = 0; r < m->rows; r++) {
         for (int c = 0; c < m->cols; c++) {
             char tmp[32];
-            double val = m->data[r * m->cols + c];
-            if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
-            } else {
-                snprintf(tmp, sizeof(tmp), "%.2f", val);
-            }
-            int len = (int)strlen(tmp);
+            int len = format_matrix_value(tmp, sizeof(tmp), m->data[r * m->cols + c]);
             if (len > col_widths[c]) col_widths[c] = len;
         }
     }
@@ -33,12 +35,7 @@ static void print_matrix(ObjMatrix* m, FILE* stream) {
         fprintf(stream, "| ");
         for (int c = 0; c < m->cols; c++) {
             char tmp[32];
-            double val = m->data[r * m->cols + c];
-            if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                snprintf(tmp, sizeof(tmp), "%" PRId64, (int64_t)val);
-            } else {
-                snprintf(tmp, sizeof(tmp), "%.2f", val);
-            }
+            format_matrix_value(tmp, sizeof(tmp), m->data[r * m->cols + c]);
             fprintf(stream, "%*s", col_widths[c], tmp);
             if (c < m->cols - 1) fprintf(stream, "  ");
         }
@@ -97,13 +94,13 @@ bool values_equal(Value a, Value b) {
                 ObjDict* db = AS_DICT(b);
                 if (da->table.count != db->table.count) return false;
                 /* Check every entry in A exists with equal value in B */
-                for (int i = 0; i < da->table.capacity; i++) {
-                    ValueEntry* entry = &da->table.entries[i];
-                    if (!entry->is_occupied || entry->is_tombstone) continue;
+                { int found = 0; ValueEntry* entry;
+                VALUE_TABLE_FOREACH(&da->table, entry) {
                     Value found_val;
                     if (!value_table_get(&db->table, entry->key, &found_val)) return false;
                     if (!values_equal(entry->value, found_val)) return false;
-                }
+                    if (++found == da->table.count) break;
+                }}
                 return true;
             }
 
@@ -113,11 +110,11 @@ bool values_equal(Value a, Value b) {
                 ObjSet* sb = AS_SET(b);
                 if (sa->table.count != sb->table.count) return false;
                 /* Check every element in A exists in B */
-                for (int i = 0; i < sa->table.capacity; i++) {
-                    ValueEntry* entry = &sa->table.entries[i];
-                    if (!entry->is_occupied || entry->is_tombstone) continue;
+                { int found = 0; ValueEntry* entry;
+                VALUE_TABLE_FOREACH(&sa->table, entry) {
                     if (!value_table_get(&sb->table, entry->key, NULL)) return false;
-                }
+                    if (++found == sa->table.count) break;
+                }}
                 return true;
             }
 
@@ -214,46 +211,42 @@ void value_to_string(Value value, StringBuffer* buf) {
                 ObjDict* dict = AS_DICT(value);
                 string_buffer_append(buf, "{", 1);
                 int printed = 0;
-                for (int i = 0; i < dict->table.capacity; i++) {
-                    ValueEntry* entry = &dict->table.entries[i];
-                    if (entry->is_occupied && !entry->is_tombstone) {
-                        if (printed > 0) string_buffer_append(buf, ", ", 2);
-                        if (IS_STRING(entry->key)) {
-                            string_buffer_append(buf, "\"", 1);
-                            value_to_string(entry->key, buf);
-                            string_buffer_append(buf, "\"", 1);
-                        } else {
-                            value_to_string(entry->key, buf);
-                        }
-                        string_buffer_append(buf, ": ", 2);
-                        if (IS_STRING(entry->value)) {
-                            string_buffer_append(buf, "\"", 1);
-                            value_to_string(entry->value, buf);
-                            string_buffer_append(buf, "\"", 1);
-                        } else {
-                            value_to_string(entry->value, buf);
-                        }
-                        printed++;
+                ValueEntry* entry;
+                VALUE_TABLE_FOREACH(&dict->table, entry) {
+                    if (printed > 0) string_buffer_append(buf, ", ", 2);
+                    if (IS_STRING(entry->key)) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(entry->key, buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(entry->key, buf);
                     }
+                    string_buffer_append(buf, ": ", 2);
+                    if (IS_STRING(entry->value)) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(entry->value, buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(entry->value, buf);
+                    }
+                    if (++printed == dict->table.count) break;
                 }
                 string_buffer_append(buf, "}", 1);
             } else if (OBJ_TYPE(value) == OBJ_SET) {
                 ObjSet* set = AS_SET(value);
                 string_buffer_append(buf, "{", 1);
                 int printed = 0;
-                for (int i = 0; i < set->table.capacity; i++) {
-                    ValueEntry* entry = &set->table.entries[i];
-                    if (entry->is_occupied && !entry->is_tombstone) {
-                        if (printed > 0) string_buffer_append(buf, ", ", 2);
-                        if (IS_STRING(entry->key)) {
-                            string_buffer_append(buf, "\"", 1);
-                            value_to_string(entry->key, buf);
-                            string_buffer_append(buf, "\"", 1);
-                        } else {
-                            value_to_string(entry->key, buf);
-                        }
-                        printed++;
+                ValueEntry* sentry;
+                VALUE_TABLE_FOREACH(&set->table, sentry) {
+                    if (printed > 0) string_buffer_append(buf, ", ", 2);
+                    if (IS_STRING(sentry->key)) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(sentry->key, buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(sentry->key, buf);
                     }
+                    if (++printed == set->table.count) break;
                 }
                 string_buffer_append(buf, "}", 1);
             } else if (OBJ_TYPE(value) == OBJ_TUPLE) {
@@ -279,13 +272,8 @@ void value_to_string(Value value, StringBuffer* buf) {
                     for (int c = 0; c < m->cols; c++) {
                         if (c > 0) string_buffer_append(buf, ", ", 2);
                         char mbuf[32];
-                        double val = m->data[r * m->cols + c];
-                        if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
-                            snprintf(mbuf, sizeof(mbuf), "%" PRId64, (int64_t)val);
-                        } else {
-                            snprintf(mbuf, sizeof(mbuf), "%.2f", val);
-                        }
-                        string_buffer_append(buf, mbuf, (int)strlen(mbuf));
+                        int mlen = format_matrix_value(mbuf, sizeof(mbuf), m->data[r * m->cols + c]);
+                        string_buffer_append(buf, mbuf, mlen);
                     }
                     string_buffer_append(buf, "]", 1);
                 }

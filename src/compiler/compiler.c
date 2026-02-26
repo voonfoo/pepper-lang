@@ -89,6 +89,7 @@ static void register_breed_fields(const char* name, int name_len,
                                    const char** field_names, int* field_name_lens,
                                    int field_count) {
     BreedFieldInfo* info = malloc(sizeof(BreedFieldInfo));
+    if (info == NULL) return;
     info->breed_name = name;
     info->breed_name_len = name_len;
     info->field_names = field_names;
@@ -140,6 +141,7 @@ static void register_function_defaults(const char* name, int name_len,
                                         int param_count, int required_count,
                                         ASTNode** defaults, Token* param_names) {
     FunctionDefaultsInfo* info = malloc(sizeof(FunctionDefaultsInfo));
+    if (info == NULL) return;
     info->name = name;
     info->name_len = name_len;
     info->owns_name = owns_name;
@@ -1405,6 +1407,7 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
     /* Register defaults for call-site filling */
     if (node->fn_def.default_count > 0) {
         Token* pnames = malloc(sizeof(Token) * (size_t)node->fn_def.param_count);
+        if (pnames == NULL) return;
         for (int i = 0; i < node->fn_def.param_count; i++) {
             pnames[i] = node->fn_def.params[i]->param.name;
         }
@@ -1497,7 +1500,9 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
     int* merged_field_name_lens = NULL;
     if (total_field_count > 0) {
         merged_field_names = malloc(sizeof(const char*) * (size_t)total_field_count);
+        if (merged_field_names == NULL) return;
         merged_field_name_lens = malloc(sizeof(int) * (size_t)total_field_count);
+        if (merged_field_name_lens == NULL) { free(merged_field_names); return; }
 
         /* Copy parent fields first */
         for (int i = 0; i < parent_field_count; i++) {
@@ -1628,6 +1633,7 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
         if (member->fn_def.default_count > 0) {
             int key_len = node->breed_def.name.length + 1 + member->fn_def.name.length;
             char* method_key = malloc((size_t)(key_len + 1));
+            if (method_key == NULL) return;
             memcpy(method_key, node->breed_def.name.start, (size_t)node->breed_def.name.length);
             method_key[node->breed_def.name.length] = '.';
             memcpy(method_key + node->breed_def.name.length + 1,
@@ -1635,6 +1641,7 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
             method_key[key_len] = '\0';
 
             Token* mpnames = malloc(sizeof(Token) * (size_t)member->fn_def.param_count);
+            if (mpnames == NULL) { free(method_key); return; }
             for (int j = 0; j < member->fn_def.param_count; j++) {
                 mpnames[j] = member->fn_def.params[j]->param.name;
             }

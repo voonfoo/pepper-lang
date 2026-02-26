@@ -10,14 +10,19 @@ static Table intern_table;
 /* Global linked list of all heap objects (for tracking). */
 static Obj* objects = NULL;
 
+/* Initialize object header and link into the global object list. */
+#define INIT_OBJ(ptr, obj_type) do { \
+    (ptr)->obj.type = (obj_type);    \
+    (ptr)->obj.ref_count = 1;        \
+    (ptr)->obj.next = objects;       \
+    objects = (Obj*)(ptr);           \
+} while(0)
+
 ObjFunction* new_function(void) {
     ObjFunction* fn = ALLOC(ObjFunction, 1);
     if (fn == NULL) return NULL;
 
-    fn->obj.type = OBJ_FUNCTION;
-    fn->obj.ref_count = 1;
-    fn->obj.next = objects;
-    objects = (Obj*)fn;
+    INIT_OBJ(fn, OBJ_FUNCTION);
 
     fn->arity = 0;
     fn->upvalue_count = 0;
@@ -37,10 +42,7 @@ ObjClosure* new_closure(ObjFunction* function) {
     ObjClosure* closure = ALLOC(ObjClosure, 1);
     if (closure == NULL) return NULL;
 
-    closure->obj.type = OBJ_CLOSURE;
-    closure->obj.ref_count = 1;
-    closure->obj.next = objects;
-    objects = (Obj*)closure;
+    INIT_OBJ(closure, OBJ_CLOSURE);
 
     closure->function = function;
     closure->upvalues = upvalues;
@@ -53,10 +55,7 @@ ObjUpvalue* new_upvalue(Value* slot) {
     ObjUpvalue* upvalue = ALLOC(ObjUpvalue, 1);
     if (upvalue == NULL) return NULL;
 
-    upvalue->obj.type = OBJ_UPVALUE;
-    upvalue->obj.ref_count = 1;
-    upvalue->obj.next = objects;
-    objects = (Obj*)upvalue;
+    INIT_OBJ(upvalue, OBJ_UPVALUE);
 
     upvalue->location = slot;
     upvalue->closed = BOOL_VAL(false); /* Sentinel */
@@ -69,10 +68,7 @@ ObjClass* new_class(ObjString* name) {
     ObjClass* klass = ALLOC(ObjClass, 1);
     if (klass == NULL) return NULL;
 
-    klass->obj.type = OBJ_CLASS;
-    klass->obj.ref_count = 1;
-    klass->obj.next = objects;
-    objects = (Obj*)klass;
+    INIT_OBJ(klass, OBJ_CLASS);
 
     klass->name = name;
     table_init(&klass->methods);
@@ -87,10 +83,7 @@ ObjInstance* new_instance(ObjClass* klass) {
     ObjInstance* instance = ALLOC(ObjInstance, 1);
     if (instance == NULL) return NULL;
 
-    instance->obj.type = OBJ_INSTANCE;
-    instance->obj.ref_count = 1;
-    instance->obj.next = objects;
-    objects = (Obj*)instance;
+    INIT_OBJ(instance, OBJ_INSTANCE);
 
     instance->klass = klass;
     table_init(&instance->fields);
@@ -102,10 +95,7 @@ ObjNative* new_native(NativeFn function, int arity, const char* name) {
     ObjNative* native = ALLOC(ObjNative, 1);
     if (native == NULL) return NULL;
 
-    native->obj.type = OBJ_NATIVE;
-    native->obj.ref_count = 1;
-    native->obj.next = objects;
-    objects = (Obj*)native;
+    INIT_OBJ(native, OBJ_NATIVE);
 
     native->function = function;
     native->arity = arity;
@@ -118,10 +108,7 @@ ObjArray* new_array(ElemTypeKind elem_type) {
     ObjArray* arr = ALLOC(ObjArray, 1);
     if (arr == NULL) return NULL;
 
-    arr->obj.type = OBJ_ARRAY;
-    arr->obj.ref_count = 1;
-    arr->obj.next = objects;
-    objects = (Obj*)arr;
+    INIT_OBJ(arr, OBJ_ARRAY);
 
     arr->element_type = elem_type;
     ARRAY_INIT(arr->elements, Value);
@@ -133,10 +120,7 @@ ObjDict* new_dict(ElemTypeKind key_type, ElemTypeKind val_type) {
     ObjDict* dict = ALLOC(ObjDict, 1);
     if (dict == NULL) return NULL;
 
-    dict->obj.type = OBJ_DICT;
-    dict->obj.ref_count = 1;
-    dict->obj.next = objects;
-    objects = (Obj*)dict;
+    INIT_OBJ(dict, OBJ_DICT);
 
     dict->key_type = key_type;
     dict->value_type = val_type;
@@ -149,10 +133,7 @@ ObjSet* new_set(ElemTypeKind elem_type) {
     ObjSet* set = ALLOC(ObjSet, 1);
     if (set == NULL) return NULL;
 
-    set->obj.type = OBJ_SET;
-    set->obj.ref_count = 1;
-    set->obj.next = objects;
-    objects = (Obj*)set;
+    INIT_OBJ(set, OBJ_SET);
 
     set->element_type = elem_type;
     value_table_init(&set->table);
@@ -164,10 +145,7 @@ ObjTuple* new_tuple(Value* elements, int count) {
     ObjTuple* tuple = ALLOC(ObjTuple, 1);
     if (tuple == NULL) return NULL;
 
-    tuple->obj.type = OBJ_TUPLE;
-    tuple->obj.ref_count = 1;
-    tuple->obj.next = objects;
-    objects = (Obj*)tuple;
+    INIT_OBJ(tuple, OBJ_TUPLE);
 
     tuple->count = count;
     tuple->elements = ALLOC(Value, count);
@@ -183,10 +161,7 @@ ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
     ObjMatrix* matrix = ALLOC(ObjMatrix, 1);
     if (matrix == NULL) return NULL;
 
-    matrix->obj.type = OBJ_MATRIX;
-    matrix->obj.ref_count = 1;
-    matrix->obj.next = objects;
-    objects = (Obj*)matrix;
+    INIT_OBJ(matrix, OBJ_MATRIX);
 
     matrix->rows = rows;
     matrix->cols = cols;
@@ -220,10 +195,7 @@ static ObjString* allocate_string(char* chars, int length, uint32_t hash) {
     ObjString* string = ALLOC(ObjString, 1);
     if (string == NULL) return NULL;
 
-    string->obj.type = OBJ_STRING;
-    string->obj.ref_count = 1;
-    string->obj.next = objects;
-    objects = (Obj*)string;
+    INIT_OBJ(string, OBJ_STRING);
 
     string->length = length;
     string->hash = hash;
