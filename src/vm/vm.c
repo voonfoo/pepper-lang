@@ -2063,11 +2063,74 @@ static InterpretResult run(VM* vm) {
             }
 
             case OP_MATRIX_NEW: {
-                uint8_t arg_count = READ_BYTE();
+                uint8_t mode = READ_BYTE();
+
+                if (mode == 4) {
+                    /* Literal mode: pop rows*cols values, create matrix */
+                    uint8_t lit_rows = READ_BYTE();
+                    uint8_t lit_cols = READ_BYTE();
+                    int total = lit_rows * lit_cols;
+
+                    ObjMatrix* matrix = new_matrix(lit_rows, lit_cols, 0.0);
+
+                    /* Values are on stack in row-major order: first element deepest */
+                    for (int i = total - 1; i >= 0; i--) {
+                        Value v = pop(vm);
+                        if (IS_INT(v)) matrix->data[i] = (double)AS_INT(v);
+                        else if (IS_FLOAT(v)) matrix->data[i] = AS_FLOAT(v);
+                        else {
+                            runtime_error(vm, "Ruh-roh! Matrix literal elements must be numeric, pup!");
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                    }
+                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
+                if (mode == 5) {
+                    /* Identity: pop 1 arg (n), create NxN identity matrix */
+                    Value n_val = pop(vm);
+                    if (!IS_INT(n_val)) {
+                        runtime_error(vm, "Ruh-roh! Matrix.identity() argument must be an integer, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    int n = (int)AS_INT(n_val);
+                    if (n <= 0) {
+                        runtime_error(vm, "Ruh-roh! Matrix.identity() size must be positive, got %d, pup!", n);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjMatrix* matrix = new_matrix(n, n, 0.0);
+                    for (int i = 0; i < n; i++) {
+                        matrix->data[i * n + i] = 1.0;
+                    }
+                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
+                if (mode == 6) {
+                    /* Zeros: pop 2 args (rows, cols), create zero matrix */
+                    Value cols_val = pop(vm);
+                    Value rows_val = pop(vm);
+                    if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
+                        runtime_error(vm, "Ruh-roh! Matrix.zeros() arguments must be integers, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    int zrows = (int)AS_INT(rows_val);
+                    int zcols = (int)AS_INT(cols_val);
+                    if (zrows <= 0 || zcols <= 0) {
+                        runtime_error(vm, "Ruh-roh! Matrix.zeros() dimensions must be positive, got %dx%d, pup!", zrows, zcols);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjMatrix* matrix = new_matrix(zrows, zcols, 0.0);
+                    if (!push(vm, OBJ_VAL(matrix))) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
+                /* Modes 2, 3: existing constructor handling */
                 int rows, cols;
                 double fill = 0.0;
 
-                if (arg_count == 3) {
+                if (mode == 3) {
                     Value fill_val = pop(vm);
                     Value cols_val = pop(vm);
                     Value rows_val = pop(vm);
@@ -2083,7 +2146,7 @@ static InterpretResult run(VM* vm) {
                         runtime_error(vm, "Ruh-roh! Matrix fill value must be numeric, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                } else if (arg_count == 2) {
+                } else if (mode == 2) {
                     Value cols_val = pop(vm);
                     Value rows_val = pop(vm);
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {

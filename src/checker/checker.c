@@ -2372,10 +2372,64 @@ static PepperType check_tuple_destructure(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
+/* ---------- Matrix literal type checking ---------- */
+
+static PepperType check_matrix_literal(Checker* c, ASTNode* node) {
+    /* node is NODE_ARRAY_LITERAL whose elements should be NODE_ARRAY_LITERAL (rows) */
+    int row_count = node->array_literal.element_count;
+    if (row_count == 0) {
+        type_error(c, node, "empty matrix literal is not allowed -- use Matrix(rows, cols), pup!");
+        return TYPE_ERROR_VAL;
+    }
+
+    int col_count = -1;  /* Will be set from first row */
+
+    for (int r = 0; r < row_count; r++) {
+        ASTNode* row = node->array_literal.elements[r];
+        if (row->type != NODE_ARRAY_LITERAL) {
+            type_error(c, row, "matrix literal rows must be arrays, e.g. [[1, 2], [3, 4]], pup!");
+            return TYPE_ERROR_VAL;
+        }
+
+        int this_col_count = row->array_literal.element_count;
+        if (this_col_count == 0) {
+            type_error(c, row, "matrix literal row %d is empty, pup!", r);
+            return TYPE_ERROR_VAL;
+        }
+
+        if (col_count == -1) {
+            col_count = this_col_count;
+        } else if (this_col_count != col_count) {
+            type_error(c, row, "matrix literal row %d has %d elements, expected %d (all rows must be same length), pup!",
+                       r, this_col_count, col_count);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Check each element is numeric (int or float) */
+        for (int ci = 0; ci < this_col_count; ci++) {
+            PepperType elem_type = check_node(c, row->array_literal.elements[ci], NULL);
+            if (elem_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+            if (elem_type.kind != TYPE_INT && elem_type.kind != TYPE_FLOAT) {
+                type_error(c, row->array_literal.elements[ci],
+                           "matrix literal elements must be numeric (int or float), got %s, pup!",
+                           type_name_full(&elem_type));
+                return TYPE_ERROR_VAL;
+            }
+        }
+    }
+
+    return TYPE_MATRIX_VAL;
+}
+
 /* ---------- Array literal type checking ---------- */
 
 static PepperType check_array_literal(Checker* c, ASTNode* node,
                                       const PepperType* expected) {
+    /* Matrix literal: let m: matrix = [[1, 2], [3, 4]] */
+    if (expected != NULL && expected->kind == TYPE_MATRIX) {
+        return check_matrix_literal(c, node);
+    }
+
     int count = node->array_literal.element_count;
 
     if (count == 0) {

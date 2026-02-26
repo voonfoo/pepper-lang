@@ -524,9 +524,38 @@ static void add_local(Compiler* c, Token name, bool is_mutable) {
     local->is_captured = false;
 }
 
+static void emit_matrix_literal(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+    int row_count = node->array_literal.element_count;
+    int col_count = node->array_literal.elements[0]->array_literal.element_count;
+
+    /* Emit all elements in row-major order */
+    for (int r = 0; r < row_count; r++) {
+        ASTNode* row = node->array_literal.elements[r];
+        for (int ci = 0; ci < col_count; ci++) {
+            emit_node(c, row->array_literal.elements[ci]);
+        }
+    }
+
+    /* Emit: OP_MATRIX_NEW, mode=4 (literal), rows_byte, cols_byte */
+    emit_byte(c, OP_MATRIX_NEW, line, col);
+    emit_byte(c, 4, line, col);  /* mode 4 = literal */
+    emit_byte(c, (uint8_t)row_count, line, col);
+    emit_byte(c, (uint8_t)col_count, line, col);
+}
+
 static void emit_var_decl(Compiler* c, ASTNode* node) {
-    /* Compile the initializer -- its value ends up on stack at the local's slot */
-    emit_node(c, node->var_decl.initializer);
+    /* Check for matrix literal: let m: matrix = [[...], [...]] */
+    if (node->var_decl.type_ann != NULL &&
+        node->var_decl.type_ann->type_ann.name.type == TOKEN_MATRIX_TYPE &&
+        node->var_decl.initializer != NULL &&
+        node->var_decl.initializer->type == NODE_ARRAY_LITERAL) {
+        emit_matrix_literal(c, node->var_decl.initializer);
+    } else {
+        /* Compile the initializer -- its value ends up on stack at the local's slot */
+        emit_node(c, node->var_decl.initializer);
+    }
     add_local(c, node->var_decl.name, node->var_decl.is_mutable);
 }
 
