@@ -45,12 +45,13 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
   3. Placing a non-default parameter after a default parameter is rejected at parse time
   4. Nested compound type names like `dict[str, [int]]` display correctly in error messages without truncation or garbage
   5. All container insert/remove operations (including arrays) correctly retain and release heap objects with no memory leaks on basic round-trips
-**Plans**: 3
+**Plans**: 4/4 Complete
 
 Plans:
-- [ ] 08-01: Infrastructure — value_hash, ValueTable, retain/release, type_name_full (Wave 1)
-- [ ] 08-02: Infrastructure — OP_INVOKE switch refactor, method chaining, available-methods errors (Wave 1)
-- [ ] 08-03: Default Parameters — parser, checker, compiler with named args and call-site filling (Wave 2)
+- [x] 08-01: Infrastructure — value_hash, ValueTable, retain/release, type_name_full (Wave 1)
+- [x] 08-02: Infrastructure — OP_INVOKE switch refactor, method chaining, available-methods errors (Wave 1)
+- [x] 08-03: Default Parameters — parser, checker, compiler with named args and call-site filling (Wave 2)
+- [x] 08-04: Fix type_name_full static buffer aliasing — StringBuffer-based recursive implementation (Wave 1)
 
 ### Phase 9: Dictionaries + Sets
 **Goal**: Users can create, query, mutate, and iterate over typed dictionaries and sets using literal syntax and method calls
