@@ -117,20 +117,20 @@ Plans:
 - [x] 12-02: Compiler/VM -- OP_INHERIT copy-down, OP_SUPER_INVOKE, merged field emission, super call compilation (Wave 2)
 
 ### Phase 13: Pattern Matching
-**Goal**: Users can write multi-arm sniff expressions that match on values, types, wildcards, and guard conditions — binding matched values to variables
+**Goal**: Users can write multi-arm `dig`/`bone` pattern matching statements that match on values, types, wildcards, and guard conditions — binding matched values to variables
 **Depends on**: Phase 12
 **Requirements**: PMTCH-01, PMTCH-02, PMTCH-03, PMTCH-04, PMTCH-05, PMTCH-06
 **Success Criteria** (what must be TRUE):
-  1. User can write a `sniff x` with `case 1:`, `case 2:` arms — the correct arm executes for each value; no arm matching causes fallthrough to `else` if present
-  2. User can write `case is int:` and `case is Dog:` arms — the correct arm executes based on the runtime type of the subject; type patterns work across breed hierarchies (a Dog matches `case is Animal:`)
-  3. User can write `case _:` as a wildcard arm — it matches any value not caught by earlier arms
-  4. User can write `case n:` (no literal) to bind the matched value to a new variable `n` scoped to that arm's body
-  5. User can add `sniff condition` guard clauses to a case arm — the arm only matches when the guard is true, falling through to the next arm otherwise
-**Plans**: TBD
+  1. User can write a `dig x:` with `bone 1:`, `bone 2:` arms — the correct arm executes for each value; mandatory `else:` arm handles unmatched cases
+  2. User can write `bone is int:` and `bone is Dog:` arms — the correct arm executes based on the runtime type of the subject; type patterns work across breed hierarchies (a Dog matches `bone is Animal:`)
+  3. User can write `bone _:` as a wildcard arm — it matches any value not caught by earlier arms
+  4. User can write `bone n:` (no literal) to bind the matched value to a new immutable variable `n` scoped to that arm's body
+  5. User can add `when condition` guard clauses to a binding arm — the arm only matches when the guard is true, falling through to the next arm otherwise
+**Plans**: 2 plans
 
 Plans:
-- [ ] 13-01: TBD
-- [ ] 13-02: TBD
+- [ ] 13-01: Lexer keywords (TOKEN_DIG/TOKEN_BONE), parser (NODE_DIG AST), checker (pattern-kind enforcement, duplicate/unreachable detection, binding/guard validation) (Wave 1)
+- [ ] 13-02: Compiler (emit_dig cascading jumps), VM (OP_TYPE_CHECK opcode), debug disassembly (Wave 2)
 
 ## Progress
 
