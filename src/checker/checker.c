@@ -23,6 +23,8 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_VOID:     return "void";
         case TYPE_ERROR:    return "<error>";
         case TYPE_ARRAY:    return "[?]";
+        case TYPE_DICT:     return "dict";
+        case TYPE_SET:      return "set";
         case TYPE_BREED:    return "<breed>";
         case TYPE_FUNCTION: return "fn(?)";
     }
@@ -41,6 +43,30 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
             string_buffer_append_char(buf, '[');
             if (type->array.element_type != NULL) {
                 type_name_to_buffer(type->array.element_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
+        case TYPE_DICT:
+            string_buffer_append(buf, "dict[", 5);
+            if (type->dict.key_type != NULL) {
+                type_name_to_buffer(type->dict.key_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append(buf, ", ", 2);
+            if (type->dict.value_type != NULL) {
+                type_name_to_buffer(type->dict.value_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
+        case TYPE_SET:
+            string_buffer_append(buf, "set[", 4);
+            if (type->set.element_type != NULL) {
+                type_name_to_buffer(type->set.element_type, buf);
             } else {
                 string_buffer_append_char(buf, '?');
             }
@@ -76,7 +102,8 @@ const char* type_name_full(const PepperType* type) {
     /* Simple types: return a string literal (no buffer needed).
      * This allows two type_name_full calls in the same printf to work
      * because the pointers are independent static strings. */
-    if (type->kind != TYPE_ARRAY && type->kind != TYPE_BREED &&
+    if (type->kind != TYPE_ARRAY && type->kind != TYPE_DICT &&
+        type->kind != TYPE_SET && type->kind != TYPE_BREED &&
         type->kind != TYPE_FUNCTION) {
         return type_name(type->kind);
     }
@@ -97,6 +124,13 @@ bool types_equal(const PepperType* a, const PepperType* b) {
             return a->array.element_type == b->array.element_type;
         }
         return types_equal(a->array.element_type, b->array.element_type);
+    }
+    if (a->kind == TYPE_DICT) {
+        return types_equal(a->dict.key_type, b->dict.key_type) &&
+               types_equal(a->dict.value_type, b->dict.value_type);
+    }
+    if (a->kind == TYPE_SET) {
+        return types_equal(a->set.element_type, b->set.element_type);
     }
     if (a->kind == TYPE_BREED) {
         return a->breed.name_len == b->breed.name_len &&
@@ -273,6 +307,13 @@ static void type_error(Checker* c, ASTNode* node, const char* fmt, ...) {
     ARRAY_PUSH(c->errors, TypeErrorInfo, err);
 }
 
+/* ---------- Hashability check ---------- */
+
+static bool is_hashable_type(PepperTypeKind kind) {
+    return kind == TYPE_INT || kind == TYPE_FLOAT ||
+           kind == TYPE_STR || kind == TYPE_BOOL;
+}
+
 /* ---------- Type resolution from annotation ---------- */
 
 static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
@@ -320,6 +361,61 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
         result.function.param_types = param_types;
         result.function.param_count = param_count;
         result.function.return_type = return_type;
+        return result;
+    }
+
+    /* Dict type: dict[K, V] */
+    if (name.type == TOKEN_DICT_TYPE) {
+        ASTNode* key_ann = type_ann->type_ann.inner_type;
+        ASTNode* val_ann = (type_ann->type_ann.fn_param_count > 0)
+                           ? type_ann->type_ann.fn_param_types[0] : NULL;
+
+        if (key_ann == NULL || val_ann == NULL) {
+            type_error(c, type_ann, "dict type requires key and value types: dict[K, V]");
+            return TYPE_ERROR_VAL;
+        }
+
+        PepperType key_type = resolve_type(c, key_ann);
+        if (key_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+        /* Enforce hashable key type (DICT-07) */
+        if (!is_hashable_type(key_type.kind)) {
+            type_error(c, key_ann, "dict key type must be hashable (int, float, str, or bool), got %s",
+                       type_name_full(&key_type));
+            return TYPE_ERROR_VAL;
+        }
+
+        PepperType val_type = resolve_type(c, val_ann);
+        if (val_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+        PepperType result;
+        result.kind = TYPE_DICT;
+        result.dict.key_type = clone_type(&key_type, c->arena);
+        result.dict.value_type = clone_type(&val_type, c->arena);
+        return result;
+    }
+
+    /* Set type: set[T] */
+    if (name.type == TOKEN_SET_TYPE) {
+        ASTNode* elem_ann = type_ann->type_ann.inner_type;
+        if (elem_ann == NULL) {
+            type_error(c, type_ann, "set type requires element type: set[T]");
+            return TYPE_ERROR_VAL;
+        }
+
+        PepperType elem_type = resolve_type(c, elem_ann);
+        if (elem_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+        /* Enforce hashable element type (SET-06) */
+        if (!is_hashable_type(elem_type.kind)) {
+            type_error(c, elem_ann, "set element type must be hashable (int, float, str, or bool), got %s",
+                       type_name_full(&elem_type));
+            return TYPE_ERROR_VAL;
+        }
+
+        PepperType result;
+        result.kind = TYPE_SET;
+        result.set.element_type = clone_type(&elem_type, c->arena);
         return result;
     }
 
@@ -737,22 +833,38 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
             return TYPE_VOID_VAL;
         }
 
-        if (obj_type.kind != TYPE_ARRAY) {
-            type_error(c, node, "only arrays support index assignment, pup!");
-            return TYPE_ERROR_VAL;
+        if (obj_type.kind == TYPE_ARRAY) {
+            if (idx_type.kind != TYPE_INT) {
+                type_error(c, node, "array index must be int, got %s",
+                           type_name(idx_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            if (obj_type.array.element_type != NULL &&
+                !types_equal(&val_type, obj_type.array.element_type)) {
+                type_error(c, node, "type error: expected %s, got %s",
+                           type_name_full(obj_type.array.element_type),
+                           type_name_full(&val_type));
+            }
+            return TYPE_VOID_VAL;
         }
-        if (idx_type.kind != TYPE_INT) {
-            type_error(c, node, "array index must be int, got %s",
-                       type_name(idx_type.kind));
-            return TYPE_ERROR_VAL;
+        if (obj_type.kind == TYPE_DICT) {
+            if (obj_type.dict.key_type != NULL &&
+                !types_equal(&idx_type, obj_type.dict.key_type)) {
+                type_error(c, node, "dict key must be %s, got %s",
+                           type_name_full(obj_type.dict.key_type),
+                           type_name_full(&idx_type));
+                return TYPE_ERROR_VAL;
+            }
+            if (obj_type.dict.value_type != NULL &&
+                !types_equal(&val_type, obj_type.dict.value_type)) {
+                type_error(c, node, "type error: expected %s, got %s",
+                           type_name_full(obj_type.dict.value_type),
+                           type_name_full(&val_type));
+            }
+            return TYPE_VOID_VAL;
         }
-        if (obj_type.array.element_type != NULL &&
-            !types_equal(&val_type, obj_type.array.element_type)) {
-            type_error(c, node, "type error: expected %s, got %s",
-                       type_name_full(obj_type.array.element_type),
-                       type_name_full(&val_type));
-        }
-        return TYPE_VOID_VAL;
+        type_error(c, node, "only arrays and dicts support index assignment, pup!");
+        return TYPE_ERROR_VAL;
     }
 
     /* Member assignment: obj.field = val */
@@ -985,6 +1097,232 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (recv_type.kind == TYPE_DICT) {
+        /* has(key) -> bool */
+        if (method_name.length == 3 && memcmp(method_name.start, "has", 3) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "has() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.dict.key_type != NULL &&
+                !types_equal(&arg_type, recv_type.dict.key_type)) {
+                type_error(c, node->call.args[0],
+                           "has() argument must be %s, got %s",
+                           type_name_full(recv_type.dict.key_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BOOL_VAL;
+        }
+        /* get(key, default) -> V */
+        if (method_name.length == 3 && memcmp(method_name.start, "get", 3) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "get() takes exactly 2 arguments (key, default), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType key_arg = check_node(c, node->call.args[0], NULL);
+            if (key_arg.kind != TYPE_ERROR && recv_type.dict.key_type != NULL &&
+                !types_equal(&key_arg, recv_type.dict.key_type)) {
+                type_error(c, node->call.args[0],
+                           "get() key must be %s, got %s",
+                           type_name_full(recv_type.dict.key_type),
+                           type_name_full(&key_arg));
+                return TYPE_ERROR_VAL;
+            }
+            PepperType default_arg = check_node(c, node->call.args[1], NULL);
+            if (default_arg.kind != TYPE_ERROR && recv_type.dict.value_type != NULL &&
+                !types_equal(&default_arg, recv_type.dict.value_type)) {
+                type_error(c, node->call.args[1],
+                           "get() default must be %s, got %s",
+                           type_name_full(recv_type.dict.value_type),
+                           type_name_full(&default_arg));
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.dict.value_type != NULL) return *recv_type.dict.value_type;
+            return TYPE_ERROR_VAL;
+        }
+        /* remove(key) -> void */
+        if (method_name.length == 6 && memcmp(method_name.start, "remove", 6) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "remove() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.dict.key_type != NULL &&
+                !types_equal(&arg_type, recv_type.dict.key_type)) {
+                type_error(c, node->call.args[0],
+                           "remove() argument must be %s, got %s",
+                           type_name_full(recv_type.dict.key_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* length() -> int */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* keys() -> [K] */
+        if (method_name.length == 4 && memcmp(method_name.start, "keys", 4) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "keys() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = recv_type.dict.key_type;
+            return result;
+        }
+        /* values() -> [V] */
+        if (method_name.length == 6 && memcmp(method_name.start, "values", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "values() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = recv_type.dict.value_type;
+            return result;
+        }
+        /* merge(other) -> dict[K, V] */
+        if (method_name.length == 5 && memcmp(method_name.start, "merge", 5) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "merge() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && !types_equal(&arg_type, &recv_type)) {
+                type_error(c, node->call.args[0],
+                           "merge() argument must be %s, got %s",
+                           type_name_full(&recv_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* Returns a new dict of the same type */
+        }
+        type_error(c, node, "%s has no method '%.*s', pup! Available methods: has, get, remove, length, keys, values, merge",
+                   type_name_full(&recv_type), method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
+    if (recv_type.kind == TYPE_SET) {
+        /* add(value) -> void */
+        if (method_name.length == 3 && memcmp(method_name.start, "add", 3) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "add() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.set.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.set.element_type)) {
+                type_error(c, node->call.args[0],
+                           "add() argument must be %s, got %s",
+                           type_name_full(recv_type.set.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* remove(value) -> void */
+        if (method_name.length == 6 && memcmp(method_name.start, "remove", 6) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "remove() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.set.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.set.element_type)) {
+                type_error(c, node->call.args[0],
+                           "remove() argument must be %s, got %s",
+                           type_name_full(recv_type.set.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* has(value) -> bool */
+        if (method_name.length == 3 && memcmp(method_name.start, "has", 3) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "has() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.set.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.set.element_type)) {
+                type_error(c, node->call.args[0],
+                           "has() argument must be %s, got %s",
+                           type_name_full(recv_type.set.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BOOL_VAL;
+        }
+        /* length() -> int */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* union(other) -> set[T] */
+        if (method_name.length == 5 && memcmp(method_name.start, "union", 5) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "union() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && !types_equal(&arg_type, &recv_type)) {
+                type_error(c, node->call.args[0],
+                           "union() argument must be %s, got %s",
+                           type_name_full(&recv_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;
+        }
+        /* intersect(other) -> set[T] */
+        if (method_name.length == 9 && memcmp(method_name.start, "intersect", 9) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "intersect() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && !types_equal(&arg_type, &recv_type)) {
+                type_error(c, node->call.args[0],
+                           "intersect() argument must be %s, got %s",
+                           type_name_full(&recv_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;
+        }
+        /* diff(other) -> set[T] */
+        if (method_name.length == 4 && memcmp(method_name.start, "diff", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "diff() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && !types_equal(&arg_type, &recv_type)) {
+                type_error(c, node->call.args[0],
+                           "diff() argument must be %s, got %s",
+                           type_name_full(&recv_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;
+        }
+        type_error(c, node, "%s has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff",
+                   type_name_full(&recv_type), method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
     if (recv_type.kind == TYPE_BREED) {
         /* Breed instance method call */
         BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
@@ -1090,8 +1428,22 @@ static PepperType check_index_expr(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (obj_type.kind == TYPE_DICT) {
+        if (obj_type.dict.key_type != NULL &&
+            !types_equal(&idx_type, obj_type.dict.key_type)) {
+            type_error(c, node, "dict key must be %s, got %s",
+                       type_name_full(obj_type.dict.key_type),
+                       type_name_full(&idx_type));
+            return TYPE_ERROR_VAL;
+        }
+        if (obj_type.dict.value_type != NULL) {
+            return *obj_type.dict.value_type;
+        }
+        return TYPE_ERROR_VAL;
+    }
+
     type_error(c, node, "type '%s' is not indexable, pup!",
-               type_name(obj_type.kind));
+               type_name_full(&obj_type));
     return TYPE_ERROR_VAL;
 }
 
@@ -1590,6 +1942,127 @@ static PepperType check_array_literal(Checker* c, ASTNode* node,
     return result;
 }
 
+/* ---------- Dict literal type checking ---------- */
+
+static PepperType check_dict_literal(Checker* c, ASTNode* node, const PepperType* expected) {
+    int count = node->dict_literal.count;
+
+    /* Empty dict: type comes from expected (annotation) */
+    if (count == 0) {
+        if (expected != NULL && expected->kind == TYPE_DICT) {
+            return *expected;
+        }
+        type_error(c, node, "empty dict literal needs a type annotation, pup! Use: let d: dict[K, V] = {}");
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Check all key-value pairs */
+    PepperType first_key_type = check_node(c, node->dict_literal.keys[0], NULL);
+    PepperType first_val_type = check_node(c, node->dict_literal.values[0], NULL);
+    if (first_key_type.kind == TYPE_ERROR || first_val_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    /* Enforce hashable key type */
+    if (!is_hashable_type(first_key_type.kind)) {
+        type_error(c, node->dict_literal.keys[0],
+                   "dict keys must be hashable (int, float, str, or bool), got %s",
+                   type_name_full(&first_key_type));
+        return TYPE_ERROR_VAL;
+    }
+
+    for (int i = 1; i < count; i++) {
+        PepperType kt = check_node(c, node->dict_literal.keys[i], NULL);
+        if (kt.kind != TYPE_ERROR && !types_equal(&kt, &first_key_type)) {
+            type_error(c, node->dict_literal.keys[i],
+                       "all dict keys must be the same type; expected %s, got %s",
+                       type_name_full(&first_key_type), type_name_full(&kt));
+            return TYPE_ERROR_VAL;
+        }
+        PepperType vt = check_node(c, node->dict_literal.values[i], NULL);
+        if (vt.kind != TYPE_ERROR && !types_equal(&vt, &first_val_type)) {
+            type_error(c, node->dict_literal.values[i],
+                       "all dict values must be the same type; expected %s, got %s",
+                       type_name_full(&first_val_type), type_name_full(&vt));
+            return TYPE_ERROR_VAL;
+        }
+    }
+
+    /* If expected type is provided, validate compatibility */
+    if (expected != NULL && expected->kind == TYPE_DICT) {
+        if (expected->dict.key_type && !types_equal(&first_key_type, expected->dict.key_type)) {
+            type_error(c, node, "dict key type mismatch: expected %s, got %s",
+                       type_name_full(expected->dict.key_type), type_name_full(&first_key_type));
+            return TYPE_ERROR_VAL;
+        }
+        if (expected->dict.value_type && !types_equal(&first_val_type, expected->dict.value_type)) {
+            type_error(c, node, "dict value type mismatch: expected %s, got %s",
+                       type_name_full(expected->dict.value_type), type_name_full(&first_val_type));
+            return TYPE_ERROR_VAL;
+        }
+    }
+
+    PepperType result;
+    result.kind = TYPE_DICT;
+    result.dict.key_type = clone_type(&first_key_type, c->arena);
+    result.dict.value_type = clone_type(&first_val_type, c->arena);
+    return result;
+}
+
+/* ---------- Set literal type checking ---------- */
+
+static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType* expected) {
+    int count = node->set_literal.element_count;
+
+    /* Empty set constructor: type comes from the type annotation on the node or expected */
+    if (count == 0) {
+        if (node->set_literal.type_ann != NULL) {
+            PepperType ann_type = resolve_type(c, node->set_literal.type_ann);
+            if (ann_type.kind == TYPE_SET) return ann_type;
+            if (ann_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        }
+        if (expected != NULL && expected->kind == TYPE_SET) {
+            return *expected;
+        }
+        type_error(c, node, "empty set needs a type annotation, pup! Use: set[T]() or let s: set[T] = set[T]()");
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Check all elements */
+    PepperType first_type = check_node(c, node->set_literal.elements[0], NULL);
+    if (first_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    /* Enforce hashable element type */
+    if (!is_hashable_type(first_type.kind)) {
+        type_error(c, node->set_literal.elements[0],
+                   "set elements must be hashable (int, float, str, or bool), got %s",
+                   type_name_full(&first_type));
+        return TYPE_ERROR_VAL;
+    }
+
+    for (int i = 1; i < count; i++) {
+        PepperType et = check_node(c, node->set_literal.elements[i], NULL);
+        if (et.kind != TYPE_ERROR && !types_equal(&et, &first_type)) {
+            type_error(c, node->set_literal.elements[i],
+                       "all set elements must be the same type; expected %s, got %s",
+                       type_name_full(&first_type), type_name_full(&et));
+            return TYPE_ERROR_VAL;
+        }
+    }
+
+    /* Validate against expected */
+    if (expected != NULL && expected->kind == TYPE_SET) {
+        if (expected->set.element_type && !types_equal(&first_type, expected->set.element_type)) {
+            type_error(c, node, "set element type mismatch: expected %s, got %s",
+                       type_name_full(expected->set.element_type), type_name_full(&first_type));
+            return TYPE_ERROR_VAL;
+        }
+    }
+
+    PepperType result;
+    result.kind = TYPE_SET;
+    result.set.element_type = clone_type(&first_type, c->arena);
+    return result;
+}
+
 /* ---------- Breed registration (Pass 1) ---------- */
 
 static void register_breed(Checker* c, ASTNode* node) {
@@ -1954,6 +2427,10 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
 
         case NODE_ARRAY_LITERAL:
             return check_array_literal(c, node, expected);
+        case NODE_DICT_LITERAL:
+            return check_dict_literal(c, node, expected);
+        case NODE_SET_LITERAL:
+            return check_set_literal(c, node, expected);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:
