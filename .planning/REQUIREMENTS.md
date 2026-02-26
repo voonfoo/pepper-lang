@@ -32,7 +32,7 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 - [x] **DICT-05**: User can retrieve all keys with `d.keys()` returning `[K]` and all values with `d.values()` returning `[V]`
 - [x] **DICT-06**: User can safely access keys with `d.get(key, default)` returning default if key missing
 - [x] **DICT-07**: Dict keys are restricted to hashable types (int, float, str, bool) — enforced by type checker
-- [ ] **DICT-08**: Dicts support `bark()`, f-string interpolation, and structural equality (`==`/`!=`)
+- [x] **DICT-08**: Dicts support `bark()`, f-string interpolation, and structural equality (`==`/`!=`)
 
 ### Sets
 
@@ -42,7 +42,7 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 - [x] **SET-04**: User can get set size with `s.length()`
 - [x] **SET-05**: User can perform set operations: `s.union(other)`, `s.intersect(other)`, `s.diff(other)` — each returns a new set
 - [x] **SET-06**: Set elements are restricted to hashable types — enforced by type checker
-- [ ] **SET-07**: Sets support `bark()`, f-string interpolation, and structural equality
+- [x] **SET-07**: Sets support `bark()`, f-string interpolation, and structural equality
 
 ### Tuples
 
@@ -143,14 +143,14 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DICT-05 | Phase 9 | Complete |
 | DICT-06 | Phase 9 | Complete |
 | DICT-07 | Phase 9 | Complete |
-| DICT-08 | Phase 9 | Pending |
+| DICT-08 | Phase 9 | Complete |
 | SET-01 | Phase 9 | Complete |
 | SET-02 | Phase 9 | Complete |
 | SET-03 | Phase 9 | Complete |
 | SET-04 | Phase 9 | Complete |
 | SET-05 | Phase 9 | Complete |
 | SET-06 | Phase 9 | Complete |
-| SET-07 | Phase 9 | Pending |
+| SET-07 | Phase 9 | Complete |
 | TUPL-01 | Phase 10 | Pending |
 | TUPL-02 | Phase 10 | Pending |
 | TUPL-03 | Phase 10 | Pending |
