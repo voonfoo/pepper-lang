@@ -1119,6 +1119,7 @@ static void* dispatch_table[] = {
     [OP_METHOD]         = &&op_OP_METHOD,
     [OP_INHERIT]        = &&op_OP_INHERIT,
     [OP_SUPER_INVOKE]   = &&op_OP_SUPER_INVOKE,
+    [OP_TYPE_CHECK]     = &&op_OP_TYPE_CHECK,
     [OP_TUPLE_NEW]      = &&op_OP_TUPLE_NEW,
     [OP_MATRIX_NEW]     = &&op_OP_MATRIX_NEW,
     [OP_IMPORT]         = &&op_OP_IMPORT,
@@ -1990,6 +1991,42 @@ static void* dispatch_table[] = {
                 new_frame->file_path = frame->file_path;
 
                 frame = new_frame;
+                DISPATCH();
+            }
+
+            CASE(OP_TYPE_CHECK): {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* type_name = AS_STRING(name_val);
+                Value subject = POP();
+
+                bool matches = false;
+
+                /* Check primitive types */
+                if (strcmp(type_name->chars, "int") == 0) {
+                    matches = IS_INT(subject);
+                } else if (strcmp(type_name->chars, "float") == 0) {
+                    matches = IS_FLOAT(subject);
+                } else if (strcmp(type_name->chars, "str") == 0) {
+                    matches = IS_STRING(subject);
+                } else if (strcmp(type_name->chars, "bool") == 0) {
+                    matches = IS_BOOL(subject);
+                }
+                /* Check breed instances -- walk the class hierarchy */
+                else if (IS_INSTANCE(subject)) {
+                    ObjInstance* inst = AS_INSTANCE(subject);
+                    ObjClass* klass = inst->klass;
+                    while (klass != NULL) {
+                        if (klass->name == type_name ||
+                            strcmp(klass->name->chars, type_name->chars) == 0) {
+                            matches = true;
+                            break;
+                        }
+                        klass = klass->superclass;
+                    }
+                }
+
+                if (!push(vm, BOOL_VAL(matches))) return INTERPRET_RUNTIME_ERROR;
                 DISPATCH();
             }
 

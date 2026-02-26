@@ -87,6 +87,9 @@ typedef enum {
     OP_INHERIT,         /* Copy parent methods into child class: [opcode] -- stack: [child_class, parent_class(top)] */
     OP_SUPER_INVOKE,    /* Invoke parent method: [opcode][name_constant][arg_count] -- like OP_INVOKE but uses superclass table */
 
+    /* Pattern matching */
+    OP_TYPE_CHECK,      /* Runtime type check: [opcode][type_name_constant] -- pop value, push bool */
+
     /* Module imports */
     OP_IMPORT,          /* Import from module: [opcode][path_constant][name_count][name1_constant]...[nameN_constant] */
 
