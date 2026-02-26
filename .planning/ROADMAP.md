@@ -29,7 +29,7 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
 - [x] **Phase 8: Foundation Infrastructure + Default Parameters** — Value hashing, ValueTable, retain/release, type-name fix, OP_INVOKE refactor, default params (completed 2026-02-26)
 - [x] **Phase 9: Dictionaries + Sets** — Full dict and set types with literal syntax, all methods, type checking, and opcodes (completed 2026-02-26)
 - [x] **Phase 10: Tuples** — Immutable heterogeneous collections with destructuring, hashability, and structural equality (completed 2026-02-26)
-- [ ] **Phase 11: Matrices** — 2D numeric arrays with arithmetic, transpose, and dimension queries
+- [x] **Phase 11: Matrices** — 2D numeric arrays with arithmetic, transpose, and dimension queries (completed 2026-02-26)
 - [ ] **Phase 12: Breed Inheritance** — Single inheritance with copy-down method dispatch, field inheritance, override, and super
 - [ ] **Phase 13: Pattern Matching** — Extended sniff with case arms for value, type, wildcard, binding, and guard patterns
 
@@ -146,6 +146,6 @@ Plans:
 | 8. Foundation Infrastructure + Default Parameters | v1.1 | 4/4 | Complete | 2026-02-26 |
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
-| 11. Matrices | 2/3 | In Progress|  | - |
+| 11. Matrices | 3/3 | Complete   | 2026-02-26 | - |
 | 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |

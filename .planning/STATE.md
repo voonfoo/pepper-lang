@@ -8,7 +8,7 @@ progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 12
-  completed_plans: 11
+  completed_plans: 12
 ---
 
 # Project State
@@ -23,18 +23,18 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 11 of 13 (Matrices)
-Plan: 2 of 3 in current phase (11-02 complete)
-Status: Phase 11 In Progress
-Last activity: 2026-02-26 — Plan 11-02 completed (matrix arithmetic, broadcasting, equality, transpose/dot/trace/determinant)
+Plan: 3 of 3 in current phase (11-03 complete)
+Status: Phase 11 Complete
+Last activity: 2026-02-26 — Plan 11-03 completed (matrix literals, Matrix.identity, Matrix.zeros)
 
-Progress: [#########░] 92% (v1.1)
+Progress: [##########] 100% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 11
+- Total plans completed: 12
 - Average duration: 8min
-- Total execution time: 88min
+- Total execution time: 94min
 
 **By Phase:**
 
@@ -43,7 +43,7 @@ Progress: [#########░] 92% (v1.1)
 | 08 | 4 | 28min | 7min |
 | 09 | 3 | 30min | 10min |
 | 10 | 2 | 15min | 8min |
-| 11 | 2 | 15min | 8min |
+| 11 | 3 | 21min | 7min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -57,6 +57,7 @@ Progress: [#########░] 92% (v1.1)
 - 10-02: 12min (2 tasks, 5 files)
 - 11-01: 10min (2 tasks, 13 files)
 - 11-02: 5min (2 tasks, 3 files)
+- 11-03: 6min (2 tasks, 3 files)
 
 *Updated after each plan completion*
 
@@ -95,6 +96,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 11]: Element-wise * for matrix*matrix (NOT matmul) -- matmul via .dot() method
 - [Phase 11]: Recursive cofactor expansion for determinant with 10x10 size cap
 - [Phase 11]: Int auto-coerces to double for scalar broadcasting (m * 3 works without 3.0)
+- [Phase 11]: OP_MATRIX_NEW uses mode byte (2/3=constructor, 4=literal, 5=identity, 6=zeros) -- avoids opcode proliferation
+- [Phase 11]: Matrix literal detection is type-annotation-driven (TYPE_MATRIX hint in check_array_literal)
+- [Phase 11]: Static Matrix.method() calls intercepted before general method dispatch in checker and compiler
 
 ### Pending Todos
 
@@ -107,5 +111,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 11-02-PLAN.md
+Stopped at: Completed 11-03-PLAN.md
 Resume file: None
