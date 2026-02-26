@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Milestone v1.1 Language Completeness — Phase 12: Breed Inheritance
+**Current focus:** Milestone v1.1 Language Completeness — Phase 13: Pattern Matching
 
 ## Current Position
 
-Phase: 12 of 13 (Breed Inheritance)
-Plan: 2 of 2 in current phase (12-02 complete)
-Status: Phase 12 Complete
-Last activity: 2026-02-26 — Plan 12-02 completed (compiler/VM inheritance with copy-down dispatch)
+Phase: 13 of 13 (Pattern Matching)
+Plan: 1 of 2 in current phase (13-01 complete)
+Status: In Progress
+Last activity: 2026-02-26 — Plan 13-01 completed (dig/bone lexer/parser/checker)
 
 Progress: [##########] 100% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 14
-- Average duration: 8min
-- Total execution time: 105min
+- Total plans completed: 15
+- Average duration: 7min
+- Total execution time: 111min
 
 **By Phase:**
 
@@ -45,6 +45,7 @@ Progress: [##########] 100% (v1.1)
 | 10 | 2 | 15min | 8min |
 | 11 | 3 | 21min | 7min |
 | 12 | 2 | 11min | 6min |
+| 13 | 1 | 6min | 6min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -61,6 +62,7 @@ Progress: [##########] 100% (v1.1)
 - 11-03: 6min (2 tasks, 3 files)
 - 12-01: 1min (2 tasks, 7 files)
 - 12-02: 10min (2 tasks, 6 files)
+- 13-01: 6min (2 tasks, 7 files)
 
 *Updated after each plan completion*
 
@@ -107,6 +109,10 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 12]: super resolves to parent breed type in check_identifier; super.method() validated in check_call before general method dispatch
 - [Phase 12]: OP_INHERIT stack protocol: [child, parent(top)], pops parent, leaves child; copy-down before child OP_METHOD calls
 - [Phase 12]: ObjClass.superclass reference counted via obj_retain/obj_release in obj_free; emission order: OP_CLASS -> push parent -> OP_INHERIT -> add_local -> methods
+- [Phase 13]: Lexer trie restructured with third-character dispatch for 'bo' -> bool/bone and 'di' -> dict/dig
+- [Phase 13]: BonePatternKind parallel arrays in dig_stmt (not separate arm struct) for consistency with existing AST patterns
+- [Phase 13]: Contextual keywords (is, as, when) remain TOKEN_IDENTIFIER -- only recognized via check_identifier() in bone arm parsing context
+- [Phase 13]: Unreachable type detection walks BreedInfo parent chain; duplicate literal detection compares token text for literals and operand for negated numbers
 
 ### Pending Todos
 
@@ -114,10 +120,10 @@ None.
 
 ### Blockers/Concerns
 
-- Phase 13 (Pattern Matching): Pattern match arm syntax (`:` vs `=>`) must be decided before planning begins — ARCHITECTURE.md recommends `:`, STACK.md shows `=>`.
+None.
 
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 12-02-PLAN.md (Phase 12 complete)
+Stopped at: Completed 13-01-PLAN.md
 Resume file: None

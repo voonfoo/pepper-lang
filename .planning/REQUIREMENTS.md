@@ -74,12 +74,12 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Pattern Matching
 
-- [ ] **PMTCH-01**: User can pattern match using extended `sniff` with `case` arms for value patterns
-- [ ] **PMTCH-02**: User can match on type with `case is int:`, `case is Dog:` arms
-- [ ] **PMTCH-03**: User can use wildcard `_` pattern to match any value
-- [ ] **PMTCH-04**: User can bind matched values to variables in case arms
-- [ ] **PMTCH-05**: User can add guard clauses to case arms for conditional matching
-- [ ] **PMTCH-06**: Pattern matching compiles to sequential cascading jumps (same model as sniff/esniff)
+- [x] **PMTCH-01**: User can pattern match using extended `sniff` with `case` arms for value patterns
+- [x] **PMTCH-02**: User can match on type with `case is int:`, `case is Dog:` arms
+- [x] **PMTCH-03**: User can use wildcard `_` pattern to match any value
+- [x] **PMTCH-04**: User can bind matched values to variables in case arms
+- [x] **PMTCH-05**: User can add guard clauses to case arms for conditional matching
+- [x] **PMTCH-06**: Pattern matching compiles to sequential cascading jumps (same model as sniff/esniff)
 
 ## v2 Requirements
 
@@ -170,12 +170,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | INHR-05 | Phase 12 | Complete |
 | INHR-06 | Phase 12 | Complete |
 | INHR-07 | Phase 12 | Complete |
-| PMTCH-01 | Phase 13 | Pending |
-| PMTCH-02 | Phase 13 | Pending |
-| PMTCH-03 | Phase 13 | Pending |
-| PMTCH-04 | Phase 13 | Pending |
-| PMTCH-05 | Phase 13 | Pending |
-| PMTCH-06 | Phase 13 | Pending |
+| PMTCH-01 | Phase 13 | Complete |
+| PMTCH-02 | Phase 13 | Complete |
+| PMTCH-03 | Phase 13 | Complete |
+| PMTCH-04 | Phase 13 | Complete |
+| PMTCH-05 | Phase 13 | Complete |
+| PMTCH-06 | Phase 13 | Complete |
 
 **Coverage:**
 - v1.1 requirements: 50 total (5 INFRA + 5 DPARM + 8 DICT + 7 SET + 6 TUPL + 6 MATR + 7 INHR + 6 PMTCH)
