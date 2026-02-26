@@ -138,6 +138,7 @@ static TokenType identifier_type(Scanner* s) {
 
     switch (s->start[0]) {
         case 'a': return check_keyword(s, 1, 2, "nd", TOKEN_AND);
+        case 'd': return check_keyword(s, 1, 3, "ict", TOKEN_DICT_TYPE);
         case 'b':
             if (word_len > 1) {
                 switch (s->start[1]) {
@@ -193,6 +194,7 @@ static TokenType identifier_type(Scanner* s) {
         case 's':
             if (word_len > 1) {
                 switch (s->start[1]) {
+                    case 'e': return check_keyword(s, 1, 2, "et", TOKEN_SET_TYPE);
                     case 'i': return check_keyword(s, 1, 2, "it", TOKEN_SIT);
                     case 'n': return check_keyword(s, 1, 4, "niff", TOKEN_SNIFF);
                     case 't':

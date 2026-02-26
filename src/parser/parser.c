@@ -39,6 +39,8 @@ static ASTNode* variable(Parser* p);
 static ASTNode* unary(Parser* p);
 static ASTNode* grouping(Parser* p);
 static ASTNode* array_lit(Parser* p);
+static ASTNode* dict_or_set_lit(Parser* p);
+static ASTNode* set_constructor(Parser* p);
 static ASTNode* fstring(Parser* p);
 static ASTNode* binary(Parser* p, ASTNode* left);
 static ASTNode* call(Parser* p, ASTNode* left);
@@ -143,6 +145,53 @@ static void skip_newlines(Parser* p) {
  * ================================================================ */
 
 static ASTNode* parse_type_annotation(Parser* p) {
+    /* Dict type: dict[K, V] */
+    if (check(p, TOKEN_DICT_TYPE)) {
+        advance(p);
+        Token dict_tok = p->previous;
+        int line = dict_tok.line;
+        int col = dict_tok.column;
+
+        consume(p, TOKEN_LEFT_BRACKET, "expected '[' after 'dict'");
+        ASTNode* key_type = parse_type_annotation(p);
+        consume(p, TOKEN_COMMA, "expected ',' between dict key and value types");
+        ASTNode* val_type = parse_type_annotation(p);
+        consume(p, TOKEN_RIGHT_BRACKET, "expected ']' after dict value type");
+
+        ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
+        node->line = line;
+        node->column = col;
+        node->type_ann.name = dict_tok;
+        node->type_ann.inner_type = key_type;         /* Key type */
+        node->type_ann.fn_param_types = arena_new(p->arena, ASTNode*, 1);
+        node->type_ann.fn_param_types[0] = val_type;  /* Value type */
+        node->type_ann.fn_param_count = 1;             /* Signal: has value type */
+        node->type_ann.fn_return_type = NULL;
+        return node;
+    }
+
+    /* Set type: set[T] */
+    if (check(p, TOKEN_SET_TYPE)) {
+        advance(p);
+        Token set_tok = p->previous;
+        int line = set_tok.line;
+        int col = set_tok.column;
+
+        consume(p, TOKEN_LEFT_BRACKET, "expected '[' after 'set'");
+        ASTNode* elem_type = parse_type_annotation(p);
+        consume(p, TOKEN_RIGHT_BRACKET, "expected ']' after set element type");
+
+        ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
+        node->line = line;
+        node->column = col;
+        node->type_ann.name = set_tok;
+        node->type_ann.inner_type = elem_type;      /* Element type */
+        node->type_ann.fn_param_types = NULL;
+        node->type_ann.fn_param_count = 0;
+        node->type_ann.fn_return_type = NULL;
+        return node;
+    }
+
     /* Expect a type keyword or identifier */
     if (check(p, TOKEN_INT_TYPE) || check(p, TOKEN_FLOAT_TYPE) ||
         check(p, TOKEN_STR_TYPE) || check(p, TOKEN_BOOL_TYPE) ||
@@ -316,6 +365,128 @@ static ASTNode* array_lit(Parser* p) {
     node->column = col;
     node->array_literal.elements = arena_elems;
     node->array_literal.element_count = count;
+    return node;
+}
+
+/* ================================================================
+ *  Dict / set literal parsing
+ * ================================================================ */
+
+static ASTNode* dict_or_set_lit(Parser* p) {
+    /* TOKEN_LEFT_BRACE already consumed */
+    int line = p->previous.line;
+    int col = p->previous.column;
+
+    /* Empty braces: {} = empty dict */
+    if (match(p, TOKEN_RIGHT_BRACE)) {
+        ASTNode* node = make_node(p, NODE_DICT_LITERAL);
+        node->line = line;
+        node->column = col;
+        node->dict_literal.keys = NULL;
+        node->dict_literal.values = NULL;
+        node->dict_literal.count = 0;
+        return node;
+    }
+
+    /* Parse first element to disambiguate */
+    ASTNode* first_expr = expression(p);
+
+    if (match(p, TOKEN_COLON)) {
+        /* Dict literal: {key: value, ...} */
+        ASTNode* first_value = expression(p);
+
+        DynArray keys;
+        DynArray values;
+        ARRAY_INIT(keys, ASTNode*);
+        ARRAY_INIT(values, ASTNode*);
+        ARRAY_PUSH(keys, ASTNode*, first_expr);
+        ARRAY_PUSH(values, ASTNode*, first_value);
+
+        while (match(p, TOKEN_COMMA)) {
+            if (check(p, TOKEN_RIGHT_BRACE)) break; /* trailing comma */
+            ASTNode* key = expression(p);
+            consume(p, TOKEN_COLON, "expected ':' after dict key");
+            ASTNode* val = expression(p);
+            ARRAY_PUSH(keys, ASTNode*, key);
+            ARRAY_PUSH(values, ASTNode*, val);
+        }
+        consume(p, TOKEN_RIGHT_BRACE, "expected '}' after dict literal");
+
+        int count = keys.count;
+        ASTNode** arena_keys = arena_new(p->arena, ASTNode*, count);
+        ASTNode** arena_values = arena_new(p->arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) {
+            arena_keys[i] = ARRAY_GET(keys, ASTNode*, i);
+            arena_values[i] = ARRAY_GET(values, ASTNode*, i);
+        }
+        ARRAY_FREE(keys);
+        ARRAY_FREE(values);
+
+        ASTNode* node = make_node(p, NODE_DICT_LITERAL);
+        node->line = line;
+        node->column = col;
+        node->dict_literal.keys = arena_keys;
+        node->dict_literal.values = arena_values;
+        node->dict_literal.count = count;
+        return node;
+    }
+
+    /* Set literal: {value, ...} */
+    DynArray elements;
+    ARRAY_INIT(elements, ASTNode*);
+    ARRAY_PUSH(elements, ASTNode*, first_expr);
+
+    while (match(p, TOKEN_COMMA)) {
+        if (check(p, TOKEN_RIGHT_BRACE)) break; /* trailing comma */
+        ASTNode* elem = expression(p);
+        ARRAY_PUSH(elements, ASTNode*, elem);
+    }
+    consume(p, TOKEN_RIGHT_BRACE, "expected '}' after set literal");
+
+    int elem_count = elements.count;
+    ASTNode** arena_elems = arena_new(p->arena, ASTNode*, elem_count);
+    for (int i = 0; i < elem_count; i++) {
+        arena_elems[i] = ARRAY_GET(elements, ASTNode*, i);
+    }
+    ARRAY_FREE(elements);
+
+    ASTNode* node = make_node(p, NODE_SET_LITERAL);
+    node->line = line;
+    node->column = col;
+    node->set_literal.elements = arena_elems;
+    node->set_literal.element_count = elem_count;
+    node->set_literal.type_ann = NULL;
+    return node;
+}
+
+static ASTNode* set_constructor(Parser* p) {
+    /* TOKEN_SET_TYPE already consumed -- expect [T]() */
+    Token set_tok = p->previous;
+    int line = set_tok.line;
+    int col = set_tok.column;
+
+    consume(p, TOKEN_LEFT_BRACKET, "expected '[' after 'set' in constructor");
+    ASTNode* elem_type = parse_type_annotation(p);
+    consume(p, TOKEN_RIGHT_BRACKET, "expected ']' after set type parameter");
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after 'set[T]'");
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after 'set[T]('");
+
+    /* Build type annotation node for the set type */
+    ASTNode* type_ann = make_node(p, NODE_TYPE_ANNOTATION);
+    type_ann->line = line;
+    type_ann->column = col;
+    type_ann->type_ann.name = set_tok;
+    type_ann->type_ann.inner_type = elem_type;
+    type_ann->type_ann.fn_param_types = NULL;
+    type_ann->type_ann.fn_param_count = 0;
+    type_ann->type_ann.fn_return_type = NULL;
+
+    ASTNode* node = make_node(p, NODE_SET_LITERAL);
+    node->line = line;
+    node->column = col;
+    node->set_literal.elements = NULL;
+    node->set_literal.element_count = 0;
+    node->set_literal.type_ann = type_ann;
     return node;
 }
 
@@ -636,7 +807,11 @@ static ParseRule rules[TOKEN_COUNT] = {
     /* Grouping and postfix */
     [TOKEN_LEFT_PAREN]    = { grouping,  call,       PREC_CALL },
     [TOKEN_LEFT_BRACKET]  = { array_lit, index_expr, PREC_CALL },
+    [TOKEN_LEFT_BRACE]    = { dict_or_set_lit, NULL, PREC_NONE },
     [TOKEN_DOT]           = { NULL,      member,     PREC_CALL },
+
+    /* Set constructor: set[T]() */
+    [TOKEN_SET_TYPE]      = { set_constructor, NULL, PREC_NONE },
 
     /* All other entries default to { NULL, NULL, PREC_NONE } */
 };
@@ -883,38 +1058,70 @@ static ASTNode* parse_loop(Parser* p) {
         return node;
     }
 
-    /* loop i in start..end: body */
+    /* Check for destructured form: loop (k, v) in collection: */
+    if (check(p, TOKEN_LEFT_PAREN)) {
+        advance(p); /* consume ( */
+        consume(p, TOKEN_IDENTIFIER, "expected first variable name in destructuring");
+        Token var1 = p->previous;
+        consume(p, TOKEN_COMMA, "expected ',' in destructuring pattern");
+        consume(p, TOKEN_IDENTIFIER, "expected second variable name in destructuring");
+        Token var2 = p->previous;
+        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after destructuring pattern");
+        consume(p, TOKEN_IN, "expected 'in' after destructuring pattern");
+        ASTNode* iterable = expression(p);
+        consume(p, TOKEN_COLON, "expected ':' after loop iterable");
+        consume_newline(p);
+        ASTNode* body = parse_block(p);
+
+        ASTNode* node = make_node(p, NODE_LOOP_EACH);
+        node->loop_each.var = var1;
+        node->loop_each.var2 = var2;
+        node->loop_each.is_destructured = true;
+        node->loop_each.iterable = iterable;
+        node->loop_each.body = body;
+        return node;
+    }
+
+    /* loop i in start..end: body  OR  loop x in collection: body */
     consume(p, TOKEN_IDENTIFIER, "expected loop variable name");
     Token var = p->previous;
 
     consume(p, TOKEN_IN, "expected 'in' after loop variable");
 
-    /* Parse the range expression -- expect expr..expr */
+    /* Parse the range/iterable expression */
     ASTNode* range_expr = expression(p);
 
     /* Extract start and end from range binary node */
-    ASTNode* start = NULL;
-    ASTNode* end = NULL;
     if (range_expr != NULL && range_expr->type == NODE_BINARY &&
         range_expr->binary.op == TOKEN_DOT_DOT) {
-        start = range_expr->binary.left;
-        end = range_expr->binary.right;
+        /* Range loop: loop i in start..end: */
+        ASTNode* start = range_expr->binary.left;
+        ASTNode* end = range_expr->binary.right;
+
+        consume(p, TOKEN_COLON, "expected ':' after loop range");
+        consume_newline(p);
+        ASTNode* body = parse_block(p);
+
+        ASTNode* node = make_node(p, NODE_LOOP_RANGE);
+        node->loop_range.var = var;
+        node->loop_range.start = start;
+        node->loop_range.end = end;
+        node->loop_range.body = body;
+        return node;
     } else {
-        /* Not a range expression -- store what we got */
-        start = range_expr;
-        end = NULL;
+        /* For-each loop: loop x in collection: */
+        consume(p, TOKEN_COLON, "expected ':' after loop iterable");
+        consume_newline(p);
+        ASTNode* body = parse_block(p);
+
+        ASTNode* node = make_node(p, NODE_LOOP_EACH);
+        node->loop_each.var = var;
+        node->loop_each.var2 = (Token){0};  /* No second variable */
+        node->loop_each.is_destructured = false;
+        node->loop_each.iterable = range_expr;
+        node->loop_each.body = body;
+        return node;
     }
-
-    consume(p, TOKEN_COLON, "expected ':' after loop range");
-    consume_newline(p);
-    ASTNode* body = parse_block(p);
-
-    ASTNode* node = make_node(p, NODE_LOOP_RANGE);
-    node->loop_range.var = var;
-    node->loop_range.start = start;
-    node->loop_range.end = end;
-    node->loop_range.body = body;
-    return node;
 }
 
 /* --- Break / Continue / Return --- */

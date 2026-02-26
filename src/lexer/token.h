@@ -71,6 +71,8 @@ typedef enum {
     TOKEN_FLOAT_TYPE,       /* float type name */
     TOKEN_STR_TYPE,         /* str type name */
     TOKEN_BOOL_TYPE,        /* bool type name */
+    TOKEN_DICT_TYPE,        /* dict type name */
+    TOKEN_SET_TYPE,         /* set type name */
 
     /* Indentation */
     TOKEN_INDENT,           /* Indentation increased */

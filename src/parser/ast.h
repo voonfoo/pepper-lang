@@ -18,6 +18,8 @@ typedef enum {
     NODE_GROUPING,         /* (expr) */
     NODE_FSTRING,          /* f"text {expr} text" */
     NODE_ARRAY_LITERAL,    /* [expr, expr, ...] */
+    NODE_DICT_LITERAL,     /* {key: value, ...} */
+    NODE_SET_LITERAL,      /* {value, ...} */
 
     /* Statements */
     NODE_EXPRESSION_STMT,  /* expr at statement level */
@@ -30,6 +32,7 @@ typedef enum {
     NODE_IF,               /* sniff/esniff/else */
     NODE_LOOP_RANGE,       /* loop i in expr..expr: */
     NODE_LOOP_WHILE,       /* loop while cond: */
+    NODE_LOOP_EACH,        /* loop x in collection: / loop (k, v) in dict: */
     NODE_BREAK,            /* sit */
     NODE_CONTINUE,         /* stay */
     NODE_RETURN,           /* fetch expr */
@@ -97,6 +100,23 @@ struct ASTNode {
         struct { ASTNode* expr; } expr_stmt;
         struct { ASTNode** parts; int part_count; } fstring;
         struct { ASTNode** elements; int element_count; } array_literal;
+        struct {
+            ASTNode** keys;    /* Array of key expression nodes */
+            ASTNode** values;  /* Array of value expression nodes */
+            int count;         /* Number of key-value pairs */
+        } dict_literal;
+        struct {
+            ASTNode** elements;    /* Array of element expression nodes */
+            int element_count;     /* Number of elements (0 for set[T]() constructor) */
+            ASTNode* type_ann;     /* Type annotation for empty set constructor, NULL otherwise */
+        } set_literal;
+        struct {
+            Token var;             /* Single loop variable (for arrays/sets) */
+            Token var2;            /* Second variable for dict k,v destructuring */
+            bool is_destructured;  /* true for (k,v) form */
+            ASTNode* iterable;     /* The collection expression */
+            ASTNode* body;         /* Loop body block */
+        } loop_each;
         struct {
             Token* names;       /* Array of identifier tokens (imported names) */
             int name_count;     /* Number of imported names */

@@ -125,6 +125,44 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         break;
     }
 
+    case NODE_DICT_LITERAL:
+        string_buffer_append(buf, "(dict-literal", 13);
+        for (int i = 0; i < node->dict_literal.count; i++) {
+            string_buffer_append(buf, " ", 1);
+            ast_print(node->dict_literal.keys[i], buf);
+            string_buffer_append(buf, ":", 1);
+            ast_print(node->dict_literal.values[i], buf);
+        }
+        string_buffer_append_char(buf, ')');
+        break;
+
+    case NODE_SET_LITERAL:
+        string_buffer_append(buf, "(set-literal", 12);
+        for (int i = 0; i < node->set_literal.element_count; i++) {
+            string_buffer_append(buf, " ", 1);
+            ast_print(node->set_literal.elements[i], buf);
+        }
+        string_buffer_append_char(buf, ')');
+        break;
+
+    case NODE_LOOP_EACH:
+        string_buffer_append(buf, "(loop-each ", 11);
+        if (node->loop_each.is_destructured) {
+            string_buffer_append(buf, "(", 1);
+            string_buffer_append(buf, node->loop_each.var.start, node->loop_each.var.length);
+            string_buffer_append(buf, ", ", 2);
+            string_buffer_append(buf, node->loop_each.var2.start, node->loop_each.var2.length);
+            string_buffer_append(buf, ")", 1);
+        } else {
+            string_buffer_append(buf, node->loop_each.var.start, node->loop_each.var.length);
+        }
+        string_buffer_append(buf, " in ", 4);
+        ast_print(node->loop_each.iterable, buf);
+        string_buffer_append(buf, " ", 1);
+        ast_print(node->loop_each.body, buf);
+        string_buffer_append_char(buf, ')');
+        break;
+
     case NODE_EXPRESSION_STMT:
         string_buffer_append(buf, "(expr-stmt ", 11);
         ast_print(node->expr_stmt.expr, buf);
