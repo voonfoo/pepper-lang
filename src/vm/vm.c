@@ -51,7 +51,6 @@ static bool push(VM* vm, Value value) {
     return true;
 }
 
-__attribute__((unused))
 static Value pop(VM* vm) {
     vm->stack_top--;
     return *vm->stack_top;
