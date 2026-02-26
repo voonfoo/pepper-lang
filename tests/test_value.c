@@ -5,6 +5,7 @@
 #include "vm/object.h"
 #include "debug/debug.h"
 #include "common/strings.h"
+#include "common/value_table.h"
 #include <string.h>
 
 void setUp(void) {
@@ -451,6 +452,97 @@ void test_value_is_hashable(void) {
     TEST_ASSERT_FALSE(value_is_hashable(OBJ_VAL(arr)));
 }
 
+/* ========== ValueTable tests ========== */
+
+void test_value_table_basic(void) {
+    ValueTable table;
+    value_table_init(&table);
+
+    /* Insert INT_VAL(1) -> INT_VAL(100) */
+    bool is_new = value_table_set(&table, INT_VAL(1), INT_VAL(100));
+    TEST_ASSERT_TRUE(is_new);
+
+    /* Get INT_VAL(1) -> should be 100 */
+    Value out;
+    bool found = value_table_get(&table, INT_VAL(1), &out);
+    TEST_ASSERT_TRUE(found);
+    TEST_ASSERT_EQUAL_INT64(100, AS_INT(out));
+
+    /* Delete INT_VAL(1) */
+    bool deleted = value_table_delete(&table, INT_VAL(1));
+    TEST_ASSERT_TRUE(deleted);
+
+    /* Get after delete -> not found */
+    found = value_table_get(&table, INT_VAL(1), &out);
+    TEST_ASSERT_FALSE(found);
+
+    value_table_free(&table);
+}
+
+void test_value_table_collision(void) {
+    ValueTable table;
+    value_table_init(&table);
+
+    /* Insert multiple keys -- some may hash to the same bucket */
+    for (int i = 0; i < 6; i++) {
+        value_table_set(&table, INT_VAL(i), INT_VAL(i * 10));
+    }
+
+    /* Verify all retrievable */
+    for (int i = 0; i < 6; i++) {
+        Value out;
+        bool found = value_table_get(&table, INT_VAL(i), &out);
+        TEST_ASSERT_TRUE(found);
+        TEST_ASSERT_EQUAL_INT64(i * 10, AS_INT(out));
+    }
+
+    value_table_free(&table);
+}
+
+void test_value_table_grow(void) {
+    ValueTable table;
+    value_table_init(&table);
+
+    /* Insert >6 entries to trigger grow at 75% of initial 8 */
+    for (int i = 0; i < 20; i++) {
+        value_table_set(&table, INT_VAL(i), INT_VAL(i * 100));
+    }
+
+    /* Verify all still retrievable after grow */
+    for (int i = 0; i < 20; i++) {
+        Value out;
+        bool found = value_table_get(&table, INT_VAL(i), &out);
+        TEST_ASSERT_TRUE(found);
+        TEST_ASSERT_EQUAL_INT64(i * 100, AS_INT(out));
+    }
+
+    value_table_free(&table);
+}
+
+void test_value_table_string_key(void) {
+    ValueTable table;
+    value_table_init(&table);
+
+    ObjString* key1 = copy_string("alpha", 5);
+    ObjString* key2 = copy_string("beta", 4);
+
+    value_table_set(&table, OBJ_VAL(key1), INT_VAL(1));
+    value_table_set(&table, OBJ_VAL(key2), INT_VAL(2));
+
+    Value out;
+    /* Look up by the same interned key (pointer equality) */
+    ObjString* lookup = copy_string("alpha", 5);
+    bool found = value_table_get(&table, OBJ_VAL(lookup), &out);
+    TEST_ASSERT_TRUE(found);
+    TEST_ASSERT_EQUAL_INT64(1, AS_INT(out));
+
+    found = value_table_get(&table, OBJ_VAL(key2), &out);
+    TEST_ASSERT_TRUE(found);
+    TEST_ASSERT_EQUAL_INT64(2, AS_INT(out));
+
+    value_table_free(&table);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -520,6 +612,12 @@ int main(void) {
     RUN_TEST(test_value_hash_bool);
     RUN_TEST(test_value_hash_string);
     RUN_TEST(test_value_is_hashable);
+
+    /* ValueTable tests */
+    RUN_TEST(test_value_table_basic);
+    RUN_TEST(test_value_table_collision);
+    RUN_TEST(test_value_table_grow);
+    RUN_TEST(test_value_table_string_key);
 
     return UNITY_END();
 }

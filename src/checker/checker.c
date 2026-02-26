@@ -880,7 +880,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             type_error(c, node, "join() is not available on strings, pup! (use on arrays)");
             return TYPE_ERROR_VAL;
         }
-        type_error(c, node, "string has no method '%.*s', pup!",
+        type_error(c, node, "string has no method '%.*s', pup! Available methods: length, contains, slice, split",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -908,7 +908,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                            type_name_full(&arg_type));
                 return TYPE_ERROR_VAL;
             }
-            return TYPE_VOID_VAL;
+            return recv_type;  /* Return array type for method chaining */
         }
         if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
             if (node->call.arg_count != 0) {
@@ -934,7 +934,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_STR_VAL;
         }
-        type_error(c, node, "array has no method '%.*s', pup!",
+        type_error(c, node, "array has no method '%.*s', pup! Available methods: push, pop, length, join",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }

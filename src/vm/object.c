@@ -220,6 +220,18 @@ void obj_release(Obj* obj) {
             table_delete(&intern_table, str->chars, str->length);
         }
 
+        /* Release contained Values before list removal.
+         * This is done here (not in obj_free) because obj_free is also
+         * called during bulk intern_table_free, where cascading release
+         * would corrupt the objects linked list being iterated. */
+        if (obj->type == OBJ_ARRAY) {
+            ObjArray* arr = (ObjArray*)obj;
+            for (int i = 0; i < arr->elements.count; i++) {
+                Value elem = ARRAY_GET(arr->elements, Value, i);
+                value_release(elem);
+            }
+        }
+
         /* Remove from objects linked list. */
         if (objects == obj) {
             objects = obj->next;
@@ -322,10 +334,8 @@ void obj_free(Obj* obj) {
         }
         case OBJ_ARRAY: {
             ObjArray* arr = (ObjArray*)obj;
-            for (int i = 0; i < arr->elements.count; i++) {
-                Value elem = ARRAY_GET(arr->elements, Value, i);
-                value_release(elem);
-            }
+            /* Element release is handled in obj_release (not here) to avoid
+             * cascading frees during bulk intern_table_free cleanup. */
             ARRAY_FREE(arr->elements);
             FREE(arr);
             break;

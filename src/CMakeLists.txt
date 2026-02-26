@@ -14,6 +14,7 @@ add_library(pepper_lib STATIC
     common/arena.c
     common/array.c
     common/table.c
+    common/value_table.c
     common/strings.c
     lexer/token.c
     lexer/lexer.c
