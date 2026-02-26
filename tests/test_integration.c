@@ -40,7 +40,9 @@ static int saved_stdout_fd = -1;
 static void capture_start(void) {
     fflush(stdout);
     saved_stdout_fd = dup(fileno(stdout));
-    freopen(CAPTURE_FILE, "w", stdout);
+    if (!freopen(CAPTURE_FILE, "w", stdout)) {
+        perror("freopen");
+    }
 }
 
 /* Stop capturing stdout and read the result into captured_output.

@@ -47,6 +47,23 @@ typedef struct VM {
     const char* loading_stack[MAX_LOADING_DEPTH]; /* Paths being loaded (circular detection) */
     int loading_stack_count;
 
+    /* Cached interned method name strings for fast pointer-equality dispatch */
+    ObjString* str_length;
+    ObjString* str_push;
+    ObjString* str_pop;
+    ObjString* str_join;
+    ObjString* str_elements;
+    ObjString* str_has;
+    ObjString* str_get;
+    ObjString* str_remove;
+    ObjString* str_keys;
+    ObjString* str_values;
+    ObjString* str_add;
+    ObjString* str_contains;
+    ObjString* str_slice;
+    ObjString* str_split;
+    ObjString* str_merge;
+
     /* REPL support: last script return value (set on OP_RETURN from top-level) */
     Value last_result;
     bool has_last_result;

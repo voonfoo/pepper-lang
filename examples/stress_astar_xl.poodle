@@ -1,0 +1,180 @@
+# Stress Test: A* Pathfinding (XL)
+# Larger grids with more pathfinds to stress array-heavy workload.
+# Use `time pepper stress_astar_xl.poodle` to benchmark.
+
+let SIZE_A: int = 300
+let SIZE_B: int = 500
+let SIZE_C: int = 700
+
+fn abs(n: int): int:
+    sniff n < 0:
+        fetch 0 - n
+    fetch n
+
+fn heuristic(a: int, b: int, w: int): int:
+    fetch abs(a % w - b % w) + abs(a / w - b / w)
+
+fn find_min(open_set: [int], f_score: [int]): int:
+    mut best: int = 0
+    mut best_f: int = f_score[open_set[0]]
+    loop i in 1..open_set.length():
+        let f: int = f_score[open_set[i]]
+        sniff f < best_f:
+            best_f = f
+            best = i
+    fetch best
+
+fn remove_at(arr: [int], idx: int): [int]:
+    mut result: [int] = []
+    loop i in 0..arr.length():
+        sniff i != idx:
+            result.push(arr[i])
+    fetch result
+
+fn contains(arr: [int], val: int): bool:
+    loop i in 0..arr.length():
+        sniff arr[i] == val:
+            fetch true
+    fetch false
+
+fn get_neighbors(idx: int, grid: [int], w: int, h: int): [int]:
+    let x: int = idx % w
+    let y: int = idx / w
+    mut neighbors: [int] = []
+    sniff y > 0:
+        sniff grid[(y - 1) * w + x] == 0:
+            neighbors.push((y - 1) * w + x)
+    sniff y < h - 1:
+        sniff grid[(y + 1) * w + x] == 0:
+            neighbors.push((y + 1) * w + x)
+    sniff x > 0:
+        sniff grid[y * w + (x - 1)] == 0:
+            neighbors.push(y * w + (x - 1))
+    sniff x < w - 1:
+        sniff grid[y * w + (x + 1)] == 0:
+            neighbors.push(y * w + (x + 1))
+    fetch neighbors
+
+fn reconstruct_path(came_from: [int], current: int): int:
+    mut length: int = 0
+    mut node: int = current
+    loop while node != 0 - 1:
+        length = length + 1
+        node = came_from[node]
+    fetch length
+
+fn astar(grid: [int], w: int, h: int, start: int, goal: int): int:
+    let size: int = w * h
+    mut g_score: [int] = []
+    mut f_score: [int] = []
+    mut came_from: [int] = []
+    mut closed: [int] = []
+    loop i in 0..size:
+        g_score.push(9999)
+        f_score.push(9999)
+        came_from.push(0 - 1)
+        closed.push(0)
+
+    g_score[start] = 0
+    f_score[start] = heuristic(start, goal, w)
+    mut open_set: [int] = [start]
+
+    loop while open_set.length() > 0:
+        let best_idx: int = find_min(open_set, f_score)
+        let current: int = open_set[best_idx]
+
+        sniff current == goal:
+            fetch reconstruct_path(came_from, current)
+
+        open_set = remove_at(open_set, best_idx)
+        closed[current] = 1
+
+        let neighbors: [int] = get_neighbors(current, grid, w, h)
+        loop i in 0..neighbors.length():
+            let neighbor: int = neighbors[i]
+            sniff closed[neighbor] == 1:
+                stay
+
+            let tentative_g: int = g_score[current] + 1
+            sniff tentative_g < g_score[neighbor]:
+                came_from[neighbor] = current
+                g_score[neighbor] = tentative_g
+                f_score[neighbor] = tentative_g + heuristic(neighbor, goal, w)
+
+                sniff not contains(open_set, neighbor):
+                    open_set.push(neighbor)
+
+    fetch 0 - 1
+
+# Build a grid with maze-like walls: vertical barriers with gaps
+fn make_maze(w: int, h: int): [int]:
+    mut grid: [int] = []
+    loop i in 0..w * h:
+        grid.push(0)
+    # Add vertical walls every 4 columns, with alternating gaps
+    mut col: int = 4
+    mut wall_num: int = 0
+    loop while col < w - 1:
+        loop row in 0..h:
+            # Alternate gap position: top for even walls, bottom for odd
+            sniff wall_num % 2 == 0:
+                sniff row > 1:
+                    grid[row * w + col] = 1
+            else:
+                sniff row < h - 2:
+                    grid[row * w + col] = 1
+        col = col + 4
+        wall_num = wall_num + 1
+    fetch grid
+
+# --- Run benchmarks ---
+bark("=== A* Pathfinding Stress Test (XL) ===")
+bark("")
+
+# 300x300: 40 runs from many starting points (all row 0, different columns)
+bark(f"Grid {SIZE_A}x{SIZE_A} ({SIZE_A * SIZE_A} cells), 40 pathfinds:")
+let grid1: [int] = make_maze(SIZE_A, SIZE_A)
+mut total_path1: int = 0
+mut runs1: int = 0
+loop i in 0..40:
+    let sx: int = (i * 7) % SIZE_A
+    let s: int = sx
+    let g: int = (SIZE_A - 1) * SIZE_A + SIZE_A - 1
+    let path_len: int = astar(grid1, SIZE_A, SIZE_A, s, g)
+    sniff path_len > 0:
+        total_path1 = total_path1 + path_len
+    runs1 = runs1 + 1
+bark(f"  {runs1} pathfinds completed, total path length: {total_path1}")
+
+# 500x500: 15 runs
+bark(f"Grid {SIZE_B}x{SIZE_B} ({SIZE_B * SIZE_B} cells), 15 pathfinds:")
+let grid2: [int] = make_maze(SIZE_B, SIZE_B)
+mut total_path2: int = 0
+mut runs2: int = 0
+loop i in 0..15:
+    let sx: int = (i * 11) % SIZE_B
+    let s: int = sx
+    let g: int = (SIZE_B - 1) * SIZE_B + SIZE_B - 1
+    let path_len: int = astar(grid2, SIZE_B, SIZE_B, s, g)
+    sniff path_len > 0:
+        total_path2 = total_path2 + path_len
+    runs2 = runs2 + 1
+bark(f"  {runs2} pathfinds completed, total path length: {total_path2}")
+
+# 700x700: 4 runs
+bark(f"Grid {SIZE_C}x{SIZE_C} ({SIZE_C * SIZE_C} cells), 4 pathfinds:")
+let grid3: [int] = make_maze(SIZE_C, SIZE_C)
+mut total_path3: int = 0
+mut runs3: int = 0
+loop i in 0..4:
+    let sx: int = (i * 13) % SIZE_C
+    let s: int = sx
+    let g: int = (SIZE_C - 1) * SIZE_C + SIZE_C - 1
+    let path_len: int = astar(grid3, SIZE_C, SIZE_C, s, g)
+    sniff path_len > 0:
+        total_path3 = total_path3 + path_len
+    runs3 = runs3 + 1
+bark(f"  {runs3} pathfinds completed, total path length: {total_path3}")
+
+bark("")
+bark("=== Done ===")

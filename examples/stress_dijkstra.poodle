@@ -1,0 +1,194 @@
+# Stress Test: Dijkstra's Shortest Path
+# Runs Dijkstra on dense weighted graphs of increasing size.
+# Use `time pepper stress_dijkstra.poodle` to benchmark.
+
+let INF: int = 999999
+
+# Build a grid graph: each cell connects to 4 neighbors with varying weights.
+# Returns (edge_to, edge_wt, adj_start, adj_count) packed into a single flat array.
+# Layout: [n, edge_to..., edge_wt..., adj_start..., adj_count..., total_edges]
+fn build_grid_graph(w: int, h: int): [int]:
+    let n: int = w * h
+    # First pass: count edges per node
+    mut adj_count: [int] = []
+    mut total_edges: int = 0
+    loop i in 0..n:
+        let x: int = i % w
+        let y: int = i / w
+        mut count: int = 0
+        sniff y > 0:
+            count = count + 1
+        sniff y < h - 1:
+            count = count + 1
+        sniff x > 0:
+            count = count + 1
+        sniff x < w - 1:
+            count = count + 1
+        adj_count.push(count)
+        total_edges = total_edges + count
+
+    # Build adj_start (prefix sum)
+    mut adj_start: [int] = []
+    mut running: int = 0
+    loop i in 0..n:
+        adj_start.push(running)
+        running = running + adj_count[i]
+
+    # Build edge arrays
+    mut edge_to: [int] = []
+    mut edge_wt: [int] = []
+    loop i in 0..total_edges:
+        edge_to.push(0)
+        edge_wt.push(0)
+
+    # Fill in edges with pseudo-random weights
+    loop i in 0..n:
+        let x: int = i % w
+        let y: int = i / w
+        mut slot: int = adj_start[i]
+        sniff y > 0:
+            edge_to[slot] = (y - 1) * w + x
+            edge_wt[slot] = (i * 7 + 3) % 10 + 1
+            slot = slot + 1
+        sniff y < h - 1:
+            edge_to[slot] = (y + 1) * w + x
+            edge_wt[slot] = (i * 13 + 5) % 10 + 1
+            slot = slot + 1
+        sniff x > 0:
+            edge_to[slot] = y * w + (x - 1)
+            edge_wt[slot] = (i * 11 + 7) % 10 + 1
+            slot = slot + 1
+        sniff x < w - 1:
+            edge_to[slot] = y * w + (x + 1)
+            edge_wt[slot] = (i * 17 + 11) % 10 + 1
+            slot = slot + 1
+
+    # Pack everything into a result struct (arrays returned by ref)
+    # We'll just return edge arrays and pass adj arrays separately
+    mut result: [int] = [n, total_edges]
+    loop i in 0..total_edges:
+        result.push(edge_to[i])
+    loop i in 0..total_edges:
+        result.push(edge_wt[i])
+    loop i in 0..n:
+        result.push(adj_start[i])
+    loop i in 0..n:
+        result.push(adj_count[i])
+    fetch result
+
+fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int): [int]:
+    mut dist: [int] = []
+    mut visited: [int] = []
+    loop i in 0..n:
+        dist.push(INF)
+        visited.push(0)
+    dist[source] = 0
+
+    loop iter in 0..n:
+        mut u: int = 0 - 1
+        mut best: int = INF
+        loop i in 0..n:
+            sniff visited[i] == 0 and dist[i] < best:
+                best = dist[i]
+                u = i
+
+        sniff u == 0 - 1:
+            sit
+
+        visited[u] = 1
+
+        let start: int = adj_start[u]
+        let count: int = adj_count[u]
+        loop i in 0..count:
+            let v: int = edge_to[start + i]
+            let w: int = edge_wt[start + i]
+            let new_dist: int = dist[u] + w
+            sniff new_dist < dist[v]:
+                dist[v] = new_dist
+
+    fetch dist
+
+# Extract sub-arrays from packed graph
+fn extract_edge_to(packed: [int]): [int]:
+    let n: int = packed[0]
+    let te: int = packed[1]
+    mut arr: [int] = []
+    loop i in 0..te:
+        arr.push(packed[2 + i])
+    fetch arr
+
+fn extract_edge_wt(packed: [int]): [int]:
+    let te: int = packed[1]
+    mut arr: [int] = []
+    loop i in 0..te:
+        arr.push(packed[2 + te + i])
+    fetch arr
+
+fn extract_adj_start(packed: [int]): [int]:
+    let n: int = packed[0]
+    let te: int = packed[1]
+    mut arr: [int] = []
+    loop i in 0..n:
+        arr.push(packed[2 + te * 2 + i])
+    fetch arr
+
+fn extract_adj_count(packed: [int]): [int]:
+    let n: int = packed[0]
+    let te: int = packed[1]
+    mut arr: [int] = []
+    loop i in 0..n:
+        arr.push(packed[2 + te * 2 + n + i])
+    fetch arr
+
+fn run_benchmark(w: int, h: int, num_sources: int):
+    let n: int = w * h
+    bark(f"  Building {w}x{h} grid graph ({n} nodes)...")
+    let packed: [int] = build_grid_graph(w, h)
+    let et: [int] = extract_edge_to(packed)
+    let ew: [int] = extract_edge_wt(packed)
+    let as_arr: [int] = extract_adj_start(packed)
+    let ac: [int] = extract_adj_count(packed)
+
+    bark(f"  Running Dijkstra from {num_sources} sources...")
+    mut total_dist: int = 0
+    mut unreachable: int = 0
+    loop src in 0..num_sources:
+        # Pick spread-out source nodes
+        let source: int = src * (n / num_sources)
+        let dist: [int] = dijkstra(n, et, ew, as_arr, ac, source)
+
+        # Sum distances to all reachable nodes
+        let target: int = n - 1
+        sniff dist[target] < INF:
+            total_dist = total_dist + dist[target]
+        else:
+            unreachable = unreachable + 1
+
+    bark(f"  Total distance to far corner: {total_dist}")
+    sniff unreachable > 0:
+        bark(f"  Unreachable targets: {unreachable}")
+
+bark("=== Dijkstra Stress Test ===")
+bark("")
+
+# Small: 40x40 = 1600 nodes, 10 sources
+bark("Small (40x40, 10 sources):")
+run_benchmark(40, 40, 10)
+bark("")
+
+# Medium: 60x60 = 3600 nodes, 5 sources
+bark("Medium (60x60, 5 sources):")
+run_benchmark(60, 60, 5)
+bark("")
+
+# Large: 80x80 = 6400 nodes, 3 sources
+bark("Large (80x80, 3 sources):")
+run_benchmark(80, 80, 3)
+bark("")
+
+# XL: 100x100 = 10000 nodes, single source
+bark("XL (100x100, 1 source):")
+run_benchmark(100, 100, 1)
+
+bark("")
+bark("=== Done ===")

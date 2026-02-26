@@ -14,6 +14,12 @@ add_link_options(
     $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fsanitize=address,undefined>
 )
 
+# Optimization in Release builds
+add_compile_options(
+    $<$<AND:$<CONFIG:Release>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-O2>
+    $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:MSVC>>:/O2>
+)
+
 # Strict warnings for our code only (not third-party like Unity)
 set(PEPPER_WARNINGS
     $<$<C_COMPILER_ID:MSVC>:/W4>

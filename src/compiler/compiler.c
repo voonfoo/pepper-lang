@@ -762,49 +762,57 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     int saved_continue_count = c->continue_jump_count;
     bool saved_is_range = c->is_range_loop;
 
-    /* Set new loop context */
+    /* OP_FOR_INT_INIT: [opcode][var_slot][end_slot][hi][lo]
+     * If var >= end, jump forward by offset (past body + OP_FOR_INT_STEP). */
     int loop_start = current_chunk(c)->count;
     c->innermost_loop_start = loop_start;
-    c->innermost_loop_continue = -1;  /* Will be set after body for range loops */
+    c->innermost_loop_continue = -1;  /* Will be set after body */
     c->innermost_loop_scope = c->scope_depth;
     c->break_count = 0;
     c->continue_jump_count = 0;
     c->is_range_loop = true;
 
-    /* Condition: i < end */
-    emit_bytes(c, OP_GET_LOCAL, (uint8_t)var_slot, line, col);
-    emit_bytes(c, OP_GET_LOCAL, (uint8_t)end_slot, line, col);
-    emit_byte(c, OP_LESS, line, col);
-
-    /* Exit if false */
-    int exit_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
-    emit_byte(c, OP_POP, line, col);  /* Pop condition (true path) */
+    emit_byte(c, OP_FOR_INT_INIT, line, col);
+    emit_byte(c, (uint8_t)var_slot, line, col);
+    emit_byte(c, (uint8_t)end_slot, line, col);
+    int init_offset = current_chunk(c)->count;
+    emit_byte(c, 0xFF, line, col);  /* placeholder hi */
+    emit_byte(c, 0xFF, line, col);  /* placeholder lo */
 
     /* Compile loop body (body is a NODE_BLOCK) */
     if (node->loop_range.body != NULL) {
         emit_block(c, node->loop_range.body);
     }
 
-    /* Patch all pending continue jumps to HERE (before increment) */
+    /* Patch all pending continue jumps to HERE (the step opcode) */
     for (int i = 0; i < c->continue_jump_count; i++) {
         patch_jump(c, c->continue_jumps[i]);
     }
 
-    /* Increment: i = i + 1 */
-    emit_bytes(c, OP_GET_LOCAL, (uint8_t)var_slot, line, col);
-    emit_constant(c, INT_VAL(1), line, col);
-    emit_byte(c, OP_ADD, line, col);
-    emit_bytes(c, OP_SET_LOCAL, (uint8_t)var_slot, line, col);
-    emit_byte(c, OP_POP, line, col);  /* Pop the SET result */
+    /* OP_FOR_INT_STEP: [opcode][var_slot][hi][lo]
+     * Increments var by 1, then jumps backward to OP_FOR_INT_INIT. */
+    int step_start = current_chunk(c)->count;
+    emit_byte(c, OP_FOR_INT_STEP, line, col);
+    emit_byte(c, (uint8_t)var_slot, line, col);
+    /* Backward jump offset: from after this instruction back to loop_start */
+    int back_offset = current_chunk(c)->count + 2 - loop_start;
+    if (back_offset > UINT16_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: loop body too large (%d)\n", back_offset);
+    }
+    emit_byte(c, (uint8_t)((back_offset >> 8) & 0xFF), line, col);
+    emit_byte(c, (uint8_t)(back_offset & 0xFF), line, col);
 
-    /* Loop back to condition */
-    emit_loop_op(c, loop_start, line, col);
+    /* Patch OP_FOR_INT_INIT's forward jump to HERE (after OP_FOR_INT_STEP) */
+    int forward_offset = current_chunk(c)->count - init_offset - 2;
+    if (forward_offset > UINT16_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: loop body too large (%d)\n", forward_offset);
+    }
+    current_chunk(c)->code[init_offset] = (uint8_t)((forward_offset >> 8) & 0xFF);
+    current_chunk(c)->code[init_offset + 1] = (uint8_t)(forward_offset & 0xFF);
 
-    /* Patch exit jump */
-    patch_jump(c, exit_jump);
-    emit_byte(c, OP_POP, line, col);  /* Pop condition (false exit path) */
-
-    /* Patch all pending break jumps to here */
+    /* Patch all pending break jumps to here (after the step) */
     for (int i = 0; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
@@ -817,6 +825,7 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     c->continue_jump_count = saved_continue_count;
     c->is_range_loop = saved_is_range;
 
+    (void)step_start; /* suppress unused warning */
     end_scope(c, line, col);
 }
 
@@ -1588,6 +1597,24 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
 
     /* node is NODE_CALL whose callee is NODE_MEMBER */
     ASTNode* member_node = node->call.callee;
+    Token mname = member_node->member.name;
+
+    /* Fast path: .length() with 0 args -> OP_LENGTH */
+    if (node->call.arg_count == 0 &&
+        mname.length == 6 && memcmp(mname.start, "length", 6) == 0) {
+        emit_node(c, member_node->member.object);
+        emit_byte(c, OP_LENGTH, line, col);
+        return;
+    }
+
+    /* Fast path: .push(val) with 1 arg -> OP_ARRAY_PUSH */
+    if (node->call.arg_count == 1 &&
+        mname.length == 4 && memcmp(mname.start, "push", 4) == 0) {
+        emit_node(c, member_node->member.object);
+        emit_node(c, node->call.args[0]);
+        emit_byte(c, OP_ARRAY_PUSH, line, col);
+        return;
+    }
 
     /* --- Check for super.method() call --- */
     ASTNode* recv_obj = member_node->member.object;
@@ -1632,7 +1659,6 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     emit_node(c, member_node->member.object);
 
     /* Check for method defaults that need filling */
-    Token mname = member_node->member.name;
     FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
 
     int emit_arg_count = node->call.arg_count;
