@@ -867,6 +867,9 @@ static ParseRule rules[TOKEN_COUNT] = {
     /* paw acts as an identifier (self-reference in breed methods) */
     [TOKEN_PAW]           = { variable,  NULL,       PREC_NONE },
 
+    /* super acts as an identifier (parent method call in overriding tricks) */
+    [TOKEN_SUPER]         = { variable,  NULL,       PREC_NONE },
+
     /* Arithmetic */
     [TOKEN_PLUS]          = { NULL,      binary,     PREC_TERM },
     [TOKEN_MINUS]         = { unary,     binary,     PREC_TERM },
@@ -1526,6 +1529,16 @@ static ASTNode* parse_breed(Parser* p) {
     consume(p, TOKEN_IDENTIFIER, "expected breed name");
     Token name = p->previous;
 
+    /* Check for 'extends ParentName' */
+    Token parent_name;
+    memset(&parent_name, 0, sizeof(Token));
+    bool has_parent = false;
+    if (match(p, TOKEN_EXTENDS)) {
+        consume(p, TOKEN_IDENTIFIER, "expected parent breed name after 'extends'");
+        parent_name = p->previous;
+        has_parent = true;
+    }
+
     consume(p, TOKEN_COLON, "expected ':' after breed name");
     consume_newline(p);
 
@@ -1538,10 +1551,21 @@ static ASTNode* parse_breed(Parser* p) {
     skip_newlines(p);
 
     while (!check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
+        bool is_override = false;
+        if (match(p, TOKEN_OVERRIDE)) {
+            is_override = true;
+            if (!check(p, TOKEN_TRICK)) {
+                error_at_current(p, "expected 'trick' after 'override'");
+                if (p->panic_mode) synchronize(p);
+                skip_newlines(p);
+                continue;
+            }
+        }
         if (match(p, TOKEN_TRICK)) {
             /* Method definition */
             ASTNode* method = parse_trick(p);
             if (method != NULL) {
+                method->fn_def.is_override = is_override;
                 ARRAY_PUSH(members, ASTNode*, method);
             }
         } else if (check(p, TOKEN_IDENTIFIER)) {
@@ -1573,6 +1597,8 @@ static ASTNode* parse_breed(Parser* p) {
 
     ASTNode* node = make_node(p, NODE_BREED_DEF);
     node->breed_def.name = name;
+    node->breed_def.parent_name = parent_name;
+    node->breed_def.has_parent = has_parent;
     node->breed_def.members = arena_members;
     node->breed_def.member_count = count;
     return node;

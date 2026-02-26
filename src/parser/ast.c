@@ -288,7 +288,11 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         break;
 
     case NODE_FN_DEF: {
-        string_buffer_append(buf, "(fn ", 4);
+        if (node->fn_def.is_override) {
+            string_buffer_append(buf, "(override fn ", 13);
+        } else {
+            string_buffer_append(buf, "(fn ", 4);
+        }
         append_token_text(buf, node->fn_def.name);
         string_buffer_append(buf, " (", 2);
         for (int i = 0; i < node->fn_def.param_count; i++) {
@@ -309,6 +313,10 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
     case NODE_BREED_DEF: {
         string_buffer_append(buf, "(breed ", 7);
         append_token_text(buf, node->breed_def.name);
+        if (node->breed_def.has_parent) {
+            string_buffer_append(buf, " extends ", 9);
+            append_token_text(buf, node->breed_def.parent_name);
+        }
         string_buffer_append(buf, " (", 2);
         for (int i = 0; i < node->breed_def.member_count; i++) {
             if (i > 0) string_buffer_append_char(buf, ' ');

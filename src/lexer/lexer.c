@@ -153,6 +153,7 @@ static TokenType identifier_type(Scanner* s) {
                 switch (s->start[1]) {
                     case 'l': return check_keyword(s, 1, 3, "lse", TOKEN_ELSE);
                     case 's': return check_keyword(s, 1, 5, "sniff", TOKEN_ESNIFF);
+                    case 'x': return check_keyword(s, 1, 6, "xtends", TOKEN_EXTENDS);
                 }
             }
             break;
@@ -195,7 +196,14 @@ static TokenType identifier_type(Scanner* s) {
             }
             break;
         case 'n': return check_keyword(s, 1, 2, "ot", TOKEN_NOT);
-        case 'o': return check_keyword(s, 1, 1, "r", TOKEN_OR);
+        case 'o':
+            if (word_len > 1) {
+                switch (s->start[1]) {
+                    case 'r': return check_keyword(s, 1, 1, "r", TOKEN_OR);
+                    case 'v': return check_keyword(s, 1, 7, "verride", TOKEN_OVERRIDE);
+                }
+            }
+            break;
         case 'p': return check_keyword(s, 1, 2, "aw", TOKEN_PAW);
         case 'r': return check_keyword(s, 1, 7, "etrieve", TOKEN_RETRIEVE);
         case 's':
@@ -204,6 +212,7 @@ static TokenType identifier_type(Scanner* s) {
                     case 'e': return check_keyword(s, 1, 2, "et", TOKEN_SET_TYPE);
                     case 'i': return check_keyword(s, 1, 2, "it", TOKEN_SIT);
                     case 'n': return check_keyword(s, 1, 4, "niff", TOKEN_SNIFF);
+                    case 'u': return check_keyword(s, 1, 4, "uper", TOKEN_SUPER);
                     case 't':
                         if (word_len > 2) {
                             switch (s->start[2]) {

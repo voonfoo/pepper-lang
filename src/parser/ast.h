@@ -88,8 +88,9 @@ struct ASTNode {
             ASTNode** defaults;    /* Parallel array: defaults[i] = literal ASTNode or NULL */
             int default_count;     /* Number of params that have defaults (trailing) */
             ASTNode* return_type; ASTNode* body;
+            bool is_override;      /* true if 'override trick ...' in a breed */
         } fn_def;
-        struct { Token name; ASTNode** members; int member_count; } breed_def;
+        struct { Token name; Token parent_name; bool has_parent; ASTNode** members; int member_count; } breed_def;
         struct { Token name; ASTNode* type_ann; } param;
         struct {
             Token name;

@@ -53,6 +53,11 @@ static const char* token_names[] = {
     [TOKEN_FALSE]           = "false",
     [TOKEN_BREED]           = "breed",
 
+    /* Breed-specific keywords (inheritance) */
+    [TOKEN_EXTENDS]         = "extends",
+    [TOKEN_OVERRIDE]        = "override",
+    [TOKEN_SUPER]           = "super",
+
     /* Conventional keywords */
     [TOKEN_FN]              = "fn",
     [TOKEN_LET]             = "let",

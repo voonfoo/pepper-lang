@@ -58,6 +58,9 @@ typedef enum {
     /* Breed-specific keywords */
     TOKEN_PAW,              /* self-reference in breed methods */
     TOKEN_TRICK,            /* method definition in breeds */
+    TOKEN_EXTENDS,          /* breed inheritance: breed Dog extends Animal: */
+    TOKEN_OVERRIDE,         /* method override marker: override trick speak(): */
+    TOKEN_SUPER,            /* parent method call: super.speak() */
 
     /* Conventional keywords */
     TOKEN_FN,               /* function definition */
