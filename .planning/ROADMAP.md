@@ -26,8 +26,8 @@ Full details: `.planning/milestones/v1.0-ROADMAP.md`
 
 **Milestone Goal:** Make Pepper feel like a complete language with rich data structures, pattern matching, and breed inheritance.
 
-- [ ] **Phase 8: Foundation Infrastructure + Default Parameters** — Value hashing, ValueTable, retain/release, type-name fix, OP_INVOKE refactor, default params
-- [ ] **Phase 9: Dictionaries + Sets** — Full dict and set types with literal syntax, all methods, type checking, and opcodes
+- [x] **Phase 8: Foundation Infrastructure + Default Parameters** — Value hashing, ValueTable, retain/release, type-name fix, OP_INVOKE refactor, default params (completed 2026-02-26)
+- [x] **Phase 9: Dictionaries + Sets** — Full dict and set types with literal syntax, all methods, type checking, and opcodes (completed 2026-02-26)
 - [ ] **Phase 10: Tuples** — Immutable heterogeneous collections with destructuring, hashability, and structural equality
 - [ ] **Phase 11: Matrices** — 2D numeric arrays with arithmetic, transpose, and dimension queries
 - [ ] **Phase 12: Breed Inheritance** — Single inheritance with copy-down method dispatch, field inheritance, override, and super
@@ -141,8 +141,8 @@ Plans:
 | 5. Control Flow & Functions | v1.0 | 2/2 | Complete | 2026-02-25 |
 | 6. Collections, Closures & Breed | v1.0 | 4/4 | Complete | 2026-02-25 |
 | 7. Modules, Standard Library & Polish | v1.0 | 5/5 | Complete | 2026-02-25 |
-| 8. Foundation Infrastructure + Default Parameters | v1.1 | 0/3 | Planned | - |
-| 9. Dictionaries + Sets | v1.1 | 0/TBD | Not started | - |
+| 8. Foundation Infrastructure + Default Parameters | v1.1 | 4/4 | Complete | 2026-02-26 |
+| 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Tuples | v1.1 | 0/TBD | Not started | - |
 | 11. Matrices | v1.1 | 0/TBD | Not started | - |
 | 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
