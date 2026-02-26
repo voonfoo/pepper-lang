@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: Language Completeness
 status: in-progress
-last_updated: "2026-02-26T03:40:00Z"
+last_updated: "2026-02-26T03:55:00Z"
 progress:
   total_phases: 3
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 9
-  completed_plans: 8
+  completed_plans: 9
 ---
 
 # Project State
@@ -22,19 +22,19 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 
 ## Current Position
 
-Phase: 10 of 13 (Tuples)
-Plan: 1 of 2 in current phase
-Status: In Progress
-Last activity: 2026-02-26 — Plan 10-01 completed (tuple foundations: AST, parser, ObjTuple, OP_TUPLE_NEW)
+Phase: 10 of 13 (Tuples) -- COMPLETE
+Plan: 2 of 2 in current phase (all done)
+Status: Phase 10 Complete
+Last activity: 2026-02-26 — Plan 10-02 completed (tuple checker/compiler/VM: TYPE_TUPLE, compilation, structural equality)
 
-Progress: [##░░░░░░░░] 17% (v1.1)
+Progress: [##░░░░░░░░] 19% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 8
+- Total plans completed: 9
 - Average duration: 8min
-- Total execution time: 61min
+- Total execution time: 73min
 
 **By Phase:**
 
@@ -42,7 +42,7 @@ Progress: [##░░░░░░░░] 17% (v1.1)
 |-------|-------|-------|----------|
 | 08 | 4 | 28min | 7min |
 | 09 | 3 | 30min | 10min |
-| 10 | 1 | 3min | 3min |
+| 10 | 2 | 15min | 8min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -53,6 +53,7 @@ Progress: [##░░░░░░░░] 17% (v1.1)
 - 09-02: 16min (2 tasks, 6 files)
 - 09-03: 8min (2 tasks, 4 files)
 - 10-01: 3min (2 tasks, 7 files)
+- 10-02: 12min (2 tasks, 5 files)
 
 *Updated after each plan completion*
 
@@ -82,6 +83,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 10]: Tuple type annotation stored as NODE_TYPE_ANNOTATION with TOKEN_LEFT_PAREN name; element types in fn_param_types/fn_param_count
 - [Phase 10]: ObjTuple uses fixed-size Value* array (not DynArray) -- tuples are immutable after creation
 - [Phase 10]: Underscore wildcard in destructuring parsed as regular identifier -- checker/compiler handle semantics
+- [Phase 10]: Replaced is_hashable_type(kind) with recursive is_hashable_type_full(type*) for compound type traversal
+- [Phase 10]: Tuple elements() returns array typed with first element type for heterogeneous tuples
+- [Phase 10]: Tuple destructuring uses hidden $tup local with sequential OP_INDEX_GET
 
 ### Pending Todos
 
@@ -94,5 +98,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 10-01-PLAN.md
+Stopped at: Completed 10-02-PLAN.md (Phase 10 complete)
 Resume file: None

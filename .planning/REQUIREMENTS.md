@@ -47,11 +47,11 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 ### Tuples
 
 - [x] **TUPL-01**: User can create tuple literals with `(a, b, c)` syntax — type is per-position `(int, str, bool)`
-- [ ] **TUPL-02**: User can access tuple elements by constant index `t[0]`
+- [x] **TUPL-02**: User can access tuple elements by constant index `t[0]`
 - [x] **TUPL-03**: User can destructure tuples with `let (x, y) = t` binding each element to a variable
-- [ ] **TUPL-04**: Tuples are immutable — mutation rejected at compile time and runtime
-- [ ] **TUPL-05**: Tuples are hashable when all elements are hashable (can be used as dict keys)
-- [ ] **TUPL-06**: Tuples support `bark()`, f-string interpolation, and structural equality
+- [x] **TUPL-04**: Tuples are immutable — mutation rejected at compile time and runtime
+- [x] **TUPL-05**: Tuples are hashable when all elements are hashable (can be used as dict keys)
+- [x] **TUPL-06**: Tuples support `bark()`, f-string interpolation, and structural equality
 
 ### Matrices
 
@@ -152,11 +152,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SET-06 | Phase 9 | Complete |
 | SET-07 | Phase 9 | Complete |
 | TUPL-01 | Phase 10 | Complete |
-| TUPL-02 | Phase 10 | Pending |
+| TUPL-02 | Phase 10 | Complete |
 | TUPL-03 | Phase 10 | Complete |
-| TUPL-04 | Phase 10 | Pending |
-| TUPL-05 | Phase 10 | Pending |
-| TUPL-06 | Phase 10 | Pending |
+| TUPL-04 | Phase 10 | Complete |
+| TUPL-05 | Phase 10 | Complete |
+| TUPL-06 | Phase 10 | Complete |
 | MATR-01 | Phase 11 | Pending |
 | MATR-02 | Phase 11 | Pending |
 | MATR-03 | Phase 11 | Pending |
