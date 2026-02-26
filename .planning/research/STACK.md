@@ -1,664 +1,453 @@
 # Stack Research
 
-**Domain:** v1.1 language completeness features for Pepper bytecode compiler + VM (C17)
+**Domain:** v1.2 REPL completeness -- incremental type checking, persistent state, multi-line input for Pepper bytecode compiler + VM (C17)
 **Researched:** 2026-02-26
 **Confidence:** HIGH
 
-This document covers the internal implementation techniques, data structures, and architectural patterns needed to add dictionaries, sets, tuples, matrices, default parameters, pattern matching, and single inheritance with virtual dispatch to Pepper's existing C-based bytecode compiler and stack-based VM. No external dependencies are added -- all changes are to Pepper's own source.
+This document covers the internal implementation techniques, data structures, and architectural patterns needed to make Pepper's REPL a first-class execution environment with type checking, cross-input state persistence, and reliable multi-line input. No external dependencies are added -- all changes are to Pepper's own source.
 
-The existing toolchain (C17, CMake, Ninja, Unity, ASan/UBSan, linenoise) is validated and unchanged. See the v1.0 STACK.md for those decisions. This document focuses exclusively on what v1.1 adds.
+The existing toolchain (C17, CMake, Ninja, Unity, ASan/UBSan, linenoise) is validated and unchanged. The v1.0 and v1.1 STACK.md documents cover those decisions. This document focuses exclusively on what v1.2 adds.
+
+## Current State Analysis
+
+Understanding the exact problem is critical before recommending solutions. The current REPL has three structural gaps:
+
+### Gap 1: Type Checker is Skipped Entirely
+
+In `repl.c:276`, the comment explicitly says:
+```c
+/* Skip type checking in REPL mode for v1.
+ * The checker doesn't track cross-input state (previously defined globals),
+ * so it would report false "undefined variable" errors. */
+```
+
+The `check()` function (checker.c:3619) creates a fresh `Checker` struct on the stack each call. The `SymbolTable`, `Table functions`, and `Table breeds` are all local to that call. When `check()` returns, everything is freed. There is no mechanism to carry type information from input N to input N+1.
+
+### Gap 2: Variables Don't Persist Across REPL Inputs
+
+`vm_interpret()` (vm.c:2886) resets the stack on every call: `vm->stack_top = vm->stack`. The compiler treats all top-level declarations as locals (slot-indexed), not as named globals in the VM's globals hash table. The globals table is only used for native C functions registered via `define_native()`.
+
+When the user types `let x = 5` and then `bark(x)`, the second input has no way to find `x` -- it was a local in slot 0 of the first input's script function, and the stack was wiped.
+
+### Gap 3: Multi-line Input is Heuristic-Based
+
+The current `check_multiline()` function detects continuation needs by:
+1. Counting unbalanced `()[]{}` brackets
+2. Checking for trailing colons (block openers)
+
+For blocks (trailing colon), it reads continuation lines until an empty line. This works for simple cases but does not handle:
+- Nested blocks (e.g., `fn` containing `sniff` containing `loop`)
+- Blocks that end by dedent rather than empty line
+- Mixed bracket + block continuation
+- Incomplete expressions split across lines
 
 ## Recommended Stack
 
-### New Internal Components
+### Technique 1: Promote REPL Top-Level Locals to Globals
 
-These are not external libraries. They are new modules or extensions within Pepper's own codebase.
+**Problem:** Pepper's compiler emits `OP_GET_LOCAL`/`OP_SET_LOCAL` for all user variables. These are slot-indexed into the stack frame, which is destroyed after each REPL input.
 
-| Component | Location | Purpose | Why This Approach |
-|-----------|----------|---------|-------------------|
-| `ObjDict` | `src/vm/object.{h,c}` | Heap-allocated dictionary type using Value-keyed hash table | Pepper's existing `Table` is string-keyed (`const char*`); dicts need `Value` keys (int, float, str, bool) for `dict[42]` or `dict["key"]` |
-| `ObjSet` | `src/vm/object.{h,c}` | Heap-allocated set type as value-keyed hash table with no payload | Shares the Value-keyed hash table with ObjDict; set is dict-without-values |
-| `ObjTuple` | `src/vm/object.{h,c}` | Heap-allocated immutable fixed-size heterogeneous collection | Lightweight: flat `Value[]` array with `count`, no DynArray overhead; immutable after construction |
-| `ObjMatrix` | `src/vm/object.{h,c}` | Heap-allocated 2D numeric array with row-major `double[]` storage | Flat `double*` array avoids pointer chasing; row-major matches C memory layout and BLAS conventions |
-| Value hash function | `src/vm/value.{h,c}` | Hash any `Value` for use as dict/set key | Needed because existing `fnv1a_hash` only hashes `const char*`; must hash int/float/str/bool |
-| Value-keyed hash table | `src/common/value_table.{h,c}` | Open-addressing hash table with `Value` keys and `Value` values | Separate from string-keyed `Table` to avoid breaking existing code; same linear-probing design |
-| Default param encoding | `src/compiler/compiler.c`, `src/vm/vm.c` | VM fills missing args from stored defaults at call time | Defaults stored in `ObjFunction`; VM checks arg count and pushes defaults for missing trailing params |
-| Pattern match compilation | `src/compiler/compiler.c` | Compile extended `sniff` with pattern arms to cascading conditional jumps | Extends existing `emit_if` pattern; no decision tree needed for v1.1 value/type matching |
-| Inheritance support | `src/vm/object.{h,c}`, `src/vm/vm.c` | Copy-down inheritance for breed methods | Proven by clox; single hash table lookup for inherited methods; zero runtime overhead vs. MRO walk |
+**Solution: Emit `OP_DEFINE_GLOBAL`/`OP_GET_GLOBAL`/`OP_SET_GLOBAL` for top-level declarations in REPL mode.**
 
-### New Opcodes
+This is exactly what clox does. In Crafting Interpreters, the entire point of having globals stored in a hash table (rather than on the stack) is that they persist across REPL inputs. Pepper diverged from this pattern by treating everything as locals, which is fine for script mode but breaks REPL persistence.
 
-| Opcode | Encoding | Purpose | Why Needed |
-|--------|----------|---------|------------|
-| `OP_DICT_NEW` | `[opcode][count]` | Pop `count*2` values (key,val pairs), push ObjDict | Mirrors `OP_ARRAY_NEW` pattern; single instruction for literal construction |
-| `OP_SET_NEW` | `[opcode][count]` | Pop `count` values, push ObjSet | Same pattern as ARRAY_NEW/DICT_NEW |
-| `OP_TUPLE_NEW` | `[opcode][count]` | Pop `count` values, push ObjTuple | Tuples are immutable; sealed after construction |
-| `OP_MATRIX_NEW` | `[opcode][rows][cols]` | Pop `rows*cols` float values, push ObjMatrix | Dedicated opcode because matrix has fixed row/col dimensions known at compile time |
-| `OP_INHERIT` | `[opcode]` | Pop superclass, peek subclass, copy methods down | Proven by clox; essential for single inheritance |
-| `OP_GET_SUPER` | `[opcode][name_constant]` | Access superclass method for `super.method()` calls | Needed for explicit super calls in overriding tricks |
-| `OP_SUPER_INVOKE` | `[opcode][name_constant][arg_count]` | Combined super method lookup + call | Optimization: avoids creating bound method object for `super.method(args)` |
-| `OP_IS` | `[opcode][type_tag]` | Type test: pop value, push bool | For pattern matching `sniff x is int:` arms; runtime type checking |
-| `OP_UNPACK` | `[opcode][count]` | Pop tuple, push `count` elements onto stack | For tuple destructuring in pattern matching and let bindings |
+| Change | Location | What | Why |
+|--------|----------|------|-----|
+| Add `OP_DEFINE_GLOBAL` | `opcode.h` | New opcode: `[opcode][name_constant]` -- pop value, store in globals table under name | Needed to store user-defined variables in the persistent globals table |
+| Add `OP_SET_GLOBAL` | `opcode.h` | New opcode: `[opcode][name_constant]` -- pop value, update existing global | Needed for `mut` variable reassignment across inputs |
+| Modify compiler REPL mode | `compiler.c` | When `compiler_repl_mode && scope_depth == 0`, emit global opcodes instead of local slot ops | The key behavioral change: top-level vars become globals in REPL |
+| Implement in VM | `vm.c` | Handle `OP_DEFINE_GLOBAL`/`OP_SET_GLOBAL` by storing Value* in `vm->globals` | Globals table already exists and persists across `vm_interpret()` calls |
+| Store Value not void* | `table.h` or new mechanism | Globals need to store `Value` (tagged union), not `void*` | Current `table_set` stores `void*`; for Values we need heap-allocated `Value*` or change the table |
 
-**Opcode encoding note:** All new opcodes follow the existing variable-length encoding scheme. `OP_DICT_NEW`, `OP_SET_NEW`, `OP_TUPLE_NEW` use `[opcode][uint8_t count]` (max 255 elements per literal). `OP_MATRIX_NEW` uses `[opcode][uint8_t rows][uint8_t cols]` (max 255x255). `OP_INHERIT` is a bare opcode (operands on stack). `OP_IS` uses `[opcode][uint8_t type_tag]` where the type tag maps to an internal enum.
-
-### New AST Node Types
-
-| Node Type | Purpose | How It Feeds Compiler |
-|-----------|---------|----------------------|
-| `NODE_DICT_LITERAL` | `{"key": val, ...}` | Compiler emits key/val pairs then `OP_DICT_NEW` |
-| `NODE_SET_LITERAL` | `{val, val, ...}` | Compiler emits values then `OP_SET_NEW` |
-| `NODE_TUPLE_LITERAL` | `(val, val, ...)` | Compiler emits values then `OP_TUPLE_NEW` |
-| `NODE_MATRIX_LITERAL` | `[[1.0, 2.0], [3.0, 4.0]]` | Compiler emits floats then `OP_MATRIX_NEW` |
-| `NODE_MATCH_ARM` | Pattern arm inside extended `sniff` | Compiler emits test + conditional jump per arm |
-| `NODE_DEFAULT_PARAM` | Extension of `NODE_PARAM` with default expr | Parser stores default AST expr; compiler stores evaluated constant in ObjFunction |
-
-### New Type System Additions
-
-| Type Kind | Checker Representation | Type Annotation Syntax | Notes |
-|-----------|----------------------|----------------------|-------|
-| `TYPE_DICT` | `PepperType.dict.{key_type, value_type}` | `dict[str, int]` | Both key and value types tracked; keys must be hashable (int, float, str, bool) |
-| `TYPE_SET` | `PepperType.set.{element_type}` | `set[int]` | Element type must be hashable |
-| `TYPE_TUPLE` | `PepperType.tuple.{element_types[], count}` | `(int, str, bool)` | Heterogeneous; each position has its own type |
-| `TYPE_MATRIX` | `PepperType.matrix` (always float) | `matrix` | Single type; always `float` elements; rows/cols are runtime-only properties |
-
-### New Token Types
-
-| Token | Lexeme | Purpose |
-|-------|--------|---------|
-| `TOKEN_DICT_TYPE` | `dict` | Type annotation keyword for dictionaries |
-| `TOKEN_SET_TYPE` | `set` | Type annotation keyword for sets |
-| `TOKEN_MATRIX_TYPE` | `matrix` | Type annotation keyword for matrices |
-| `TOKEN_IS` | `is` | Type test operator for pattern matching |
-| `TOKEN_ARROW` | `=>` | Pattern arm result separator |
-| `TOKEN_UNDERSCORE` | `_` | Wildcard pattern |
-| `TOKEN_EXTENDS` | `extends` | Breed inheritance syntax |
-| `TOKEN_SUPER` | `super` | Superclass method access in breed methods |
-
-## Detailed Design Rationale
-
-### 1. Value-Keyed Hash Table (for dict and set)
-
-**Problem:** Pepper's existing `Table` (in `table.h/c`) uses `const char* key` with `int key_length` and `uint32_t hash`. This works for string interning, VM globals, ObjClass methods, ObjInstance fields, and module loading. But a user-facing dictionary type needs arbitrary `Value` keys: `my_dict[42]`, `my_dict[3.14]`, `my_dict["name"]`, `my_dict[good]`.
-
-**Decision: New `ValueTable` alongside existing `Table`.**
-
-Do NOT modify the existing `Table`. It is used in 6+ subsystems (VM globals, string interning, module table, ObjClass methods, ObjInstance fields, loaded_modules) and its `const char*` key type enables critical optimizations (pointer comparison for interned strings, direct `memcmp` without unpacking tagged unions). Changing `Table` risks cascading breakage across all of v1.0.
-
-Instead, create `src/common/value_table.h` and `src/common/value_table.c`:
+**Detailed design:**
 
 ```c
-typedef struct {
-    Value key;
-    Value value;
-    bool is_occupied;
-    bool is_tombstone;
-} ValueEntry;
+/* In opcode.h -- add two new opcodes */
+OP_DEFINE_GLOBAL,   /* [opcode][name_constant] -- pop value, define new global */
+OP_SET_GLOBAL,      /* [opcode][name_constant] -- pop value, update existing global */
 
-typedef struct {
-    ValueEntry* entries;
-    int count;
-    int capacity;
-} ValueTable;
+/* In compiler.c -- emit_var_decl modification */
+static void emit_var_decl(Compiler* c, ASTNode* node) {
+    /* ... existing initializer emission ... */
 
-void value_table_init(ValueTable* table);
-void value_table_free(ValueTable* table);
-bool value_table_set(ValueTable* table, Value key, Value value);
-bool value_table_get(ValueTable* table, Value key, Value* out);
-bool value_table_delete(ValueTable* table, Value key);
+    if (compiler_repl_mode && c->scope_depth == 0) {
+        /* REPL top-level: define as global for cross-input persistence */
+        ObjString* name = copy_string(node->var_decl.name.start,
+                                       node->var_decl.name.length);
+        int idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name));
+        emit_bytes(c, OP_DEFINE_GLOBAL, (uint8_t)idx, node->line, node->column);
+    } else {
+        /* Script mode or nested scope: use local slot as before */
+        add_local(c, node->var_decl.name, node->var_decl.is_mutable);
+    }
+}
 ```
 
-Same open-addressing linear-probing design as existing `Table`, same 0.75 load factor, same tombstone handling. The only difference is the key type.
+**Value storage approach:** Allocate `Value*` on the heap and store via `table_set(&vm->globals, name, len, heap_val)`. The `void*` in the existing `Table` can hold a `Value*`. This is the same pattern used by module exports (see vm.c:2728). On `OP_SET_GLOBAL`, look up the existing `Value*` and update in place.
 
-**Value hashing** -- add `value_hash()` to `src/vm/value.h/c`:
+**Why this approach over alternatives:**
+
+| Alternative | Why Not |
+|-------------|---------|
+| Keep everything as locals, copy stack between inputs | Stack layout changes as new variables are declared; slot indices become stale; breeds/closures reference slot indices that shift |
+| Use a separate persistent scope table alongside locals | Two lookup paths in the compiler; adds complexity for zero benefit over the proven globals pattern |
+| NaN-box values into the globals table | Pepper chose tagged unions over NaN-boxing (see KEY_DECISIONS); maintain that consistency |
+
+### Technique 2: Persistent Checker State (CheckerContext)
+
+**Problem:** The `check()` function creates and destroys all type-checking state each call. For the REPL, previously declared variables, functions, and breeds must be visible to subsequent inputs.
+
+**Solution: Extract a persistent `CheckerContext` struct that survives across REPL inputs.**
+
+| Change | Location | What | Why |
+|--------|----------|------|-----|
+| New `CheckerContext` struct | `checker.h` | Holds persistent `SymbolTable`, `Table functions`, `Table breeds` | These three tables contain the cross-input state the checker needs |
+| New `checker_context_init()` | `checker.h/c` | Initialize a reusable context with built-in signatures pre-seeded | Called once at REPL startup; avoids re-registering `bark`/`input` each input |
+| New `checker_context_free()` | `checker.h/c` | Clean up the persistent context | Called at REPL shutdown |
+| New `check_repl()` API | `checker.h/c` | `CheckResult check_repl(ASTNode* program, const char* source, Arena* arena, CheckerContext* ctx)` | Accepts external persistent state instead of creating fresh state |
+| Keep `check()` unchanged | `checker.c` | Script mode continues to work identically | No regression risk to script execution |
+
+**Detailed design:**
 
 ```c
-uint32_t value_hash(Value value) {
-    switch (value.type) {
-        case VAL_BOOL:
-            return AS_BOOL(value) ? 1u : 0u;
-        case VAL_INT: {
-            // Splitmix64 finalizer for integer hashing
-            uint64_t h = (uint64_t)AS_INT(value);
-            h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
-            h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
-            return (uint32_t)(h ^ (h >> 31));
-        }
-        case VAL_FLOAT: {
-            double d = AS_FLOAT(value);
-            if (d == 0.0) d = 0.0;  // Normalize -0.0 to +0.0
-            uint64_t bits;
-            memcpy(&bits, &d, sizeof(bits));
-            return (uint32_t)(bits ^ (bits >> 32));
-        }
-        case VAL_OBJ: {
-            if (OBJ_TYPE(value) == OBJ_STRING) {
-                return AS_STRING(value)->hash;  // Reuse cached FNV-1a
+/* In checker.h */
+typedef struct {
+    SymbolTable symbols;    /* Persistent global scope */
+    Table functions;        /* Function signatures across inputs */
+    Table breeds;           /* Breed definitions across inputs */
+    bool initialized;       /* Guard for first-use initialization */
+} CheckerContext;
+
+void checker_context_init(CheckerContext* ctx);
+void checker_context_free(CheckerContext* ctx);
+
+CheckResult check_repl(ASTNode* program, const char* source,
+                        Arena* arena, CheckerContext* ctx);
+```
+
+**Key invariant:** The `CheckerContext.symbols` table holds the global (outermost) scope. When `check_repl()` runs, it pushes this scope as the base, then processes the new input's declarations on top. Function-local scopes are still created and destroyed within each input (they are ephemeral by nature).
+
+**Arena strategy for persistent types:** The per-input arena (created in `repl_execute`) is destroyed after each input. But `PepperType` values in the persistent `CheckerContext` must outlive any single input. Solution: the `CheckerContext` owns a separate long-lived arena for persistent type data. Simple types (TYPE_INT, TYPE_BOOL, etc.) are stack constants and need no arena. Compound types (TYPE_ARRAY of TYPE_INT, TYPE_DICT, breed types, function types) need arena allocation -- use the context's own arena.
+
+```c
+typedef struct {
+    SymbolTable symbols;
+    Table functions;
+    Table breeds;
+    Arena persistent_arena;  /* Long-lived arena for cross-input type data */
+    bool initialized;
+} CheckerContext;
+```
+
+**Why a separate long-lived arena rather than malloc:**
+- The arena pattern is already established in the codebase
+- Compound types reference sub-types (e.g., `[int]` has a pointer to `TYPE_INT_VAL`)
+- A long-lived arena means these pointers remain valid across inputs
+- At REPL shutdown, `arena_destroy()` frees everything at once -- no per-type cleanup needed
+- The arena will grow slowly (one allocation per unique declared type) and never needs to be large
+
+**What gets seeded at initialization:**
+
+```c
+void checker_context_init(CheckerContext* ctx) {
+    ctx->persistent_arena = arena_create(16 * 1024);  /* 16 KB -- ample for type data */
+    symtable_init(&ctx->symbols);
+    symtable_push_scope(&ctx->symbols);  /* Global scope -- never popped */
+    table_init(&ctx->functions);
+    table_init(&ctx->breeds);
+    ctx->initialized = true;
+
+    /* Seed built-in function signatures using persistent arena */
+    /* bark, input, type conversion functions, etc. */
+    seed_builtin_functions(ctx);
+}
+```
+
+**Handling redefinition in REPL:** When a user redefines a variable (`let x = 5` then later `let x = "hello"`), the checker should update the symbol's type in the persistent scope rather than erroring. This matches the REPL convention (Python, Lox, etc.) where redefinition is allowed at the top level.
+
+### Technique 3: Compiler State Persistence for REPL
+
+**Problem:** The compiler has two pieces of state that need to persist across REPL inputs:
+
+1. **Breed field registry** (`breed_registry` linked list) -- needed so breed constructors with named args work across inputs
+2. **Function defaults registry** (`fn_defaults_registry` linked list) -- needed so calls with default parameters work across inputs
+
+Currently, both are freed at the end of `compile()` via `free_breed_registry()` and `free_fn_defaults_registry()`.
+
+**Solution: In REPL mode, do not free these registries. Instead, let them accumulate across inputs.**
+
+| Change | Location | What | Why |
+|--------|----------|------|-----|
+| Skip registry cleanup in REPL | `compiler.c` | When `repl_mode`, don't call `free_breed_registry()` / `free_fn_defaults_registry()` | Entries from prior inputs are needed for subsequent compilation |
+| Add `compiler_repl_cleanup()` | `compiler.h/c` | Explicit cleanup function called at REPL shutdown | Avoids memory leak; called from `run_repl()` cleanup path |
+| Handle breed redefinition | `compiler.c` | When registering a breed that already exists, replace the entry | Allows iterative breed development in REPL |
+
+**Detailed design:**
+
+```c
+/* In compiler.h */
+void compiler_repl_cleanup(void);  /* Free accumulated REPL registries */
+
+/* In compiler.c -- modify compile() */
+CompileResult compile(ASTNode* program, const char* source, bool repl_mode) {
+    /* ... existing code ... */
+
+    if (!repl_mode) {
+        free_breed_registry();
+        free_fn_defaults_registry();
+    }
+    /* In REPL mode, registries persist for next input */
+
+    /* ... return result ... */
+}
+
+/* New cleanup function */
+void compiler_repl_cleanup(void) {
+    free_breed_registry();
+    free_fn_defaults_registry();
+}
+```
+
+**Why not a full `CompilerContext` struct like the checker?** The compiler's persistent state is minimal -- just two linked lists. A full context struct would be over-engineering. The static variables work fine; we just need to control their lifetime.
+
+### Technique 4: Functions and Breeds as Globals in REPL
+
+**Problem:** Functions (`fn foo():`) and breeds (`breed Dog:`) also need to persist across REPL inputs. In script mode, `fn foo` compiles to a closure pushed onto a local slot. In REPL mode, that slot is gone after the input finishes.
+
+**Solution: Same as variables -- emit `OP_DEFINE_GLOBAL` for top-level function and breed definitions in REPL mode.**
+
+| Change | Location | What | Why |
+|--------|----------|------|-----|
+| `emit_fn_def` REPL path | `compiler.c` | After compiling the closure, emit `OP_DEFINE_GLOBAL` instead of `add_local` when in REPL top-level | Function closures persist in globals table |
+| `emit_breed_def` REPL path | `compiler.c` | After compiling class + methods, emit `OP_DEFINE_GLOBAL` for the class object | Breed classes persist in globals table |
+| Identifier resolution REPL path | `compiler.c` | When resolving an identifier in REPL top-level and it's not a local/upvalue, try `OP_GET_GLOBAL` | Allows referencing variables/functions/breeds from prior inputs |
+
+**Identifier resolution order in REPL mode:**
+1. Check locals (current input's nested scopes)
+2. Check upvalues (closures within current input)
+3. If at top level in REPL mode: emit `OP_GET_GLOBAL` (will resolve at runtime from globals table)
+
+This is the standard clox resolution order. The key change is step 3 -- currently Pepper errors at compile time if a name isn't found as local/upvalue. In REPL mode, it should fall through to a global lookup.
+
+### Technique 5: Robust Multi-line Input Detection
+
+**Problem:** The current heuristic (bracket counting + trailing colon) is fragile. It doesn't handle nested blocks, and the "empty line ends block" convention breaks for multi-level nesting.
+
+**Solution: Use the lexer/parser to detect incomplete input, rather than character-level heuristics.**
+
+| Approach | How | Tradeoff |
+|----------|-----|----------|
+| **A: Lexer-based indent tracking** | Run the lexer on accumulated input; count INDENT/DEDENT balance | Lightweight; catches most cases; doesn't need full parse |
+| **B: Parse-attempt detection** | Try to parse; if parser fails with "unexpected EOF" style errors, input is incomplete | Most accurate; but parser errors are hard to distinguish from real syntax errors |
+| **C: Enhanced heuristic with indent tracking** | Extend current heuristic to track indentation depth, not just brackets | Middle ground; no lexer/parser invocation; handles nested blocks |
+
+**Recommendation: Approach C (enhanced heuristic), with Approach A as a follow-up if needed.**
+
+Why C first:
+- The current heuristic already works for brackets and single-level blocks
+- Adding indent-level tracking to the heuristic is low-risk and low-complexity
+- Approach A requires making the lexer callable without side effects (currently it's tightly coupled to parsing)
+- Approach B has the "incomplete vs. invalid" ambiguity problem (same issue CPython's `codeop.compile_command` has)
+
+**Enhanced heuristic design:**
+
+```c
+static char* check_multiline(char* first_line) {
+    /* ... existing bracket counting ... */
+
+    /* Track indentation depth for blocks */
+    int indent_depth = 0;
+    bool in_block = false;
+
+    /* Check if line opens a block (trailing colon) */
+    if (trailing_colon) {
+        in_block = true;
+        indent_depth = 1;
+    }
+
+    if (!needs_more && !in_block) {
+        /* Single line: return copy */
+        return copy_of(first_line);
+    }
+
+    /* Accumulate lines */
+    int base_indent = measure_leading_spaces(first_line);
+
+    while (true) {
+        char* cont = linenoise("...> ");
+        if (cont == NULL) break;
+
+        int cont_len = strlen(cont);
+        int cont_indent = measure_leading_spaces(cont);
+
+        /* Block mode: track indent/dedent */
+        if (in_block) {
+            if (cont_len == 0) {
+                /* Empty line: end block only if indent_depth would go to 0 */
+                /* For nested blocks, empty line within body continues */
+                if (indent_depth <= 1) {
+                    linenoiseFree(cont);
+                    break;
+                }
+                /* Otherwise, include the empty line and continue */
+            } else if (cont_indent <= base_indent && !is_continuation_keyword(cont)) {
+                /* Dedented back to or past base level: block is complete */
+                /* Don't consume this line -- it's the next input */
+                linenoiseFree(cont);
+                break;
             }
-            return 0;  // Non-hashable obj types should be caught by type checker
+
+            /* Check if this line opens a sub-block (trailing colon) */
+            if (ends_with_colon(cont)) {
+                indent_depth++;
+            }
         }
-    }
-    return 0;
-}
-```
 
-**Why splitmix64 for integers:** FNV-1a (used for strings) is byte-oriented and designed for variable-length data. For 64-bit integers, splitmix64's bit-mixing avalanche is faster (3 multiplies vs. 8 byte iterations) and has better distribution properties for sequential keys (common in loop counters used as dict keys).
+        /* Append to buffer */
+        append_line(result, cont);
 
-**Why `memcpy` for float hashing:** Type-punning `double` to `uint64_t` via pointer cast is undefined behavior in C. `memcpy` is the correct portable approach, and compilers optimize it to a register move.
-
-**Why `values_equal` needs no changes:** The existing `values_equal` in `value.c` already does structural equality: int==int, float==float, bool==bool, string pointer equality (interned). This is exactly what dict key comparison needs. For non-interned strings, pointer equality would be wrong -- but Pepper interns all strings, so pointer equality is correct.
-
-### 2. ObjDict Runtime Representation
-
-```c
-typedef struct {
-    Obj obj;
-    ValueTable table;
-    ElemTypeKind key_type;   // Runtime key type tag
-    ElemTypeKind val_type;   // Runtime value type tag
-} ObjDict;
-```
-
-**Why store key_type/val_type at runtime:** Matches the existing pattern where `ObjArray` stores `ElemTypeKind element_type`. The type checker enforces `dict[str, int]` at compile time, but the runtime tag provides defense-in-depth and enables meaningful runtime error messages ("expected str key, got int").
-
-**ElemTypeKind extension:** Add `ELEM_DICT`, `ELEM_SET`, `ELEM_TUPLE`, `ELEM_MATRIX`, `ELEM_BREED` variants for nested container types. Or: switch to using `PepperTypeKind` directly (it already has all needed variants). Since `ElemTypeKind` currently mirrors `PepperTypeKind` with fewer variants, extending it is simpler for backward compatibility.
-
-**Methods (dispatched through OP_INVOKE, like string/array methods):**
-- `length()` -> int
-- `contains(key)` -> bool
-- `remove(key)` -> void
-- `keys()` -> array of key type
-- `values()` -> array of value type
-
-**Dict literal syntax and compilation:**
-
-```pepper
-let ages: dict[str, int] = {"alice": 30, "bob": 25}
-```
-
-Parser produces `NODE_DICT_LITERAL` with key-value pairs. Compiler emits:
-1. Push each key and value in order: `key0, val0, key1, val1, ...`
-2. `OP_DICT_NEW` with count (number of key-value pairs)
-
-VM handler for `OP_DICT_NEW`:
-```c
-case OP_DICT_NEW: {
-    uint8_t count = READ_BYTE();
-    ObjDict* dict = new_dict(/* key_type, val_type from constant pool or inferred */);
-    for (int i = count - 1; i >= 0; i--) {
-        Value val = pop(vm);
-        Value key = pop(vm);
-        value_table_set(&dict->table, key, val);
-    }
-    push(vm, OBJ_VAL(dict));
-    break;
-}
-```
-
-### 3. ObjSet Runtime Representation
-
-```c
-typedef struct {
-    Obj obj;
-    ValueTable table;       // Keys only; values stored as BOOL_VAL(true)
-    ElemTypeKind elem_type;
-} ObjSet;
-```
-
-**Why reuse ValueTable:** A set is a degenerate dictionary. Store `BOOL_VAL(true)` as the value for each entry. This avoids duplicating the hash table implementation. The minor space waste (one `Value` per entry for the unused value) is negligible vs. implementation simplicity. An alternative would be a dedicated `ValueSet` with entries that have no value field, saving 16 bytes per entry -- but this is premature optimization for v1.1.
-
-**Methods:** `length()`, `contains(val)`, `add(val)`, `remove(val)`, `union(other)`, `intersection(other)`, `difference(other)`.
-
-### 4. ObjTuple Runtime Representation
-
-```c
-typedef struct {
-    Obj obj;
-    Value* elements;   // Heap-allocated fixed-size array (sealed after construction)
-    int count;
-} ObjTuple;
-```
-
-**Why flat `Value*` (not `DynArray`):** Tuples are immutable and fixed-size. No need for DynArray's capacity tracking or growth logic. A bare `Value*` with `count` is the minimal representation. Sealed after `OP_TUPLE_NEW` -- no push/pop/resize. Attempting to mutate a tuple is caught by the type checker at compile time.
-
-**Why no per-element type array at runtime:** The type checker tracks per-position types (e.g., `(int, str, bool)` knows position 0 is int, position 1 is str, etc.), but at runtime each `Value` already carries its `ValueType` tag in the tagged union. This matches Pepper's existing approach where the VM trusts the type checker and only does minimal runtime type validation.
-
-**Indexing:** Tuples support `OP_INDEX_GET` with integer keys (extend the existing handler to check for `OBJ_TUPLE`). Return the `Value` at that position. Index out of bounds is a runtime error. Tuples do NOT support `OP_INDEX_SET` -- the type checker rejects mutation of immutable types.
-
-**Tuple destructuring via `OP_UNPACK`:**
-
-```pepper
-let (x, y) = get_point()    # Destructuring assignment
-```
-
-`OP_UNPACK` pops a tuple from the stack and pushes its elements individually:
-```c
-case OP_UNPACK: {
-    uint8_t count = READ_BYTE();
-    Value val = pop(vm);
-    if (!IS_OBJ(val) || OBJ_TYPE(val) != OBJ_TUPLE) {
-        runtime_error(vm, "Ruh-roh! Can only unpack tuples, pup!");
-        return INTERPRET_RUNTIME_ERROR;
-    }
-    ObjTuple* tuple = (ObjTuple*)AS_OBJ(val);
-    if (tuple->count != count) {
-        runtime_error(vm, "Ruh-roh! Expected %d values but tuple has %d, pup!",
-                      count, tuple->count);
-        return INTERPRET_RUNTIME_ERROR;
-    }
-    for (int i = 0; i < count; i++) {
-        push(vm, tuple->elements[i]);
-    }
-    break;
-}
-```
-
-### 5. ObjMatrix Runtime Representation
-
-```c
-typedef struct {
-    Obj obj;
-    double* data;    // Row-major flat array: data[row * cols + col]
-    int rows;
-    int cols;
-} ObjMatrix;
-```
-
-**Why raw `double*` instead of `Value*`:** Matrices are always numeric (float). Storing raw `double` avoids the 16-byte `Value` tagged union overhead per element (down to 8 bytes per element). For a 100x100 matrix, this saves 80KB. It also enables future SIMD optimization (SSE/AVX operate on contiguous `double` arrays) and is compatible with BLAS/LAPACK conventions if ever needed.
-
-**Why row-major:** C arrays are row-major by convention. `data[row * cols + col]` with no stride calculations. Matches the visual layout in Pepper source: `[[1, 2], [3, 4]]` where the first inner list is row 0.
-
-**Matrix indexing:** Use `m.get(row, col)` / `m.set(row, col, value)` methods dispatched through `OP_INVOKE`. Alternatively, introduce `OP_MATRIX_GET` and `OP_MATRIX_SET` opcodes that pop `col`, `row`, and `matrix` from the stack. The method approach is simpler (reuses existing `OP_INVOKE` dispatch) and avoids new opcodes. The opcode approach is faster for hot loops but adds VM complexity.
-
-**Recommendation:** Start with method dispatch (`m.get(row, col)`), add dedicated opcodes only if profiling shows matrix access is a bottleneck. This follows the existing pattern where string/array methods use `OP_INVOKE`.
-
-**Operations (all as methods dispatched through `OP_INVOKE`):**
-- `m.rows()` -> int, `m.cols()` -> int
-- `m.get(row, col)` -> float, `m.set(row, col, value)` -> void
-- `m.transpose()` -> matrix (returns new matrix)
-- Arithmetic: overload `OP_ADD`/`OP_MULTIPLY` in the VM to handle matrix operands for element-wise and matrix multiplication
-
-### 6. Default Parameters
-
-**Problem:** Allow `fn greet(name: str, greeting: str = "Hello"):` where trailing parameters have default values.
-
-**Decision: Store defaults in ObjFunction; VM fills missing args at call time.**
-
-This is the cleanest separation of concerns. The compiler evaluates default expressions at function definition time and stores the resulting `Value` constants in the `ObjFunction`. At call time, the VM detects missing trailing arguments and pushes the stored defaults.
-
-**ObjFunction changes:**
-
-```c
-typedef struct {
-    Obj obj;
-    int arity;             // Total parameter count (required + optional)
-    int default_count;     // Number of trailing parameters with defaults
-    Value* defaults;       // Array of default_count Values (NULL if 0)
-    int upvalue_count;
-    Chunk chunk;
-    ObjString* name;
-} ObjFunction;
-```
-
-**Invariant:** Defaults are always trailing. If a function has 5 params and 2 defaults, params 3 and 4 (0-indexed) have defaults. The first 3 are required.
-
-**Parser changes:** `NODE_PARAM` gains an optional `default_value` field (`ASTNode*`, NULL if no default). The parser enforces that all default params come after all required params (no gaps).
-
-**Type checker changes:** Validate that the default expression's type matches the parameter's declared type. Validate that no required param follows a default param.
-
-**Compiler changes:** When compiling a `NODE_FN_DEF`:
-1. Count params with defaults -> `fn->default_count`
-2. Compile each default expression in the function compiler's scope (they must be constant-evaluable or at least evaluable at definition time)
-3. Store the resulting `Value` constants in `fn->defaults[]`
-
-**VM changes to OP_CALL:**
-
-```c
-// In OP_CALL handler, after getting the closure:
-int min_arity = fn->arity - fn->default_count;
-if (arg_count < min_arity || arg_count > fn->arity) {
-    runtime_error(vm, "Ruh-roh! '%s' expects %d to %d arguments but got %d, pup!",
-                  fn->name->chars, min_arity, fn->arity, arg_count);
-    return INTERPRET_RUNTIME_ERROR;
-}
-
-// Push missing defaults onto the stack
-for (int i = arg_count; i < fn->arity; i++) {
-    int default_idx = i - (fn->arity - fn->default_count);
-    push(vm, fn->defaults[default_idx]);
-}
-// Now arg_count == fn->arity for the call frame setup
-```
-
-**Why not compiler-side expansion at call site:** That approach requires the compiler to know the callee's defaults when compiling the call, which requires cross-function analysis. Pepper's compiler is single-pass per function body. Storing defaults in `ObjFunction` and letting the VM fill them is simpler and works for closures, callbacks, and higher-order functions where the callee is not known at compile time.
-
-**Restriction for v1.1:** Default values must be compile-time constants (int/float/str/bool literals, `good`, `bad`). Expressions like `fn foo(x: int = bar())` are deferred to a future version because they require compiling and executing arbitrary expressions at function definition time.
-
-### 7. Pattern Matching Compilation
-
-**Pepper syntax extension:** Extend `sniff` to support pattern arms.
-
-```pepper
-sniff value:
-    is int:
-        bark("It's an integer")
-    is str:
-        bark("It's a string")
-    == 42:
-        bark("The answer!")
-    (a, b):
-        bark("A tuple: " + str(a) + ", " + str(b))
-    _:
-        bark("Something else")
-```
-
-**Compilation strategy: Cascading conditional jumps (not decision trees).**
-
-For v1.1, Pepper's pattern matching handles value equality and type testing, not full structural destructuring with nested patterns. The compiler generates code equivalent to an if/elif chain:
-
-1. Evaluate the scrutinee once, store in a hidden local variable.
-2. For each arm:
-   - **Value pattern** (`== 42`): emit `OP_GET_LOCAL(scrutinee)`, `OP_CONSTANT(42)`, `OP_EQUAL`, `OP_JUMP_IF_FALSE(next_arm)`.
-   - **Type pattern** (`is int`): emit `OP_GET_LOCAL(scrutinee)`, `OP_IS(TYPE_TAG_INT)`, `OP_JUMP_IF_FALSE(next_arm)`.
-   - **Tuple destructure** (`(a, b)`): emit `OP_GET_LOCAL(scrutinee)`, `OP_UNPACK(2)`, which pushes elements as new locals `a` and `b`.
-   - **Wildcard** (`_`): no test; always matches. Must be the last arm.
-3. Each arm body is a block. After each body, `OP_JUMP` to end of entire match.
-4. If no arm matches and no wildcard, emit runtime error.
-
-**Why cascading jumps, not decision trees:** Decision trees (Maranget 2008) optimize multi-column pattern matching where each row tests multiple values simultaneously. Pepper v1.1 matches a single scrutinee against value/type tests -- this is structurally identical to an if/elif chain. Cascading jumps are trivial to implement (reuses the existing `emit_if` jump infrastructure), easy to debug, and have O(n) overhead in the number of arms, which is acceptable for typical match statements (5-20 arms). Decision trees can be added later if nested destructuring patterns are introduced.
-
-**OP_IS implementation:**
-
-```c
-case OP_IS: {
-    uint8_t type_tag = READ_BYTE();
-    Value val = pop(vm);
-    bool result = false;
-    switch (type_tag) {
-        case 0: result = IS_INT(val); break;
-        case 1: result = IS_FLOAT(val); break;
-        case 2: result = IS_BOOL(val); break;
-        case 3: result = IS_STRING(val); break;
-        case 4: result = IS_ARRAY(val); break;
-        case 5: result = IS_OBJ(val) && OBJ_TYPE(val) == OBJ_DICT; break;
-        case 6: result = IS_OBJ(val) && OBJ_TYPE(val) == OBJ_SET; break;
-        case 7: result = IS_OBJ(val) && OBJ_TYPE(val) == OBJ_TUPLE; break;
-        case 8: result = IS_OBJ(val) && OBJ_TYPE(val) == OBJ_MATRIX; break;
-        case 9: result = IS_INSTANCE(val); break;
-        // Breed-specific: case 10+ for named breeds (name stored as constant)
-    }
-    push(vm, BOOL_VAL(result));
-    break;
-}
-```
-
-For breed-specific type tests (`is Dog`), the compiler would emit `OP_IS` with a tag indicating "check instance breed name" followed by the breed name constant, or use a separate `OP_IS_BREED` opcode. The simpler approach is to always use `OP_IS` with a numeric tag and handle named breeds via a subsequent check.
-
-### 8. Single Inheritance with Virtual Dispatch
-
-**Decision: Copy-down inheritance (the clox pattern).**
-
-When a subclass is declared, ALL methods from the superclass are copied into the subclass's method table. This means `OP_INVOKE` on an instance does a single hash table lookup in `instance->klass->methods` regardless of inheritance depth. No MRO chain walk, no vtable pointer indirection, no per-call overhead proportional to inheritance depth.
-
-**Why copy-down works for Pepper:**
-- Pepper breeds are closed (methods are defined at declaration time; no monkey-patching)
-- Single inheritance only (no diamond problem, no C3 linearization needed)
-- Methods are already stored in `ObjClass.methods` Table with string keys
-- `OP_INVOKE` already looks up methods in `instance->klass->methods` -- zero changes to method dispatch logic
-- Method override happens naturally: when the subclass defines a method with the same name, `table_set` overwrites the copied parent method
-
-**ObjClass changes:**
-
-```c
-typedef struct ObjClass {
-    Obj obj;
-    ObjString* name;
-    struct ObjClass* superclass;   // NEW: pointer to parent breed (NULL if no parent)
-    Table methods;                 // Inherited methods are copied down at declaration time
-    ObjString** field_names;       // Concatenated: [super_fields..., own_fields...]
-    int field_count;               // Total field count (inherited + own)
-    int own_field_count;           // NEW: fields declared in this breed only
-} ObjClass;
-```
-
-**Inherited fields:** When a subclass is constructed, its `field_names` array is the concatenation of the superclass's fields followed by its own fields: `[super_field_0, ..., super_field_n, own_field_0, ..., own_field_m]`. This means the ObjInstance fields table includes all fields. Construction requires arguments for ALL fields (inherited + own). The compiler reorders named arguments to match this combined field order.
-
-**OP_INHERIT implementation:**
-
-```c
-case OP_INHERIT: {
-    Value superclass_val = peek(vm, 1);
-    Value subclass_val = peek(vm, 0);
-
-    if (!IS_CLASS(superclass_val)) {
-        runtime_error(vm, "Ruh-roh! Superclass must be a breed, pup!");
-        return INTERPRET_RUNTIME_ERROR;
-    }
-
-    ObjClass* super = AS_CLASS(superclass_val);
-    ObjClass* sub = AS_CLASS(subclass_val);
-
-    // Copy all methods from super to sub (copy-down)
-    for (int i = 0; i < super->methods.capacity; i++) {
-        Entry* entry = &super->methods.entries[i];
-        if (entry->is_occupied) {
-            table_set(&sub->methods, entry->key, entry->key_length, entry->value);
+        /* Re-check bracket balance if in bracket mode */
+        if (!in_block) {
+            recalculate_brackets(result);
+            if (all_balanced()) break;
         }
+
+        linenoiseFree(cont);
     }
 
-    sub->superclass = super;
-    pop(vm);  // Pop subclass, leaving superclass on stack for 'super' variable
-    break;
+    return result;
 }
 ```
 
-**Super calls -- the "super" variable approach (from clox):**
+**Key improvement:** Track `indent_depth` (number of nested block openers) rather than treating all blocks as single-level. An empty line ends the block only when `indent_depth` would reach 0. Lines ending with `:` increment the depth. Lines whose indentation drops below the previous block level decrement the depth.
 
-The compiler creates a lexical scope around the subclass body that contains a hidden local variable named `super` holding the superclass reference. This variable is captured as an upvalue by methods that use `super.method()`. At runtime, `OP_GET_SUPER` looks up the method in the superclass's method table (not the subclass), enabling the overridden version to be called.
+### Technique 6: REPL Integration Flow
+
+**Problem:** The `repl_execute()` function needs to be updated to thread the new persistent state through the pipeline.
+
+**Solution: Create persistent state structs at REPL startup, pass through pipeline.**
 
 ```c
-case OP_GET_SUPER: {
-    uint8_t name_idx = READ_BYTE();
-    Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
-    ObjString* method_name = AS_STRING(name_val);
+/* In repl.c -- updated run_repl() */
+void run_repl(void) {
+    /* ... existing initialization ... */
 
-    ObjClass* superclass = AS_CLASS(pop(vm));  // Pop the superclass
-    ObjClosure* method = (ObjClosure*)table_get(
-        &superclass->methods, method_name->chars, method_name->length);
+    /* Initialize persistent checker context */
+    CheckerContext checker_ctx;
+    checker_context_init(&checker_ctx);
 
-    if (method == NULL) {
-        runtime_error(vm, "Ruh-roh! Superclass '%s' has no method '%.*s', pup!",
-                      superclass->name->chars, method_name->length, method_name->chars);
-        return INTERPRET_RUNTIME_ERROR;
+    /* Main loop */
+    while ((line = linenoise(prompt)) != NULL) {
+        /* ... existing multi-line handling ... */
+        repl_execute(&vm, full_input, &checker_ctx);
+        free(full_input);
     }
 
-    // Create a bound method (or just push the closure for OP_SUPER_INVOKE)
-    push(vm, OBJ_VAL(method));
-    break;
+    /* Cleanup */
+    checker_context_free(&checker_ctx);
+    compiler_repl_cleanup();
+    vm_free(&vm);
+    intern_table_free();
+}
+
+/* In repl.c -- updated repl_execute() */
+static void repl_execute(VM* vm, const char* input, CheckerContext* checker_ctx) {
+    Arena arena = arena_create(64 * 1024);
+
+    /* Parse */
+    ParseResult pr = parse(input, &arena);
+    if (pr.had_error) { /* ... */ arena_destroy(&arena); return; }
+
+    /* Type check with persistent context */
+    CheckResult cr = check_repl(pr.program, input, &arena, checker_ctx);
+    if (cr.had_error) {
+        print_type_errors(cr.errors, cr.error_count, input, "<repl>");
+        arena_destroy(&arena);
+        return;
+    }
+
+    /* Compile in REPL mode */
+    CompileResult comp = compile_repl(pr.program, input);
+    arena_destroy(&arena);
+
+    if (comp.had_error) return;
+
+    /* Execute (VM persists across calls) */
+    InterpretResult result = vm_interpret(vm, comp.function, input, "<repl>");
+
+    /* Display expression result */
+    /* ... existing display logic ... */
 }
 ```
 
-**OP_SUPER_INVOKE** combines the super lookup and method call into a single instruction (optimization to avoid creating a bound method object):
+## What NOT to Add
 
-```c
-case OP_SUPER_INVOKE: {
-    uint8_t name_idx = READ_BYTE();
-    uint8_t arg_count = READ_BYTE();
-    Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
-    ObjString* method_name = AS_STRING(name_val);
+These are tempting but wrong for v1.2.
 
-    ObjClass* superclass = AS_CLASS(pop(vm));
-    ObjClosure* method = (ObjClosure*)table_get(
-        &superclass->methods, method_name->chars, method_name->length);
-
-    if (method == NULL) {
-        runtime_error(vm, "Ruh-roh! Superclass '%s' has no method '%.*s', pup!",
-                      superclass->name->chars, method_name->length, method_name->chars);
-        return INTERPRET_RUNTIME_ERROR;
-    }
-
-    // Set up call frame (receiver is already on the stack below the args)
-    CallFrame* new_frame = &vm->frames[vm->frame_count++];
-    new_frame->closure = method;
-    new_frame->chunk = &method->function->chunk;
-    new_frame->ip = method->function->chunk.code;
-    new_frame->slots = vm->stack_top - arg_count - 1;
-    new_frame->fn_name = method->function->name ? method->function->name->chars : "?";
-    new_frame->source = frame->source;
-    new_frame->file_path = frame->file_path;
-    frame = new_frame;
-    break;
-}
-```
-
-**Syntax:**
-
-```pepper
-breed Animal:
-    name: str
-    sound: str
-
-    trick speak() -> str:
-        fetch paw.name + " says " + paw.sound
-
-breed Dog extends Animal:
-    trick speak() -> str:
-        fetch super.speak() + "!"
-```
-
-**Compiler changes for breed declaration with `extends`:**
-1. Parse `extends SuperName` after breed name
-2. Look up superclass local variable (must be declared before subclass)
-3. Emit `OP_CLASS` for the subclass
-4. Emit `OP_GET_LOCAL` for the superclass
-5. Emit `OP_INHERIT` (copies methods, stores superclass reference)
-6. Create hidden `super` local variable bound to the superclass
-7. Compile subclass methods as closures (overrides naturally replace copied methods via `table_set`)
-8. Methods that reference `super` capture it via the upvalue mechanism
-
-### 9. Type Checker Extensions
-
-**PepperTypeKind additions:**
-
-```c
-typedef enum PepperTypeKind {
-    // ... existing types ...
-    TYPE_DICT,      // dict[K, V]
-    TYPE_SET,       // set[T]
-    TYPE_TUPLE,     // (T1, T2, ...)
-    TYPE_MATRIX,    // matrix (always float elements)
-} PepperTypeKind;
-```
-
-**PepperType union extensions:**
-
-```c
-struct PepperType {
-    PepperTypeKind kind;
-    union {
-        struct { PepperType* element_type; } array;
-        struct { const char* name; int name_len; } breed;
-        struct { PepperType* param_types; int param_count; PepperType* return_type; } function;
-        // NEW:
-        struct { PepperType* key_type; PepperType* value_type; } dict;
-        struct { PepperType* element_type; } set;
-        struct { PepperType* element_types; int count; } tuple;
-        // matrix needs no extra data (always float)
-    };
-};
-```
-
-**`types_equal` extensions:**
-
-```c
-case TYPE_DICT:
-    return types_equal(a->dict.key_type, b->dict.key_type) &&
-           types_equal(a->dict.value_type, b->dict.value_type);
-case TYPE_SET:
-    return types_equal(a->set.element_type, b->set.element_type);
-case TYPE_TUPLE:
-    if (a->tuple.count != b->tuple.count) return false;
-    for (int i = 0; i < a->tuple.count; i++) {
-        if (!types_equal(&a->tuple.element_types[i], &b->tuple.element_types[i]))
-            return false;
-    }
-    return true;
-case TYPE_MATRIX:
-    return true;  // All matrices have the same type (float elements)
-```
-
-**Inheritance in type checker:**
-- `BreedInfo` gains `superclass_name` and `superclass_name_len` fields
-- **Subtype compatibility:** A `Dog` value is assignable where `Animal` is expected (parameter passing, variable assignment). `types_equal` is extended: for `TYPE_BREED`, if names do not match, walk up the superclass chain to check for compatibility.
-- **Method override checking:** An overriding trick must have a compatible signature: same parameter types and same (or covariant) return type. Violations are type errors.
-- **Field inheritance:** Subclass `BreedInfo.field_*` arrays concatenate super's fields then own fields.
+| Avoid | Why | What to Do Instead |
+|-------|-----|-------------------|
+| Full incremental type checking (Datalog-style) | Massive complexity for a REPL that processes one input at a time; academic approach designed for IDEs with continuous editing | Simple persistent context with append-only semantics |
+| Serializing/deserializing checker state | REPL runs in one process; no need to persist to disk | In-memory structs that live for the session |
+| Making the lexer fully re-entrant | Current lexer uses `Lexer` struct passed by pointer, which is already semi-reentrant; full reentrancy adds complexity for no REPL benefit | Keep lexer as-is; each input gets a fresh lexer invocation |
+| Garbage collector for REPL globals | Reference counting handles object lifetimes; globals table holds Value* which ref-count their objects | Rely on existing ref counting + explicit cleanup at REPL exit |
+| Undo/rollback for failed inputs | If type checking fails, don't update persistent state; if runtime fails, the globals table may have partial updates, but this matches Python/Node REPL behavior | Let failed type checks be a no-op on state; accept partial runtime updates |
+| Custom allocator for persistent state | The existing arena + malloc patterns work fine | Use arena for type data (small, append-only), malloc for Table entries (existing pattern) |
+| Modifying the `Table` struct to store `Value` directly | The `void*` approach (with heap-allocated `Value*`) already works for module exports and is proven | Use `Value*` allocated via `malloc`, same as module export pattern |
+| Separate "REPL compiler" or "REPL VM" | The existing compiler and VM work correctly; they just need REPL-mode branches at a few decision points | Add `repl_mode` conditionals to existing functions |
 
 ## Alternatives Considered
 
-| Recommended | Alternative | When to Use Alternative |
-|-------------|-------------|-------------------------|
-| New `ValueTable` for dict/set | Modify existing `Table` to accept `Value` keys | Never for v1.1; `Table` is used in 6+ subsystems (globals, string interning, methods, fields, modules, loaded_modules); changing it risks cascading breakage |
-| Copy-down inheritance | MRO walk (Python C3 linearization) | Only if Pepper adds multiple inheritance (explicitly out of scope per PROJECT.md) |
-| Copy-down inheritance | Vtable with indexed slots (C++ style) | Only if breeds have hundreds of methods; vtable gives O(1) by index but requires stable slot assignment and recompilation when parent methods change |
-| Cascading jumps for pattern matching | Decision tree compilation (Maranget 2008) | When Pepper adds nested structural destructuring patterns in a future version; overkill for value/type testing |
-| Flat `double*` for matrix | `Value*` (tagged union) per element | Never; 2x memory overhead, prevents SIMD, no type tags needed when all elements are float |
-| VM-side default filling | Compiler-side default expansion at call site | Compiler-side would work for direct calls but breaks for closures/callbacks where callee defaults are unknown at the call site |
-| `OP_DICT_GET`/`OP_SET_NEW` etc. dedicated opcodes | Overload existing `OP_INDEX_GET`/`OP_INDEX_SET` | Overloading is viable but makes each opcode handler bigger, slower, and harder to debug; dedicated opcodes keep handlers focused |
-| `m.get(row, col)` method for matrix | Dedicated `OP_MATRIX_GET` opcode | Start with method; add opcode only if matrix access proves to be a bottleneck |
+| Recommended | Alternative | Why Not |
+|-------------|-------------|---------|
+| Promote top-level to globals via new opcodes | Keep locals, persist stack across calls | Stack persistence is fragile: new inputs add variables, shifting all slot indices. Functions compiled against old slot layouts would break. The globals approach is proven by clox and every major scripting language VM. |
+| `CheckerContext` with persistent tables | Re-run checker on all prior inputs each time | O(n^2) in session length; would re-check function bodies unnecessarily; error messages would reference old inputs confusingly |
+| Enhanced indent heuristic for multi-line | Full parser-based incomplete detection | Parser errors don't distinguish "incomplete" from "invalid"; would need parser modifications to return a tri-state (ok/incomplete/error). The heuristic approach handles 95% of cases. Can upgrade later. |
+| `void*`-stored `Value*` in existing `Table` | New `Value`-keyed table for globals | Globals are always string-keyed (by variable name); no need for Value keys. The existing `Table` with `void*` payload is sufficient. |
+| Long-lived arena for persistent types | `malloc` individual types | Arena is simpler for batch-free at shutdown; types are small and append-only during a session |
+| Static-variable registries in compiler | Full `CompilerContext` struct | Only two linked lists need persistence; a full context struct is over-engineering for two pointer variables |
 
-## What NOT to Use
+## Implementation Order
 
-| Avoid | Why | Use Instead |
-|-------|-----|-------------|
-| Modifying existing `Table` for Value keys | Would break string interning, VM globals, ObjClass methods, ObjInstance fields, module table | New `ValueTable` in `value_table.h/c` |
-| NaN-boxing for ValueTable keys | PROJECT.md explicitly chose tagged unions for debuggability; NaN-boxing would create inconsistency | Tagged union `Value` with `value_hash()` |
-| Dynamic MRO computation at method call time | O(n) per call where n = inheritance depth; unacceptable performance | Copy-down at class declaration (O(1) lookup) |
-| Realloc-based tuple growth | Tuples are immutable by definition; allowing resize defeats purpose | Fixed-size `Value*`, sealed after `OP_TUPLE_NEW` |
-| Storing matrix data as `Value*` | 2x memory (16 vs 8 bytes/element); prevents SIMD; needless type tags | Raw `double*` |
-| Robin Hood or Swiss table hashing for ValueTable | Marginal improvement for small tables; adds implementation complexity | Linear probing (same as existing `Table`) |
-| Separate `ElemTypeKind` parallel enum for new types | Already diverging from `PepperTypeKind`; extending both creates sync burden | Extend existing `ElemTypeKind` with new variants |
-
-## Component Dependency Graph
-
-Implementation order matters. Dependencies flow downward:
+The techniques have clear dependencies:
 
 ```
-1. value_hash() + ValueTable     (no deps; foundational for dict/set)
-2. Default parameters             (no deps; isolated ObjFunction + VM change)
-3. ObjTuple + OP_TUPLE_NEW        (no deps; simplest new Obj type)
-4. ObjDict + OP_DICT_NEW          (depends on ValueTable)
-5. ObjSet + OP_SET_NEW             (depends on ValueTable; nearly identical to dict)
-6. ObjMatrix + OP_MATRIX_NEW       (no deps; isolated)
-7. Pattern matching                (benefits from tuple unpack; depends on OP_IS)
-8. Breed inheritance               (most complex; no hard deps but benefits from stable type system)
+Technique 1 (globals opcodes)   -- independent, foundational
+Technique 2 (CheckerContext)    -- independent, foundational
+Technique 3 (compiler registry) -- depends on Technique 1 (REPL mode flag)
+Technique 4 (fn/breed globals)  -- depends on Technique 1 (uses same opcodes)
+Technique 5 (multi-line input)  -- independent, can be done first or last
+Technique 6 (integration)       -- depends on all above
+
+Suggested order:
+1. Technique 1 (globals opcodes) -- enables everything else
+2. Technique 4 (fn/breed as globals) -- extends Technique 1
+3. Technique 3 (compiler registry persistence) -- small change, big impact
+4. Technique 2 (CheckerContext) -- enables type checking
+5. Technique 5 (multi-line enhancement) -- independent polish
+6. Technique 6 (integration) -- wire it all together
 ```
 
-Features 1-3 are independent and can be developed in parallel. Features 4-5 depend on 1. Feature 7 benefits from 3 (tuple destructuring) but does not strictly require it. Feature 8 is independent but touches the most subsystems (parser, checker, compiler, VM).
+## Testing Strategy
 
-## Version Compatibility
-
-| Component | Current State | Required Changes | Risk |
-|-----------|--------------|-----------------|------|
-| `value.h` ValueType enum | 4 variants (BOOL, INT, FLOAT, OBJ) | No changes; new types are all OBJ | None |
-| `object.h` ObjType enum | 8 variants | Add 4: OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX | Low -- every ObjType switch needs new cases but pattern is established |
-| `opcode.h` OpCode enum | ~30 opcodes | Add ~9 new opcodes | Medium -- debug disassembler, compiler, VM dispatch all need updates |
-| `checker.h` PepperTypeKind | 9 variants | Add 4: TYPE_DICT, TYPE_SET, TYPE_TUPLE, TYPE_MATRIX | Medium -- type resolution, comparison, and name formatting all grow |
-| `ast.h` NodeType | ~20 variants | Add ~4-6 new variants | Low -- each node type is self-contained |
-| `token.h` TokenType | ~50 variants | Add ~8 new tokens | Low -- lexer keyword table grows; no structural changes |
-| `table.h/c` | String-keyed hash table | No changes; new ValueTable is separate | None |
-| Existing tests | ~90+ test files | All must continue to pass unchanged | Low if existing APIs are not modified |
+| Area | Test Approach |
+|------|---------------|
+| Variable persistence | REPL script: `let x = 5\nbark(x)` across two inputs |
+| Function persistence | Define `fn add(a: int, b: int): int` in one input, call in next |
+| Breed persistence | Define `breed Dog:` in one input, create instance in next |
+| Type checker state | Define `let x: int = 5` in one input, verify `x + "hello"` gives type error in next |
+| Redefinition | Define `let x = 5`, then `let x = "hello"`, verify new type is tracked |
+| Multi-line nested blocks | `fn foo():\n    sniff true:\n        bark("hi")\n\n` with proper indent tracking |
+| Error isolation | Failed type check on input N should not corrupt state for input N+1 |
 
 ## Sources
 
-- [Crafting Interpreters - Hash Tables](https://craftinginterpreters.com/hash-tables.html) -- open addressing, FNV-1a, load factor, tombstone handling (HIGH confidence; Pepper's Table is based on this design)
-- [Crafting Interpreters - Superclasses](https://craftinginterpreters.com/superclasses.html) -- copy-down inheritance, OP_INHERIT, OP_GET_SUPER, super variable as upvalue (HIGH confidence; directly applicable to Pepper's clox-derived architecture)
-- [Crafting Interpreters - Inheritance](https://craftinginterpreters.com/inheritance.html) -- inheritance declaration syntax and method resolution (HIGH confidence)
-- [Maranget 2008 - Compiling pattern matching to good decision trees](http://moscova.inria.fr/~maranget/papers/ml05e-maranget.pdf) -- decision tree compilation for structural patterns (MEDIUM confidence; applicable for future versions, overkill for v1.1)
-- [DockYard - Efficient pattern matching at bytecode level](https://dockyard.com/blog/2018/02/27/what-efficient-pattern-matching-looks-like-at-the-bytecode-level) -- BEAM's select_val for constant dispatch (MEDIUM confidence; informative but more complex than needed)
-- [Virtual method table - Wikipedia](https://en.wikipedia.org/wiki/Virtual_method_table) -- vtable mechanics (HIGH confidence; copy-down is simpler and sufficient for single inheritance)
-- [Optimizing Open Addressing](https://thenumb.at/Hashtables/) -- hash table design tradeoffs: linear probing vs Robin Hood vs Swiss (HIGH confidence; confirms linear probing is good default)
-- Pepper codebase analysis: `src/vm/value.h`, `src/vm/object.h`, `src/vm/vm.c`, `src/compiler/compiler.c`, `src/checker/checker.c`, `src/common/table.h` (PRIMARY source; all design decisions verified against actual code)
+- [Crafting Interpreters: Global Variables](https://craftinginterpreters.com/global-variables.html) -- proven pattern for REPL-persistent globals via hash table; clox's design directly informs the globals promotion approach
+- [Crafting Interpreters: Local Variables](https://craftinginterpreters.com/local-variables.html) -- explains why locals are stack-slotted and cannot persist across calls
+- [Kitten language REPL locals issue](https://github.com/evincarofautumn/kitten/issues/115) -- real-world example of the same problem; solutions include promoting to definitions or maintaining persistent frames
+- [CPython codeop incomplete input detection](https://bugs.python.org/issue46502) -- documents the difficulty of distinguishing incomplete from invalid input in parser-based detection
+- [Python REPL multi-line handling](https://realpython.com/python-repl/) -- Python's approach: secondary prompt on colon, double-enter to end block; Pepper's target behavior
+- Direct source code analysis of `src/repl/repl.c`, `src/checker/checker.c`, `src/compiler/compiler.c`, `src/vm/vm.c`, `src/vm/vm.h` -- all findings verified against actual implementation
 
 ---
-*Stack research for: Pepper v1.1 language completeness features*
+*Stack research for: v1.2 REPL Completeness*
 *Researched: 2026-02-26*

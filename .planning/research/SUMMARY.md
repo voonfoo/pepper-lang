@@ -1,296 +1,221 @@
 # Project Research Summary
 
-**Project:** Pepper v1.1 — Language Completeness
-**Domain:** Custom bytecode compiler + stack-based VM in C17
+**Project:** Pepper v1.2 — REPL Completeness
+**Domain:** Incremental type checking and persistent state for a bytecode compiler/VM REPL (C17)
 **Researched:** 2026-02-26
 **Confidence:** HIGH
 
 ## Executive Summary
 
-Pepper v1.1 adds seven features to an already-working compiler pipeline (lexer -> parser -> type checker -> compiler -> VM): dictionaries, sets, tuples, matrices, default parameters, pattern matching, and single inheritance with virtual dispatch. All four researchers agree that the architecture is sound and the build order is driven by hard infrastructure dependencies, not preference. The single most load-bearing decision is creating a new `ValueTable` with `Value`-keyed hashing before touching dictionaries or sets — the existing `Table` (string-keyed, used by 6+ internal subsystems) must not be modified.
+Pepper v1.2 is a focused infrastructure milestone: transforming the existing REPL from a toy (type checker skipped entirely, all state lost between inputs) into a first-class execution environment that matches what users expect from a statically-typed language REPL. Every production REPL surveyed — GHCi, Scala, evcxr, Clang-Repl, Swift — solves the same three problems: persisting values across inputs, persisting type information across inputs, and reliably collecting multi-line input. Pepper must solve all three, and the research is conclusive about how. No new external dependencies are required; all changes are internal to Pepper's C17 codebase.
 
-The recommended approach is incremental, dependency-driven delivery: build foundational infrastructure first (`value_hash` + `ValueTable`), then default parameters (isolated, high value), then the four collection types in order (dict -> set -> tuple -> matrix), then breed inheritance, and finally pattern matching last because it benefits from all other features being stable. Each feature touches 4-6 pipeline stages in predictable ways. All three implementation-focused researchers (STACK, ARCHITECTURE, FEATURES) independently converged on the same build order.
+The recommended approach is the proven globals-promotion pattern used by clox and every other bytecode REPL: add `OP_DEFINE_GLOBAL`/`OP_SET_GLOBAL` opcodes so top-level REPL declarations store values in the persistent `vm->globals` hash table instead of the stack (which resets per `vm_interpret()` call). In parallel, extract a `CheckerState` struct that accumulates the symbol table, function signatures, and breed definitions across inputs — giving the type checker the cross-input awareness it currently lacks entirely. The compiler's breed and function-defaults registries need only a one-line change (skip the free call in REPL mode). Together these three changes resolve all three structural gaps identified in the v1.1 codebase.
 
-The key risks are memory management and type system complexity. Reference counting without cycle detection will leak memory for cross-referencing containers — this is an accepted limitation that must be documented. The type system's `type_name_full` function uses a 256-byte static buffer that will overflow for nested compound types like `{str: [(int, float)]}` and must be fixed before any new compound type is added. Every new `ObjType` added requires updating at minimum three switch statements (`value_print`, `value_to_string`, `obj_free`); compiling with `-Wswitch-enum` enforces this at build time.
-
----
+The key risk is state desynchronization: checker state, compiler registries, and VM globals must stay consistent at all times, especially when an input fails mid-pipeline. The recommended mitigation is atomic input processing — only commit persistent state after a full parse-check-compile-execute cycle succeeds. A secondary risk is arena lifetime confusion: the persistent `CheckerState` must use a dedicated long-lived arena, not the per-input arena that is destroyed after each input. Both risks have well-understood solutions documented in the research.
 
 ## Key Findings
 
-### From STACK.md: Internal Components and Design Decisions
+### Recommended Stack
 
-No external dependencies are added in v1.1. All changes are to Pepper's own source. The existing toolchain (C17, CMake, Ninja, Unity, ASan/UBSan) is unchanged and sufficient. The architectural additions are: a new `ValueTable` module (`src/common/value_table.{h,c}`), four new `ObjType` variants (OBJ_DICT, OBJ_SET, OBJ_TUPLE, OBJ_MATRIX) in `src/vm/object.{h,c}`, nine new opcodes, eight new tokens, and extensions to the type checker's `PepperType` union. The copy-down inheritance pattern from Crafting Interpreters (clox) applies directly to Pepper's existing `ObjClass` design.
+No new dependencies. The existing toolchain (C17, CMake, Ninja, Unity test framework, ASan/UBSan, linenoise) is unchanged. All v1.2 work is internal implementation changes to Pepper's existing source files: `checker.c/h`, `compiler.c/h`, `vm.c/h`, `opcode.h`, and `repl.c`.
 
-**Core new components:**
-- `value_hash()` in `value.c` — hashes any `Value` for dict/set keys; splitmix64 for int, memcpy-bit-cast for float, cached hash for strings
-- `ValueTable` in `value_table.{h,c}` (new file) — `Value`-keyed open-addressing hash table, parallel to the existing string-keyed `Table`
-- `ObjDict` — wraps `ValueTable`; stores key+value `ElemTypeKind` tags at runtime for defense-in-depth error messages
-- `ObjSet` — wraps `ValueTable` with keys-only storage (sentinel values); shares `value_hash` with dict
-- `ObjTuple` — flat `Value*` array sealed after `OP_TUPLE_NEW`; no DynArray overhead; immutable by construction
-- `ObjMatrix` — flat `double*` row-major array; never `Value*` (halves memory, enables SIMD future)
-- Copy-down inheritance via `OP_INHERIT` — copies parent method TABLE entries (pointers to closures, not closures themselves) into child at class declaration time; zero runtime dispatch overhead
+**Core implementation techniques (all internal):**
+- `OP_DEFINE_GLOBAL` / `OP_SET_GLOBAL` opcodes — persist top-level REPL values across `vm_interpret()` calls; the `vm->globals` hash table already exists and persists across calls; extends the same infrastructure used for native functions
+- `CheckerState` struct with long-lived arena — accumulates `SymbolTable symbols`, `Table functions`, and `Table breeds` across REPL inputs; passed into a new `check_repl()` API alongside the unchanged `check()` for script mode
+- Compiler registry persistence — skip `free_breed_registry()` / `free_fn_defaults_registry()` in REPL mode; add `compiler_repl_cleanup()` called at REPL shutdown
+- Enhanced multi-line heuristic — extend current bracket-counting plus trailing-colon detection with indent depth tracking to handle nested blocks without requiring parser changes
 
-**New opcodes (9 total):** `OP_DICT_NEW`, `OP_SET_NEW`, `OP_TUPLE_NEW`, `OP_MATRIX_NEW`, `OP_INHERIT`, `OP_GET_SUPER`, `OP_SUPER_INVOKE`, `OP_IS`, `OP_UNPACK`
+The implementation order within these techniques is strict: globals opcodes and VM handlers first, then compiler REPL mode emission, then persistent checker state, then multi-line polish. The first three techniques have circular logical dependencies (checker mirrors compiler mirrors VM), but the implementation dependency goes in one direction — VM infrastructure first.
 
-**Component dependency order (from STACK.md):**
-1. `value_hash()` + `ValueTable` — no deps; foundational
-2. Default parameters — no deps; isolated ObjFunction + VM change
-3. ObjTuple + `OP_TUPLE_NEW` — no deps; simplest new Obj type
-4. ObjDict + `OP_DICT_NEW` — depends on ValueTable
-5. ObjSet + `OP_SET_NEW` — depends on ValueTable; nearly identical to dict
-6. ObjMatrix + `OP_MATRIX_NEW` — no deps; isolated
-7. Pattern matching — benefits from tuple unpack; depends on `OP_IS`
-8. Breed inheritance — most complex; touches most subsystems
+See `.planning/research/STACK.md` for full design specifications including code-level implementation detail for all six techniques.
 
-### From FEATURES.md: What Users Expect
+### Expected Features
 
-All seven features are table stakes for "language completeness." Matrices are the only candidate to defer (P2 vs P1 for everything else).
+**Must have (table stakes for v1.2 launch):**
+- Cross-input variable persistence — `let x = 5` then `bark(x)` on next input; currently completely broken because `vm_interpret()` resets `vm->stack_top = vm->stack` on every call (vm.c line 2886)
+- Cross-input function persistence — define `fn add(a: int, b: int): int` then call `add(1, 2)` in next input; broken for same root cause
+- Cross-input breed persistence — define `breed Dog:` then instantiate `Dog("Rex")` in next input; broken for same root cause, plus compiler's breed registry is freed after each `compile()` call
+- Type checker enabled in REPL — catch `let x: int = "hello"` at compile time; currently entirely skipped with a comment in `repl.c:276`: "The checker doesn't track cross-input state"
+- Multi-line input for all constructs — functions, breeds, nested control flow, and pattern matching entered interactively
 
-**Must have (table stakes):**
-- Dict literal `{k: v}`, `d[k]` access, `d[k]=v` mutation, `.has()`, `.remove()`, `.keys()`, `.values()`, `.length()` — dicts are the biggest gap in v1.0
-- Set literal `{v, v}`, `.add()`, `.remove()`, `.has()`, `.length()`, `.union()`, `.intersect()`, `.diff()` — share hash infrastructure with dicts
-- Tuple literal `(a, b, c)`, index access `t[0]`, destructuring `let (x, y) = t`, immutability enforced at both compiler and VM
-- Default trailing parameters `fn f(a: int, b: int = 5)` with compile-time constant defaults for v1.1
-- Pattern matching via extended `sniff` with `case` arms: value patterns, type patterns (`is int`), wildcard `_`, variable binding, guard clauses
-- Breed inheritance `breed Dog extends Animal`, field+method inheritance, method override, `super.method()`, subtype assignment (`let a: Animal = Dog(...)`)
+**Should have (competitive differentiators, add after core is stable, v1.2.x):**
+- Variable and function redefinition — `let x = 5` then `let x = "hello"` shadows with new type; essential for iterative exploration; GHCi, Scala, evcxr all support this
+- `:type` introspection command — type `:type expr` to see inferred type without evaluating; GHCi's most-loved feature; straightforward once persistent `CheckerState` exists
+- `_` last-result variable — `vm->last_result` already exists; wiring it to a synthetic global is low-effort and high-value
+- `:clear` / `:reset` command — reset session state without restarting the process
 
-**Should have (differentiators):**
-- `matrix` built-in type — rare for a small language; dense `double` storage, arithmetic ops, `transpose()`, `rows()`, `cols()`
-- Structural equality for tuples and dicts (`(1, "a") == (1, "a")` is `good`)
-- `value_print` / `value_to_string` for all new types (required for `bark` and f-strings to work)
+**Defer (v2+):**
+- Persistent history across sessions (file I/O, XDG path resolution, format concerns)
+- Syntax highlighting (terminal capability detection, linenoise integration complexity, Windows compatibility)
+- Method autocompletion on typed values (requires partial-input type checking — significant complexity)
+- Debugger integration (enormous scope: debug info in bytecode, breakpoints, step/continue commands)
 
-**Defer to v2+:**
-- Dict comprehensions, ordered dicts, frozen dicts, user-defined hash protocol for breed instances
-- Nested/structural destructuring patterns (e.g., `case {key: (x, y)}`)
-- Multiple inheritance, abstract methods, exhaustiveness checking in pattern match
-- Sparse matrices, matrix slicing (`m[0:2, 1:3]`)
+See `.planning/research/FEATURES.md` for the full feature comparison matrix across GHCi, Scala, evcxr, Clang-Repl, Swift, and Python REPLs.
 
-### From ARCHITECTURE.md: Module-by-Module Changes
+### Architecture Approach
 
-Every v1.1 feature touches 4-6 pipeline stages. The integration is symmetric: dict/set/tuple/pattern-matching touch all five stages; matrices skip the lexer; default params and breed inheritance modify existing stages rather than adding new ones. The `value_hash` function is the single critical shared dependency.
+The architecture separates per-input transient state from cross-input session state. Each REPL input goes through a fresh parse-check-compile cycle, but the results accumulate: the VM's globals table grows with each new definition, the `CheckerState` accumulates type information, and the compiler's registries accumulate breed and function metadata. The critical insight confirmed by the research is that the existing locals-only model is correct and optimal for script mode (single compilation, single execution) but fundamentally cannot work for REPL mode (many compilations sharing state). The REPL needs a globals layer; inner scopes (function bodies, loops, blocks) continue using locals for performance.
 
-**Integration map (X = new code, M = modification):**
+**Major components and their v1.2 changes:**
+1. `CheckerState` (new struct in `checker.h/c`) — holds `SymbolTable symbols`, `Table functions`, `Table breeds`, and a long-lived `repl_arena`; passed to new `check_repl()` API; existing `check()` for script mode is unchanged
+2. New opcodes `OP_DEFINE_GLOBAL` / `OP_SET_GLOBAL` (in `opcode.h` and VM dispatch) — extend the existing globals infrastructure that already persists natives; globals table stores heap-allocated `Value*` matching the module exports pattern
+3. Compiler REPL mode globals emission (modifications to `emit_var_decl`, `emit_fn_def`, `emit_breed_def`, `emit_identifier`, `emit_assign` in `compiler.c`) — conditional on `compiler_repl_mode && scope_depth == 0 && enclosing == NULL`
+4. Compiler registry persistence (one-line change in `compile()`, new `compiler_repl_cleanup()` at REPL shutdown)
+5. Multi-line input enhancement (`repl.c:check_multiline`) — add indent depth tracking on top of existing bracket-counting heuristic
 
-```
-                   Lexer  Parser  Checker  Compiler  VM/Objects
-Dictionaries         X       X       X        X         X
-Sets                 X       X       X        X         X
-Tuples               X       X       X        X         X
-Matrices             -       X       X        X         X
-Default Params       -       M       M        M         M
-Pattern Matching     X       X       X        X         X
-Breed Inheritance    X       M       M        M         M
-```
+**Key architectural anti-patterns to avoid:**
+- Persisting the per-input arena (memory grows linearly, AST is huge relative to type info — use a separate session arena for CheckerState)
+- Re-checking all previous inputs on each new input (O(n^2) in session length — persist the result of checking, not the inputs)
+- Making all variables globals in script mode too (stack-slot locals are faster; gate on `compiler_repl_mode`)
+- Monolithic "REPL state" struct (conflates VM execution, type info, and compilation metadata — keep three separate persistent objects)
 
-**Key architectural decisions:**
-- `OP_INVOKE` must be refactored from an if/else chain to a `switch (OBJ_TYPE(receiver))` — the current 3-way dispatch grows to 7+ types
-- `types_assignable(target, source)` is a new function distinct from `types_equal` — handles breed subtyping (Dog is assignable to Animal)
-- Pattern match compilation uses sequential cascading jumps (same as existing `sniff`/`esniff`), not decision trees
-- Default params fill at call site (compiler emits defaults); `OP_CALL` arg_count always equals function arity
+See `.planning/research/ARCHITECTURE.md` for full data flow diagrams, before/after pipeline comparisons, and the complete suggested build order with five phases.
 
-**Five architecture anti-patterns to explicitly avoid:**
-1. Reusing existing `Table` for user dict (string-key-only; breaks non-string keys)
-2. Implementing sets as dicts with dummy values (conflates API, wastes memory per entry)
-3. VM-side default parameter filling (breaks simple call convention; use call-site filling instead)
-4. Deep-copying closures in `OP_INHERIT` (breaks upvalue sharing; copy TABLE entries, not closures)
-5. Matrix as array-of-arrays (pointer chasing, cache-hostile; use flat `double*`)
+### Critical Pitfalls
 
-### From PITFALLS.md: Critical Risks
+1. **Top-level locals die between inputs** — `vm_interpret()` resets `vm->stack_top = vm->stack` on every call (vm.c:2886). ALL top-level variables compile to stack locals and are wiped. This is the foundational blocker; every other feature depends on solving this first. Avoid by adding `OP_DEFINE_GLOBAL`/`OP_SET_GLOBAL` and emitting them for top-level REPL declarations.
 
-**Critical pitfalls (cause rewrites or memory corruption if missed):**
+2. **Arena lifetime mismatch** — The per-input arena is destroyed after each `repl_execute()` call. If `CheckerState` holds pointers into this arena (Symbol structs, PepperType structs, FunctionSignature structs), they become dangling. Avoid by giving `CheckerState` its own long-lived `repl_arena` for persistent allocations; use per-input arena only for AST nodes and error messages.
 
-1. **Reusing existing `Table` for user dict** — `Table` only accepts `const char*` keys. Using it for dicts requires serializing int/float/bool keys to strings, which breaks equality semantics. Build a separate `ValueTable` before any dict opcode work. This is the most common mistake in clox-derived dict implementations.
+3. **Source string dangling pointers** — Token `start` pointers in function signatures and breed info reference the per-input source buffer, freed after each input. Avoid by copying all persistent name strings to the session arena via `arena_strndup()` or using the existing `intern_string()` intern table. Audit every `const char*` in persistent checker state structures.
 
-2. **Missing retain/release inside container operations** — Every insert must `obj_retain`, every remove must `obj_release`, every overwrite must release old + retain new. The existing `ObjArray` has this bug too (no retain on element push). Must write `value_retain`/`value_release` helpers and fix `ObjArray` as part of v1.1.
+4. **Checker/compiler/VM state desynchronization** — Three separate persistent stores can disagree if an input fails partway through the pipeline. A type error that partially adds a symbol before failing leaves the checker knowing about a variable that the VM does not have. Avoid by treating each input as atomic: only commit all three persistent states after `vm_interpret()` returns `INTERPRET_OK`.
 
-3. **Reference counting cycles** — Accepted limitation. When freeing `ObjDict`, iterate entries and `obj_release` each contained Obj. Non-cyclic nesting (the common case) frees correctly. Cycles leak. Document it.
+5. **Two-pass checker assumes complete program** — `check_program()` collects all function signatures in pass 1, then type-checks in pass 2. In REPL mode, pass 1 only sees the current input. Functions from previous inputs are "undefined" unless their signatures persist. Avoid by persisting the `functions` and `breeds` tables across inputs and registering builtins only once at session initialization.
 
-4. **`type_name_full` 256-byte buffer overflow** — Nested types like `{str: [(int, float)]}` overflow the static buffer. Fix with a dynamically growing `StringBuffer` before adding any new `PepperTypeKind`.
-
-5. **`OP_METHOD` emitted before `OP_INHERIT`** — If subclass methods are compiled before `OP_INHERIT` copies parent methods, the inherited methods overwrite the overrides. Emit `OP_INHERIT` first, then `OP_METHOD`.
-
-**Moderate pitfalls (cause bugs, recoverable):**
-
-- `values_equal` not updated for new container types — tuples and dicts require structural equality, not pointer equality
-- `value_print` / `value_to_string` / `obj_free` switch statements missing new ObjType cases — compile with `-Wswitch-enum` to catch at build time
-- Tuple immutability enforced at only one layer — must reject mutation at BOTH type checker (compile error) and VM (`OP_INDEX_SET` runtime error)
-- Hash function quality for int/float keys — FNV-1a on raw integer bytes clusters on sequential keys; use splitmix64 for ints
-- `super` keyword requires upvalue trick — store superclass as synthetic local variable captured by method closures; without this, `super.method()` resolves the wrong class
-- Global `breed_registry` in compiler is a linked list — replace with a `Table` for O(1) lookup and proper cleanup
-- Existing `Obj*` linked list uses O(n) removal — add `Obj* prev` for doubly-linked O(1) removal before adding many small container objects
-
----
-
-## Infrastructure Needed
-
-Shared infrastructure that multiple features depend on — build before the features that need them:
-
-| Infrastructure | Needed By | Location |
-|----------------|-----------|----------|
-| `value_hash(Value)` | Dict, Set, Tuple-as-dict-key | `src/vm/value.{h,c}` |
-| `ValueTable` (Value-keyed hash table) | Dict, Set | `src/common/value_table.{h,c}` (new) |
-| `value_retain` / `value_release` helpers | All containers, ObjArray fix | `src/vm/value.{h,c}` |
-| `type_name_full` dynamic buffer fix | All new compound types in checker | `src/checker/checker.c` |
-| `types_assignable()` (subtype check) | Inheritance, Pattern Matching type arms | `src/checker/checker.c` |
-| `OP_INVOKE` refactor to switch-on-ObjType | Dict, Set, Tuple, Matrix methods | `src/vm/vm.c` |
-| `ElemTypeKind` extension (ELEM_DICT, ELEM_SET, ELEM_TUPLE, ELEM_MATRIX) | Arrays containing new types | `src/vm/object.h` |
-| `-Wswitch-enum` compiler flag | All new ObjType additions | `CMakeLists.txt` |
-| `ObjClass.parent` pointer | Inheritance, Pattern Matching type arms | `src/vm/object.h` |
-| `ObjArray` retain/release fix | Arrays of new types (latent bug today) | `src/vm/object.c` |
-
----
-
-## Build Order Consensus
-
-All four researchers agree on this dependency-driven order:
-
-1. **`value_hash` + `ValueTable` infrastructure** — blocking dependency for dict and set; must come first
-2. **Default parameters** — fully independent, high user value, easiest win; do in parallel with infrastructure
-3. **Dictionaries** — highest-demand feature; requires ValueTable
-4. **Sets** — share dict's hash infrastructure; nearly free once dict is done
-5. **Tuples** — independent of hash infra; moderate checker complexity for per-position types
-6. **Matrices** — most self-contained; no downstream dependencies; P2 (deferrable)
-7. **Breed inheritance** — before pattern matching so type-based `case Dog:` arms are available
-8. **Pattern matching** — last; benefits from all other features being stable; highest interference risk
-
----
-
-## Critical Decisions
-
-Decisions that must be made during planning before implementation begins:
-
-| Decision | Options | Recommendation |
-|----------|---------|---------------|
-| Default param filling location | (A) Call-site: compiler emits defaults | (A) Call-site — keeps OP_CALL arg_count always == arity; simpler VM |
-| | (B) VM-side: ObjFunction stores defaults, VM fills at call time | ARCHITECTURE.md explicitly lists (B) as an anti-pattern |
-| Dict/set literal disambiguation | `{}` = empty dict; `{1, 2}` = set; `{"a": 1}` = dict | Agreed across all files; empty set requires `set[T]()` syntax |
-| Pattern match arm syntax | `case x:` (colon, consistent with Pepper blocks) | ARCHITECTURE.md recommends `:` for block consistency |
-| | `case x =>` (arrow, distinct from assignment) | STACK.md shows `=>` in examples — pick ONE before Phase 6 |
-| Matrix indexing | `m[r, c]` (requires parser change for comma-in-index) | Start with `m.get(r, c)` method; add dedicated syntax only if profiling demands |
-| | `m.get(r, c)` method dispatch (reuses OP_INVOKE) | |
-| Tuple hashability | Tuples are hashable if all elements hashable (enables tuple as dict key) | Yes — both STACK.md and ARCHITECTURE.md agree |
-| Breed instance equality | Pointer identity (two Dog instances with same fields are not equal) | Yes — structural equality for instances is explicitly out of scope |
-| Copy-down vs MRO | Copy-down (clox pattern) | Unanimous; MRO only if multiple inheritance added (explicitly out of scope) |
-
----
-
-## Risk Areas
-
-| Risk | Severity | Phase | Mitigation |
-|------|----------|-------|------------|
-| Reusing `Table` for dict keys | CRITICAL | Dict | New `ValueTable` before any dict opcodes |
-| Missing retain/release in containers | CRITICAL | All containers | `value_retain`/`value_release` helpers; ObjArray audit |
-| `type_name_full` buffer overflow | CRITICAL | Any new compound type | Fix to dynamic buffer before Phase 2 |
-| `OP_METHOD` before `OP_INHERIT` ordering | CRITICAL | Inheritance | Emit `OP_INHERIT` first in breed compilation |
-| Ref counting cycles (accepted) | HIGH | All containers | Document; ensure non-cyclic frees correctly |
-| `values_equal` not updated for new types | HIGH | Each container | Update immediately when adding each ObjType |
-| Pattern match code size explosion | HIGH | Pattern matching | Sequential jumps only; no decision trees in v1.1 |
-| `super` upvalue trick missed | HIGH | Inheritance | Synthetic local `"super"` captured by method closures |
-| Hash clustering for sequential int keys | MEDIUM | Dict/Set | Use splitmix64 for ints, not raw FNV-1a on bytes |
-| `OP_INVOKE` dispatch chain becomes unwieldy | MEDIUM | Dict (first container) | Refactor to switch-on-ObjType when adding first new container |
-| `value_print`/`obj_free` switch missing cases | MEDIUM | Each new ObjType | `-Wswitch-enum` flag; treat "can be printed" as done-condition |
-| Matrices: row-major vs column-major mismatch | LOW | Matrix | Document `data[row * cols + col]` invariant; bound-check all access |
-
----
+See `.planning/research/PITFALLS.md` for the full 11-pitfall catalog with exact source line references, warning signs, recovery strategies, and a pitfall-to-phase mapping table.
 
 ## Implications for Roadmap
 
-Based on research, suggested phase structure:
+The dependency chain dictates a strict build order. Nothing works until the globals infrastructure exists; type checking cannot be incremental until the globals layer is proven; multi-line polish is independent and fits last as it can be developed in parallel with any other phase.
 
-### Phase 1: Foundation Infrastructure + Default Parameters
-**Rationale:** `value_hash` and `ValueTable` are blocking dependencies for dict and set. The type system buffer fix and retain/release helpers unblock all compound types. Default parameters are fully independent and high value — no reason to delay while building infrastructure.
-**Delivers:** `value_hash()`, `ValueTable`, `value_retain`/`value_release` helpers, `type_name_full` dynamic buffer, `ObjArray` element retain/release fix, `breed_registry` Table replacement, `-Wswitch-enum` in CMake, full default parameter support (parser, checker, compiler, VM).
-**Avoids:** Pitfall 1 (Table reuse), Pitfall 2 (missing retain/release), Pitfall 4 (type_name_full overflow).
+### Phase 1: VM Global Variable Infrastructure
 
-### Phase 2: Dictionaries and Sets
-**Rationale:** Dicts are the highest-priority missing feature in v1.0. Sets share the same hash infrastructure and are nearly free once dicts are done. Both should land together.
-**Delivers:** Full dict and set types with literal syntax, indexing, all methods, type checker support, new opcodes, `OP_INVOKE` refactored to switch, structural equality, print support.
-**Uses:** `ValueTable` and `value_hash` from Phase 1.
-**Avoids:** Pitfall 10 (`values_equal` for new types), Pitfall 11 (`value_print` for new types), Pitfall 13 (`OP_INVOKE` dispatch refactor).
+**Rationale:** Absolute foundation. Without `OP_DEFINE_GLOBAL`/`OP_SET_GLOBAL`, no value can persist across inputs. Maps directly to STACK.md Technique 1 and ARCHITECTURE.md Phase 1. Every other phase depends on this working and tested.
 
-### Phase 3: Tuples
-**Rationale:** Independent of dict/set hash infrastructure. Simpler to implement (flat `Value*` array, no hash table). Must precede pattern matching because `OP_UNPACK` is used in tuple destructuring match arms.
-**Delivers:** Immutable tuple type with literal syntax, index access, destructuring assignment `let (x, y) = t`, structural equality, `OP_TUPLE_NEW`, `OP_UNPACK`, per-position type representation in checker.
-**Avoids:** Pitfall 12 (immutability at both checker and VM layers).
+**Delivers:** Variable, function, and breed values survive between REPL inputs. `let x = 5` in input 1 is accessible in input 2. Tab completion automatically improves (the completion callback in `repl.c` already reads from `vm->globals`). Disassembly support for new opcodes in `debug.c`.
 
-### Phase 4: Matrices
-**Rationale:** Most self-contained feature. No downstream dependencies. Deferrable (P2 feature) if schedule pressure hits — it is the cleanest cut point in the roadmap.
-**Delivers:** `matrix` type with flat `double*` row-major storage, literal construction, `m.get(r, c)` / `m.set(r, c, v)`, arithmetic operators (`+`, `-`, `*` element-wise and matrix multiply), `transpose()`, `rows()`, `cols()`.
-**Avoids:** Pitfall 9 (row-major consistency, no `float**`, use `double` not `float32`).
+**Addresses:** FEATURES.md must-have items: cross-input variable persistence, cross-input function persistence, cross-input breed persistence.
 
-### Phase 5: Breed Inheritance
-**Rationale:** Before pattern matching so type-based `case Dog:` arms work. Touches the most existing subsystems but patterns are well-documented (clox). Deserves its own phase because it modifies subtyping logic in ways that interact with pattern matching.
-**Delivers:** `extends` syntax, copy-down method inheritance, field inheritance (parent fields first), method override, `super.method()` via upvalue trick, `types_assignable()` subtype checking, `OP_INHERIT`, `OP_GET_SUPER`, `OP_SUPER_INVOKE`.
-**Avoids:** Pitfall 5 (`OP_METHOD` before `OP_INHERIT`), Pitfall 17 (`super` upvalue trick), Pitfall 6 (vtable — intentionally deferred).
+**Avoids:** PITFALLS.md Pitfall 1 (locals die between inputs), Pitfall 10 (ObjFunction lifetime — verify constant pool retention and closure ref-counting with globals storage).
 
-### Phase 6: Pattern Matching
-**Rationale:** Last because it benefits from all other features being stable: tuple destructuring in arms, type-based arms using the breed hierarchy, value patterns using equality infrastructure. Modifying the core conditional compilation path carries the highest interference risk.
-**Delivers:** Extended `sniff` with `case` arms; value patterns, type patterns (`is int`, `is Dog`), wildcard `_`, variable binding, guard clauses; `OP_IS`, cascading jump compilation strategy.
-**Avoids:** Pitfall 7 (sequential jump chains, not decision trees; no nested destructuring in v1.1).
+**Research flag:** SKIP — standard clox globals pattern, fully documented, high confidence. Exact opcodes and VM handlers are specified in ARCHITECTURE.md Integration Point 3.
+
+### Phase 2: Compiler REPL Mode Global Emission
+
+**Rationale:** With VM globals infrastructure in place, teach the compiler to use it for top-level REPL declarations. Touches several `emit_*` functions but each change is mechanical; must be gated on `compiler_repl_mode` to avoid breaking script mode performance.
+
+**Delivers:** Top-level `let`, `fn`, and `breed` declarations in REPL mode store into `vm->globals` via `OP_DEFINE_GLOBAL`. Identifier references fall through to `OP_GET_GLOBAL` in REPL mode for unresolved names. Compiler's `breed_registry` and `fn_defaults_registry` persist across inputs instead of being freed after each `compile()` call.
+
+**Addresses:** FEATURES.md: cross-input persistence of all declaration types. Enables breed instantiation across inputs (compiler needs persistent breed registry to emit correct `OP_CLASS` and `OP_SET_PROPERTY` opcodes for breeds defined in previous inputs).
+
+**Avoids:** PITFALL 9 (stale breed metadata — persist the breed_registry by skipping `free_breed_registry()` in REPL mode).
+
+**Research flag:** SKIP — fully designed in ARCHITECTURE.md Integration Point 2 with exact code patches for `emit_var_decl`, `emit_fn_def`, `emit_identifier`, and `emit_assign`.
+
+### Phase 3: Persistent Checker State (Incremental Type Checking)
+
+**Rationale:** With the VM correctly persisting state, add the type checker back to the REPL pipeline. This is the central intellectual challenge of the milestone: the `CheckerState` struct, long-lived arena management, `check_repl()` API, builtin-registration-once pattern, and two-pass integration. Must come after Phases 1-2 are working and tested because the checker state must mirror VM state.
+
+**Delivers:** Type errors caught in REPL mode. `let x: int = "hello"` rejected at compile time. Function signatures and breed definitions visible across inputs in the checker. Enables `:type` introspection in Phase 6. The REPL pipeline changes from parse-skip-compile-execute to parse-check-compile-execute.
+
+**Addresses:** FEATURES.md must-have: type checker enabled in REPL mode.
+
+**Avoids:** PITFALL 2 (arena lifetime mismatch — long-lived `repl_arena` for CheckerState), PITFALL 3 (two-pass checker assumes complete program — persist functions and breeds tables), PITFALL 7 (source string dangling pointers — copy names to session arena).
+
+**Research flag:** NEEDS RESEARCH — the `check_repl()` integration into the existing two-pass `check_program()` design requires careful surgical changes. The exact merge-point between per-input `Checker` transient state and persistent `CheckerState` needs validation during implementation planning. The builtin pre-seeding pattern and scope-stack management for the persistent global scope are the highest-risk design points.
+
+### Phase 4: Error Recovery and State Atomicity
+
+**Rationale:** A checker that corrupts persistent state on errors is worse than no checker. A session that becomes stuck after one bad input is unusable. This phase hardens the pipeline to treat each input as atomic and adds rollback for failed inputs.
+
+**Delivers:** Failed inputs (parse error, type error, compile error, runtime error) leave all persistent state unchanged and identical to what it was before the failed input. A sequence of bad-input, good-input, good-input works reliably with no mysterious failures. Expression display cleared before each input to prevent stale `=> ` output after type errors.
+
+**Addresses:** FEATURES.md: continue after errors, consistent behavior with script mode.
+
+**Avoids:** PITFALL 5 (error recovery poisoning session — checkpoint and rollback for checker state), PITFALL 6 (checker/compiler/VM desync — atomic commit only after `INTERPRET_OK`), PITFALL 11 (stale expression display — clear `vm->has_last_result` at start of each `repl_execute()`).
+
+**Research flag:** SKIP — the checkpoint-and-rollback pattern is standard. Integration points are documented in PITFALLS.md with the "separate proposed scope" approach leveraging the existing scope stack mechanism.
+
+### Phase 5: Multi-line Input Enhancement
+
+**Rationale:** Independent of all other phases. The enhanced heuristic with indent depth tracking handles all Pepper block constructs reliably without requiring parser or lexer changes — keeping scope and risk minimal.
+
+**Delivers:** Nested blocks (`fn` containing `sniff` containing `loop`), breed definitions with multiple methods, and `dig/bone` pattern matching all work reliably in multi-line mode. Continuation prompt (`...>`) appears at the right times and disappears at the right times. Empty-line termination works correctly for nested blocks (ends only when `indent_depth` reaches zero).
+
+**Addresses:** FEATURES.md must-have: multi-line input for all constructs, consistent behavior with script mode for all language features.
+
+**Avoids:** PITFALL 8 (multi-line detection failures for nested blocks — add `indent_depth` tracking, not just bracket counting and trailing colon).
+
+**Research flag:** SKIP — enhanced heuristic design is fully specified in STACK.md Technique 5 with pseudocode. No parser or lexer changes required.
+
+### Phase 6: Post-Launch Additions (v1.2.x)
+
+**Rationale:** Once the core infrastructure from Phases 1-5 is stable, the differentiators identified in FEATURES.md are low-cost additions. Each is a straightforward extension of existing infrastructure.
+
+**Delivers:** Variable and function redefinition with type changes (`let x = 5` then `let x = "hello"` — overwrite in both checker state and VM globals); `:type` introspection command (parse expression, run checker against persistent state, display `PepperType` via `type_name_full()` without executing); `_` last-result variable (wire `vm->last_result` to a synthetic global in both checker and VM); `:clear`/`:reset` command (re-initialize globals preserving natives, clear checker state, reset compiler registries).
+
+**Research flag:** SKIP — all features are straightforward extensions of Phase 1-5 infrastructure with no new architectural decisions.
 
 ### Phase Ordering Rationale
 
-- **Infrastructure first** — `value_hash` is a hard dependency for dict/set; type system fixes unblock all compound types.
-- **Default params in Phase 1** — fully isolated, high value, no reason to delay.
-- **Dicts before sets** — sets reuse dict hash infrastructure and are nearly free in sequence.
-- **Tuples before pattern matching** — `OP_UNPACK` is used in tuple destructuring match arms.
-- **Inheritance before pattern matching** — `case Dog:` type patterns require the breed hierarchy.
-- **Pattern matching last** — highest interference risk; benefits from all other features being stable.
-- **Matrices as the deferral point** — only P2 feature; cleanest cut if schedule pressure appears.
+- Phases 1 and 2 must come first because ALL other features depend on globals infrastructure existing. You cannot type-check cross-input references until there is a mechanism to persist the referenced values.
+- Phase 3 must follow Phase 2 because `CheckerState` must mirror what the compiler actually emits. Designing the checker integration before the compiler emits globals would create mismatches between what the checker expects and what the VM actually stores.
+- Phase 4 (error recovery) must follow Phase 3 because you cannot implement atomic state rollback until all three persistent stores exist.
+- Phase 5 (multi-line) is truly independent and can be developed in parallel with any other phase. It is placed last because it is lowest urgency relative to the core persistence work.
+- This ordering matches ARCHITECTURE.md's Suggested Build Order and STACK.md's Implementation Order, both of which arrived at the same sequence from independent analytical starting points — a strong signal that the dependency structure is correctly understood.
 
 ### Research Flags
 
-Phases with well-documented patterns (skip deeper research):
-- **Phase 1 (Foundation + Default Params):** All design decisions fully specified across all four research files. `ValueTable` mirrors existing `Table` design exactly. Default param strategy is resolved (call-site filling).
-- **Phase 2 (Dict/Set):** ObjDict and ObjSet structs, opcodes, and method APIs are fully specified in STACK.md and ARCHITECTURE.md.
-- **Phase 3 (Tuples):** Design is straightforward and fully specified. `OP_UNPACK` VM handler has sample code in STACK.md.
-- **Phase 4 (Matrices):** Most self-contained. Row-major `double*` design fully specified.
-- **Phase 5 (Inheritance):** Copy-down pattern from Crafting Interpreters applies directly. `OP_INHERIT` VM handler has sample code in STACK.md.
+Phases likely needing deeper research during planning:
+- **Phase 3 (Persistent Checker):** The integration between `check_repl()` and the existing `check_program()` two-pass design involves non-trivial surgery. The exact mechanism for merging new definitions from the current input into the persistent global scope — particularly how `symtable_push_scope` and the scope-stack interact with the persistent `CheckerState.symbols` — needs careful implementation planning before writing code.
 
-Phases likely needing targeted research during planning:
-- **Phase 6 (Pattern Matching):** The disambiguation between existing `sniff` (if-statement) and new pattern-match `sniff` (case arms) is the trickiest parser design problem. Syntax for arms (`case x:` vs `case x =>`) must be decided. Interaction between type patterns and multi-level breed inheritance needs validation. The parser look-ahead strategy for disambiguation needs a concrete design.
-
----
+Phases with standard patterns (skip research-phase):
+- **Phase 1 (VM Globals):** Clox globals pattern fully documented with exact opcodes and VM handlers specified in ARCHITECTURE.md Integration Point 3.
+- **Phase 2 (Compiler Globals Emission):** Mechanical changes with exact code patches in ARCHITECTURE.md Integration Point 2.
+- **Phase 4 (Error Recovery):** Checkpoint-and-rollback pattern with clear integration points documented in PITFALLS.md.
+- **Phase 5 (Multi-line):** Enhanced heuristic with complete pseudocode in STACK.md Technique 5.
 
 ## Confidence Assessment
 
 | Area | Confidence | Notes |
 |------|------------|-------|
-| Stack | HIGH | All design decisions verified against Pepper source code directly. No external libraries. Implementation strategies fully specified with sample C code. |
-| Features | HIGH | Well-established domain with strong prior art (Python, Nim, clox). Feature APIs fully defined. Only open question is matrix indexing syntax (start with methods). |
-| Architecture | HIGH | Pepper source was directly analyzed by all researchers. Module-by-module change lists are specific. Build order cross-validated across all four files. |
-| Pitfalls | HIGH | Pitfalls are specific to Pepper's architecture. PITFALLS.md identifies exact function names and line numbers in Pepper's source where each issue lives. |
+| Stack | HIGH | All changes are to Pepper's own source; techniques verified against clox design, direct source code analysis, and multiple production REPL implementations (GHCi, evcxr, CPython, Clang-Repl) |
+| Features | HIGH | Grounded in primary source documentation for GHCi, Scala, evcxr, Clang-Repl plus direct Pepper source inspection; feature set is minimal and clearly scoped to the four PROJECT.md requirements |
+| Architecture | HIGH | Data flow, component boundaries, and exact integration points all derived from direct Pepper source inspection; no third-party unknowns; all design decisions reference actual function and variable names from the codebase |
+| Pitfalls | HIGH | 11 pitfalls with exact source line references in Pepper's codebase (e.g., `repl.c:276`, `vm.c:2886`, `checker.c:3413`); verified against Crafting Interpreters global variable design and arena allocator best practices |
 
 **Overall confidence:** HIGH
 
 ### Gaps to Address
 
-- **Pattern match arm syntax:** ARCHITECTURE.md recommends `:` (block consistency), STACK.md shows `=>` in examples. Must pick one before Phase 6 planning.
-- **Default param disagreement:** STACK.md recommends VM-side filling; ARCHITECTURE.md explicitly lists it as an anti-pattern. Call-site filling is the correct choice — it keeps `OP_CALL arg_count == arity` invariant intact.
-- **Matrix indexing syntax:** `m[r, c]` vs `m.get(r, c)`. Both researchers recommend starting with methods. Validate this is acceptable to users before Phase 4.
-- **ObjArray retain/release:** Latent bug in v1.0 that v1.1 makes critical. Must be audited and fixed in Phase 1 before adding new container types that can be stored in arrays.
-- **Ref counting cycles:** Accepted limitation. Must be documented in user-facing docs and in code comments on all container `obj_free` implementations before v1.1 ships.
-
----
+- **`check_program()` two-pass integration detail:** The research documents what needs to change (persistent functions and breeds tables, scope-stack management) but the exact surgical cuts in the two-pass logic need validation during Phase 3 implementation planning. This is the highest-risk integration point in the milestone.
+- **`Value*` storage in globals table:** ARCHITECTURE.md recommends heap-allocated `Value*` via `malloc` stored in the existing `void*` table (same pattern as module exports), rather than a new `GlobalsTable` struct. This trade-off should be confirmed at Phase 1 start — specifically whether migrating `define_native()` to store `Value*` can be done cleanly without breaking existing consumers of `vm->globals`.
+- **Redefinition semantics for v1.2 launch:** PITFALLS.md recommends lenient overwrite semantics (allow type-changing redefinition). FEATURES.md lists redefinition as v1.2.x (post-launch). The exact policy needs a decision before implementing Phase 3: if v1.2 launches without redefinition support, the checker must reject duplicate definitions at the global scope even in REPL mode, which changes the `symtable_define()` behavior needed.
 
 ## Sources
 
 ### Primary (HIGH confidence)
-- Pepper v1.0 source code — direct analysis of all pipeline stages; all design decisions verified against actual code
-- [Crafting Interpreters — Hash Tables](https://craftinginterpreters.com/hash-tables.html) — open addressing, FNV-1a, load factor, tombstone handling
-- [Crafting Interpreters — Superclasses](https://craftinginterpreters.com/superclasses.html) — copy-down inheritance, OP_INHERIT, super variable as upvalue
-- [Crafting Interpreters — Inheritance](https://craftinginterpreters.com/inheritance.html) — breed declaration syntax and method resolution
-- [CPython dict implementation](https://github.com/python/cpython/blob/main/Objects/dictobject.c) — Value-keyed hash table design
-- [CPython Garbage Collector Design](https://devguide.python.org/garbage_collector/) — reference counting + cycle detection for containers
-- [Maranget 2008 — Compiling pattern matching to good decision trees](https://www.cs.tufts.edu/~nr/cs257/archive/luc-maranget/jun08.pdf) — code size tradeoffs for sequential vs decision tree compilation
+- Pepper v1.1 source code (`src/repl/repl.c`, `src/checker/checker.c`, `src/compiler/compiler.c`, `src/vm/vm.c/h`, `src/compiler/opcode.h`, `src/common/arena.h`) — all findings verified against actual implementation with exact line numbers
+- [Crafting Interpreters: Global Variables](https://craftinginterpreters.com/global-variables.html) — `OP_DEFINE_GLOBAL`/`OP_SET_GLOBAL` design, lenient REPL redefinition semantics ("it's nice to not have to mentally track which variables you've already defined")
+- [Crafting Interpreters: Local Variables](https://craftinginterpreters.com/local-variables.html) — why locals cannot persist across REPL inputs (stack-slot indices are invalidated on reset)
+- [GHCi User's Guide](https://downloads.haskell.org/ghc/latest/docs/users_guide/ghci.html) — bindings, shadowing, multi-line input with `:{`/`:}`, `:type`, `:info`
+- [Evcxr HOW_IT_WORKS.md](https://github.com/evcxr/evcxr/blob/main/evcxr/HOW_IT_WORKS.md) — state persistence via HashMap, type tracking in Rust REPL, dynamic loading approach
+- [Arena Allocator Tips and Tricks (Chris Wellons)](https://nullprogram.com/blog/2023/09/27/) — permanent vs scratch arena patterns, lifetime scope mismatch detection
+- [Untangling Lifetimes: The Arena Allocator (Ryan Fleury)](https://www.rfleury.com/p/untangling-lifetimes-the-arena-allocator) — long-lived arena for session state vs transient arena for per-request data
 
 ### Secondary (MEDIUM confidence)
-- [Virtual method table — Wikipedia](https://en.wikipedia.org/wiki/Virtual_method_table) — vtable vs copy-down tradeoffs
-- [Row-Major vs Column-Major Performance (Modular)](https://www.modular.com/blog/row-major-vs-column-major-matrices-a-performance-analysis-in-mojo-and-numpy) — matrix layout performance
-- [PEP 671 — Late-bound function argument defaults](https://peps.python.org/pep-0671/) — call-time vs define-time default evaluation
-- [DockYard — Pattern matching at the bytecode level](https://dockyard.com/blog/2018/02/27/what-efficient-pattern-matching-looks-like-at-the-bytecode-level) — BEAM VM compilation strategy reference
+- [Scala REPL Overview](https://docs.scala-lang.org/overviews/repl/overview.html) — per-line compilation, import chaining for cross-input references
+- [Clang-Repl documentation](https://clang.llvm.org/docs/ClangRepl.html) — incremental AST consumer, value capture, `LastValue` mechanism
+- [Lattice VM REPL blog post](https://tinycomputers.io/posts/from-tree-walker-to-bytecode-vm-compiling-lattice.html) — REPL globals persistence pattern in a clox-derived VM
+- [CPython codeop incomplete input detection](https://bugs.python.org/issue46502) — why distinguishing "incomplete" from "invalid" input is hard in parser-based detection
+- [MicroPython REPL](https://docs.micropython.org/en/latest/reference/repl.html) — auto-indent, two-blank-line termination as escape hatch
+- [Crafting Interpreters issue #799](https://github.com/munificent/craftinginterpreters/issues/799) — multi-line REPL patterns (EOF exception, bracket matching, double newline)
+
+### Tertiary (LOW confidence)
+- [HN Discussion: Statically Typed REPLs](https://news.ycombinator.com/item?id=27060558) — community perspectives on REPL-driven development in statically typed languages
+- [Julia Variable Redefinition Discussion](https://discourse.julialang.org/t/how-to-re-define-a-variable-completely/100322/36) — real-world user frustration with inability to redefine variables in a statically typed REPL
 
 ---
-
 *Research completed: 2026-02-26*
 *Ready for roadmap: yes*
