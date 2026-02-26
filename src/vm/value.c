@@ -246,6 +246,18 @@ bool values_equal(Value a, Value b) {
                 return true;
             }
 
+            /* Structural equality for matrices */
+            if (IS_MATRIX(a)) {
+                if (!IS_MATRIX(b)) return false;
+                ObjMatrix* ma = AS_MATRIX(a);
+                ObjMatrix* mb = AS_MATRIX(b);
+                if (ma->rows != mb->rows || ma->cols != mb->cols) return false;
+                for (int i = 0; i < ma->rows * ma->cols; i++) {
+                    if (ma->data[i] != mb->data[i]) return false;
+                }
+                return true;
+            }
+
             /* String equality: pointer equality (interned) */
             /* Arrays: pointer equality (not structural) */
             return false;

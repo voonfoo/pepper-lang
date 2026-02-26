@@ -742,6 +742,28 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
             if (op == TOKEN_PLUS && left_type.kind == TYPE_STR &&
                 right_type.kind == TYPE_STR)
                 return TYPE_STR_VAL;
+            /* Matrix element-wise arithmetic: +, -, * */
+            if (left_type.kind == TYPE_MATRIX && right_type.kind == TYPE_MATRIX) {
+                /* Only +, -, * (not / or %) */
+                if (op == TOKEN_SLASH || op == TOKEN_PERCENT) {
+                    type_error(c, node, "type error: operator '%s' not supported for matrix, pup! Use element-wise methods.",
+                               token_type_name(op));
+                    return TYPE_ERROR_VAL;
+                }
+                return TYPE_MATRIX_VAL;
+            }
+            /* Matrix scalar broadcasting: matrix op scalar, scalar op matrix */
+            if ((left_type.kind == TYPE_MATRIX &&
+                 (right_type.kind == TYPE_FLOAT || right_type.kind == TYPE_INT)) ||
+                ((left_type.kind == TYPE_FLOAT || left_type.kind == TYPE_INT) &&
+                 right_type.kind == TYPE_MATRIX)) {
+                if (op == TOKEN_SLASH || op == TOKEN_PERCENT) {
+                    type_error(c, node, "type error: operator '%s' not supported for matrix scalar operations, pup!",
+                               token_type_name(op));
+                    return TYPE_ERROR_VAL;
+                }
+                return TYPE_MATRIX_VAL;
+            }
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
                        token_type_name(op),
@@ -757,10 +779,10 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                 (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
                  left_type.kind == TYPE_STR || left_type.kind == TYPE_BOOL))
                 return TYPE_BOOL_VAL;
-            /* Structural equality for dicts, sets, and tuples */
+            /* Structural equality for dicts, sets, tuples, and matrices */
             if (left_type.kind == right_type.kind &&
                 (left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET ||
-                 left_type.kind == TYPE_TUPLE))
+                 left_type.kind == TYPE_TUPLE || left_type.kind == TYPE_MATRIX))
                 return TYPE_BOOL_VAL;
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",

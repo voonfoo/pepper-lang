@@ -957,6 +957,61 @@ static InterpretResult run(VM* vm) {
                     chars[new_length] = '\0';
                     ObjString* result = take_string(chars, new_length);
                     if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix + Matrix (element-wise) */
+                else if (IS_MATRIX(a) && IS_MATRIX(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    if (ma->rows != mb->rows || ma->cols != mb->cols) {
+                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                                      ma->rows, ma->cols, mb->rows, mb->cols);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) {
+                        r->data[i] = ma->data[i] + mb->data[i];
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix + float (scalar broadcast) */
+                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double scalar = AS_FLOAT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) {
+                        r->data[i] = ma->data[i] + scalar;
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* float + Matrix (scalar broadcast) */
+                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double scalar = AS_FLOAT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) {
+                        r->data[i] = scalar + mb->data[i];
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix + int (auto-coerce int to float) */
+                else if (IS_MATRIX(a) && IS_INT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double scalar = (double)AS_INT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) {
+                        r->data[i] = ma->data[i] + scalar;
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* int + Matrix (auto-coerce) */
+                else if (IS_INT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double scalar = (double)AS_INT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) {
+                        r->data[i] = scalar + mb->data[i];
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't add those types together, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -976,6 +1031,50 @@ static InterpretResult run(VM* vm) {
                     if (!push(vm, INT_VAL(av - bv))) return INTERPRET_RUNTIME_ERROR;
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (!push(vm, FLOAT_VAL(AS_FLOAT(a) - AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix - Matrix (element-wise) */
+                else if (IS_MATRIX(a) && IS_MATRIX(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    if (ma->rows != mb->rows || ma->cols != mb->cols) {
+                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                                      ma->rows, ma->cols, mb->rows, mb->cols);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) {
+                        r->data[i] = ma->data[i] - mb->data[i];
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix - scalar (broadcast) */
+                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double s = AS_FLOAT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double s = AS_FLOAT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_MATRIX(a) && IS_INT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double s = (double)AS_INT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_INT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double s = (double)AS_INT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't subtract those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -995,6 +1094,50 @@ static InterpretResult run(VM* vm) {
                     if (!push(vm, INT_VAL(av * bv))) return INTERPRET_RUNTIME_ERROR;
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (!push(vm, FLOAT_VAL(AS_FLOAT(a) * AS_FLOAT(b)))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix * Matrix (element-wise, NOT matmul) */
+                else if (IS_MATRIX(a) && IS_MATRIX(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    if (ma->rows != mb->rows || ma->cols != mb->cols) {
+                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                                      ma->rows, ma->cols, mb->rows, mb->cols);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) {
+                        r->data[i] = ma->data[i] * mb->data[i];
+                    }
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Matrix * scalar (broadcast) */
+                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double s = AS_FLOAT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double s = AS_FLOAT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_MATRIX(a) && IS_INT(b)) {
+                    ObjMatrix* ma = AS_MATRIX(a);
+                    double s = (double)AS_INT(b);
+                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
+                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
+                }
+                else if (IS_INT(a) && IS_MATRIX(b)) {
+                    ObjMatrix* mb = AS_MATRIX(b);
+                    double s = (double)AS_INT(a);
+                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
+                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
+                    if (!push(vm, OBJ_VAL(r))) return INTERPRET_RUNTIME_ERROR;
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't multiply those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
