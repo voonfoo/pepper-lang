@@ -1722,6 +1722,49 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    /* Static constructor: Matrix.identity(n) or Matrix.zeros(r, c) */
+    if (callee->type == NODE_MEMBER &&
+        callee->member.object->type == NODE_IDENTIFIER &&
+        callee->member.object->identifier.name.length == 6 &&
+        memcmp(callee->member.object->identifier.name.start, "Matrix", 6) == 0) {
+
+        Token method = callee->member.name;
+
+        if (method.length == 8 && memcmp(method.start, "identity", 8) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "Matrix.identity() takes exactly 1 argument (n), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[0], "Matrix.identity() argument must be int, got %s, pup!",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_MATRIX_VAL;
+        }
+
+        if (method.length == 5 && memcmp(method.start, "zeros", 5) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "Matrix.zeros() takes exactly 2 arguments (rows, cols), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "Matrix.zeros() argument %d must be int, got %s, pup!",
+                               i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_MATRIX_VAL;
+        }
+
+        type_error(c, node, "Matrix has no static method '%.*s', pup! Available: identity(n), zeros(rows, cols)",
+                   method.length, method.start);
+        return TYPE_ERROR_VAL;
+    }
+
     /* If callee is NODE_MEMBER, this is a method call */
     if (callee->type == NODE_MEMBER) {
         return check_method_call(c, node);

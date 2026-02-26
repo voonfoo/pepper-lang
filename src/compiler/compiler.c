@@ -1671,6 +1671,32 @@ static void emit_call(Compiler* c, ASTNode* node) {
         return;
     }
 
+    /* Static Matrix constructors: Matrix.identity(n), Matrix.zeros(r, c) */
+    if (node->call.callee != NULL && node->call.callee->type == NODE_MEMBER &&
+        node->call.callee->member.object->type == NODE_IDENTIFIER) {
+        Token receiver_name = node->call.callee->member.object->identifier.name;
+        if (receiver_name.length == 6 && memcmp(receiver_name.start, "Matrix", 6) == 0) {
+            Token method = node->call.callee->member.name;
+
+            if (method.length == 8 && memcmp(method.start, "identity", 8) == 0) {
+                /* Emit the size argument */
+                emit_node(c, node->call.args[0]);
+                /* OP_MATRIX_NEW mode=5 (identity) */
+                emit_bytes(c, OP_MATRIX_NEW, 5, node->line, node->column);
+                return;
+            }
+
+            if (method.length == 5 && memcmp(method.start, "zeros", 5) == 0) {
+                /* Emit rows and cols arguments */
+                emit_node(c, node->call.args[0]);
+                emit_node(c, node->call.args[1]);
+                /* OP_MATRIX_NEW mode=6 (zeros) */
+                emit_bytes(c, OP_MATRIX_NEW, 6, node->line, node->column);
+                return;
+            }
+        }
+    }
+
     /* Method call: callee is NODE_MEMBER -> emit OP_INVOKE */
     if (node->call.callee != NULL && node->call.callee->type == NODE_MEMBER) {
         emit_invoke(c, node);
