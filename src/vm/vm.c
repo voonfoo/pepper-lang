@@ -1867,6 +1867,92 @@ static InterpretResult run(VM* vm) {
                 break;
             }
 
+            case OP_INHERIT: {
+                /* Stack: [... child_class, parent_class(top)] */
+                Value parent_val = peek(vm, 0);  /* top */
+                Value child_val = peek(vm, 1);   /* below */
+
+                ObjClass* parent = AS_CLASS(parent_val);
+                ObjClass* child = AS_CLASS(child_val);
+
+                /* Copy-down: copy all parent methods into child's method table.
+                 * Child's own OP_METHOD calls come AFTER this and will overwrite
+                 * entries for overridden methods. */
+                for (int i = 0; i < parent->methods.capacity; i++) {
+                    Entry* entry = &parent->methods.entries[i];
+                    if (entry->is_occupied && !entry->is_tombstone) {
+                        table_set(&child->methods, entry->key, entry->key_length, entry->value);
+                    }
+                }
+
+                /* Set superclass pointer and retain reference */
+                child->superclass = parent;
+                obj_retain((Obj*)parent);
+
+                /* Pop parent class from stack, leave child on top */
+                pop(vm);
+                break;
+            }
+
+            case OP_SUPER_INVOKE: {
+                uint8_t name_idx = READ_BYTE();
+                uint8_t arg_count = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* method_name = AS_STRING(name_val);
+
+                /* Receiver is below the arguments on the stack */
+                Value receiver = peek(vm, arg_count);
+                if (!IS_INSTANCE(receiver)) {
+                    runtime_error(vm, "Ruh-roh! 'super' used outside breed method, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjInstance* instance = AS_INSTANCE(receiver);
+                ObjClass* superclass = instance->klass->superclass;
+
+                if (superclass == NULL) {
+                    runtime_error(vm, "Ruh-roh! Breed '%s' has no parent breed, pup!",
+                                  instance->klass->name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                /* Look up the method in the SUPERCLASS's method table */
+                ObjClosure* method = (ObjClosure*)table_get(
+                    &superclass->methods, method_name->chars, method_name->length);
+
+                if (method == NULL) {
+                    runtime_error(vm, "Ruh-roh! Parent breed '%s' has no trick '%s', pup!",
+                                  superclass->name->chars, method_name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                ObjFunction* fn = method->function;
+
+                if (arg_count != fn->arity) {
+                    runtime_error(vm, "Ruh-roh! Trick '%s' expects %d arguments but got %d, pup!",
+                                  method_name->chars, fn->arity, arg_count);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                if (vm->frame_count >= FRAMES_MAX) {
+                    runtime_error_overflow(vm);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                /* Set up call frame -- same as OP_INVOKE but with parent's closure */
+                CallFrame* new_frame = &vm->frames[vm->frame_count++];
+                new_frame->closure = method;
+                new_frame->chunk = &fn->chunk;
+                new_frame->ip = fn->chunk.code;
+                new_frame->slots = vm->stack_top - arg_count - 1;
+                new_frame->fn_name = fn->name ? fn->name->chars : method_name->chars;
+                new_frame->source = frame->source;
+                new_frame->file_path = frame->file_path;
+
+                frame = new_frame;
+                break;
+            }
+
             case OP_GET_PROPERTY: {
                 uint8_t name_idx = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);

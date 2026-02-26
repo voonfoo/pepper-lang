@@ -197,6 +197,10 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return constant_instruction("OP_SET_PROPERTY", chunk, offset);
         case OP_METHOD:
             return constant_instruction("OP_METHOD", chunk, offset);
+        case OP_INHERIT:
+            return simple_instruction("OP_INHERIT", offset);
+        case OP_SUPER_INVOKE:
+            return invoke_instruction("OP_SUPER_INVOKE", chunk, offset);
         case OP_IMPORT: {
             /* OP_IMPORT: [opcode][path_idx][name_count][name_idx...] */
             uint8_t path_idx = chunk->code[offset + 1];

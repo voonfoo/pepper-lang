@@ -84,6 +84,8 @@ typedef enum {
     OP_GET_PROPERTY,    /* Get instance field: [opcode][name_constant] */
     OP_SET_PROPERTY,    /* Set instance field: [opcode][name_constant] */
     OP_METHOD,          /* Bind method to class: [opcode][name_constant] */
+    OP_INHERIT,         /* Copy parent methods into child class: [opcode] -- stack: [child_class, parent_class(top)] */
+    OP_SUPER_INVOKE,    /* Invoke parent method: [opcode][name_constant][arg_count] -- like OP_INVOKE but uses superclass table */
 
     /* Module imports */
     OP_IMPORT,          /* Import from module: [opcode][path_constant][name_count][name1_constant]...[nameN_constant] */

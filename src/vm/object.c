@@ -78,6 +78,7 @@ ObjClass* new_class(ObjString* name) {
     table_init(&klass->methods);
     klass->field_names = NULL;
     klass->field_count = 0;
+    klass->superclass = NULL;
 
     return klass;
 }
@@ -466,6 +467,9 @@ void obj_free(Obj* obj) {
         }
         case OBJ_CLASS: {
             ObjClass* klass = (ObjClass*)obj;
+            if (klass->superclass != NULL) {
+                obj_release((Obj*)klass->superclass);
+            }
             table_free(&klass->methods);
             if (klass->field_names != NULL) {
                 FREE(klass->field_names);

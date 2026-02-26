@@ -119,12 +119,13 @@ typedef struct {
 } ObjMatrix;
 
 /* Heap-allocated breed class (struct definition). */
-typedef struct {
+typedef struct ObjClass {
     Obj obj;                /* Base object (must be first field) */
     ObjString* name;        /* Breed name */
     Table methods;          /* Method name -> ObjClosure* */
     ObjString** field_names; /* Ordered array of field name strings */
     int field_count;
+    struct ObjClass* superclass;  /* NULL if no parent breed */
 } ObjClass;
 
 /* Heap-allocated breed instance. */
