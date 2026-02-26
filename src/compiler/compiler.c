@@ -1553,6 +1553,61 @@ static void emit_set_literal(Compiler* c, ASTNode* node) {
     emit_byte(c, (uint8_t)count, line, col);
 }
 
+/* ---------- Tuple literal compilation ---------- */
+
+static void emit_tuple_literal(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+    int count = node->tuple_literal.element_count;
+
+    /* Push all elements onto the stack in order */
+    for (int i = 0; i < count; i++) {
+        emit_node(c, node->tuple_literal.elements[i]);
+    }
+
+    /* Emit OP_TUPLE_NEW with count operand */
+    emit_bytes(c, OP_TUPLE_NEW, (uint8_t)count, line, col);
+}
+
+/* ---------- Tuple destructuring compilation ---------- */
+
+static void emit_tuple_destructure(Compiler* c, ASTNode* node) {
+    int line = node->line;
+    int col = node->column;
+
+    /* Emit the initializer (pushes tuple value onto stack) */
+    emit_node(c, node->tuple_destructure.initializer);
+
+    /* Store tuple in a hidden local (so we can index it repeatedly) */
+    Token hidden;
+    memset(&hidden, 0, sizeof(Token));
+    hidden.start = "$tup";
+    hidden.length = 4;
+    hidden.line = line;
+    hidden.column = col;
+    add_local(c, hidden, false);
+    int tup_slot = c->local_count - 1;
+
+    /* For each binding: emit hidden_tuple[i], then bind as local */
+    for (int i = 0; i < node->tuple_destructure.name_count; i++) {
+        Token name = node->tuple_destructure.names[i];
+        bool is_wildcard = (name.length == 1 && name.start[0] == '_');
+
+        /* Emit: GET_LOCAL(tup_slot), CONSTANT(i), INDEX_GET */
+        emit_bytes(c, OP_GET_LOCAL, (uint8_t)tup_slot, line, col);
+        emit_constant(c, INT_VAL(i), line, col);
+        emit_byte(c, OP_INDEX_GET, line, col);
+
+        if (is_wildcard) {
+            /* Discard the value -- don't create a binding */
+            emit_byte(c, OP_POP, line, col);
+        } else {
+            /* Bind as a new local variable */
+            add_local(c, name, node->tuple_destructure.is_mutable);
+        }
+    }
+}
+
 /* ---------- Index expression compilation ---------- */
 
 static void emit_index(Compiler* c, ASTNode* node) {
@@ -1793,6 +1848,12 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_SET_LITERAL:
             emit_set_literal(c, node);
+            break;
+        case NODE_TUPLE_LITERAL:
+            emit_tuple_literal(c, node);
+            break;
+        case NODE_TUPLE_DESTRUCTURE:
+            emit_tuple_destructure(c, node);
             break;
 
         /* Statements */

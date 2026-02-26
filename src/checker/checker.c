@@ -1414,10 +1414,23 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "elements() takes no arguments, pup!");
                 return TYPE_ERROR_VAL;
             }
-            /* Returns an array -- element type is heterogeneous at runtime */
+            /* Returns an array -- pick element type from tuple elements.
+             * If all elements share a type, use it; otherwise use first element. */
+            PepperType* elem_type = NULL;
+            if (recv_type.tuple.count > 0) {
+                elem_type = clone_type(&recv_type.tuple.element_types[0], c->arena);
+                for (int i = 1; i < recv_type.tuple.count; i++) {
+                    if (!types_equal(elem_type, &recv_type.tuple.element_types[i])) {
+                        /* Heterogeneous -- fall back to first element type */
+                        break;
+                    }
+                }
+            } else {
+                elem_type = clone_type(&TYPE_INT_VAL, c->arena);
+            }
             PepperType result;
             result.kind = TYPE_ARRAY;
-            result.array.element_type = NULL;
+            result.array.element_type = elem_type;
             return result;
         }
         type_error(c, node, "tuple has no method '%.*s', pup! Available methods: length, elements",

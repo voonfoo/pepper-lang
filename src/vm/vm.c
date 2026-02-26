@@ -21,6 +21,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
 static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult run(VM* vm);
 static bool vm_is_stdlib_module(const char* name);
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
@@ -716,6 +717,45 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     return INTERPRET_RUNTIME_ERROR;
 }
 
+/* --- Tuple method dispatch --- */
+
+static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjTuple* tuple = AS_TUPLE(receiver);
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! length() takes no arguments, got %d, pup!", arg_count);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* Pop receiver */
+        if (!push(vm, INT_VAL(tuple->count))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* elements() -> array (for for-each loop compatibility) */
+    if (method_name->length == 8 && memcmp(method_name->chars, "elements", 8) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "Ruh-roh! elements() takes no arguments, got %d, pup!", arg_count);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        /* Create a new ObjArray containing the tuple elements */
+        ObjArray* arr = new_array(ELEM_INT);
+        for (int i = 0; i < tuple->count; i++) {
+            value_retain(tuple->elements[i]);
+            ARRAY_PUSH(arr->elements, Value, tuple->elements[i]);
+        }
+        pop(vm);  /* Pop receiver */
+        if (!push(vm, OBJ_VAL(arr))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Ruh-roh! Tuple has no method '%.*s', pup! Available: length, elements",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
 /* --- Upvalue management --- */
 
 /* Capture a local variable as an upvalue. Deduplicates: if an open upvalue
@@ -1278,6 +1318,11 @@ static InterpretResult run(VM* vm) {
                         if (result != INTERPRET_OK) return result;
                         break;
                     }
+                    case OBJ_TUPLE: {
+                        InterpretResult result = invoke_tuple_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
                     default:
                         runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
                         return INTERPRET_RUNTIME_ERROR;
@@ -1339,6 +1384,20 @@ static InterpretResult run(VM* vm) {
                     break;
                 }
 
+                if (IS_TUPLE(object) && IS_INT(index_val)) {
+                    ObjTuple* tuple = AS_TUPLE(object);
+                    int64_t idx = AS_INT(index_val);
+
+                    if (idx < 0 || idx >= tuple->count) {
+                        runtime_error(vm, "Ruh-roh! Tuple index %" PRId64 " out of bounds (tuple has %d elements), pup!",
+                                      idx, tuple->count);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+
+                    if (!push(vm, tuple->elements[idx])) return INTERPRET_RUNTIME_ERROR;
+                    break;
+                }
+
                 runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
                 return INTERPRET_RUNTIME_ERROR;
             }
@@ -1347,6 +1406,11 @@ static InterpretResult run(VM* vm) {
                 Value val = pop(vm);
                 Value index_val = pop(vm);
                 Value object = pop(vm);
+
+                if (IS_TUPLE(object)) {
+                    runtime_error(vm, "Ruh-roh! Tuples are immutable -- can't assign to tuple elements, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
 
                 if (IS_DICT(object)) {
                     ObjDict* dict = AS_DICT(object);
@@ -1615,6 +1679,20 @@ static InterpretResult run(VM* vm) {
                 vm->stack_top -= count;
 
                 if (!push(vm, OBJ_VAL(set))) return INTERPRET_RUNTIME_ERROR;
+                break;
+            }
+
+            case OP_TUPLE_NEW: {
+                uint8_t count = READ_BYTE();
+                /* Stack has: [elem0, elem1, ..., elemN-1] with elemN-1 on top */
+                Value temp[256];  /* Max tuple size = 255 (uint8_t operand) */
+                for (int i = count - 1; i >= 0; i--) {
+                    temp[i] = peek(vm, count - 1 - i);
+                }
+                ObjTuple* tuple = new_tuple(temp, count);
+                /* Pop the elements off the stack */
+                vm->stack_top -= count;
+                if (!push(vm, OBJ_VAL(tuple))) return INTERPRET_RUNTIME_ERROR;
                 break;
             }
 

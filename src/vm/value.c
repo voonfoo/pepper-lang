@@ -110,6 +110,22 @@ static void print_object(Value value, FILE* stream) {
             fprintf(stream, "}");
             break;
         }
+        case OBJ_TUPLE: {
+            ObjTuple* tuple = AS_TUPLE(value);
+            fprintf(stream, "(");
+            for (int i = 0; i < tuple->count; i++) {
+                if (i > 0) fprintf(stream, ", ");
+                if (IS_STRING(tuple->elements[i])) {
+                    fprintf(stream, "\"");
+                    value_print(tuple->elements[i], stream);
+                    fprintf(stream, "\"");
+                } else {
+                    value_print(tuple->elements[i], stream);
+                }
+            }
+            fprintf(stream, ")");
+            break;
+        }
         case OBJ_NATIVE:
             fprintf(stream, "<native fn>");
             break;
@@ -170,6 +186,18 @@ bool values_equal(Value a, Value b) {
                     ValueEntry* entry = &sa->table.entries[i];
                     if (!entry->is_occupied || entry->is_tombstone) continue;
                     if (!value_table_get(&sb->table, entry->key, NULL)) return false;
+                }
+                return true;
+            }
+
+            /* Structural equality for tuples */
+            if (IS_TUPLE(a)) {
+                if (!IS_TUPLE(b)) return false;
+                ObjTuple* ta = AS_TUPLE(a);
+                ObjTuple* tb = AS_TUPLE(b);
+                if (ta->count != tb->count) return false;
+                for (int i = 0; i < ta->count; i++) {
+                    if (!values_equal(ta->elements[i], tb->elements[i])) return false;
                 }
                 return true;
             }
@@ -285,6 +313,20 @@ void value_to_string(Value value, StringBuffer* buf) {
                     }
                 }
                 string_buffer_append(buf, "}", 1);
+            } else if (OBJ_TYPE(value) == OBJ_TUPLE) {
+                ObjTuple* tuple = AS_TUPLE(value);
+                string_buffer_append(buf, "(", 1);
+                for (int i = 0; i < tuple->count; i++) {
+                    if (i > 0) string_buffer_append(buf, ", ", 2);
+                    if (IS_STRING(tuple->elements[i])) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(tuple->elements[i], buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(tuple->elements[i], buf);
+                    }
+                }
+                string_buffer_append(buf, ")", 1);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);
@@ -336,6 +378,16 @@ uint32_t value_hash(Value value) {
             if (IS_STRING(value)) {
                 return AS_STRING(value)->hash;
             }
+            if (IS_TUPLE(value)) {
+                ObjTuple* tuple = AS_TUPLE(value);
+                uint32_t hash = 2166136261u;  /* FNV offset basis */
+                for (int i = 0; i < tuple->count; i++) {
+                    uint32_t elem_hash = value_hash(tuple->elements[i]);
+                    hash ^= elem_hash;
+                    hash *= 16777619u;  /* FNV prime */
+                }
+                return hash;
+            }
             return 0;
     }
     return 0;
@@ -348,7 +400,15 @@ bool value_is_hashable(Value value) {
         case VAL_FLOAT:
             return true;
         case VAL_OBJ:
-            return IS_STRING(value);
+            if (IS_STRING(value)) return true;
+            if (IS_TUPLE(value)) {
+                ObjTuple* tuple = AS_TUPLE(value);
+                for (int i = 0; i < tuple->count; i++) {
+                    if (!value_is_hashable(tuple->elements[i])) return false;
+                }
+                return true;
+            }
+            return false;
     }
     return false;
 }
