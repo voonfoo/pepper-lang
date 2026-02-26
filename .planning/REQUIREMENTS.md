@@ -57,8 +57,8 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 - [x] **MATR-01**: User can create matrices with constructor syntax specifying rows and cols
 - [x] **MATR-02**: User can access elements with `m.get(row, col)` and set with `m.set(row, col, value)`
-- [ ] **MATR-03**: User can perform element-wise arithmetic (`+`, `-`, `*`) and matrix multiplication
-- [ ] **MATR-04**: User can transpose matrices and query dimensions with `m.rows()`, `m.cols()`
+- [x] **MATR-03**: User can perform element-wise arithmetic (`+`, `-`, `*`) and matrix multiplication
+- [x] **MATR-04**: User can transpose matrices and query dimensions with `m.rows()`, `m.cols()`
 - [x] **MATR-05**: Matrices store dense `float` values in flat row-major layout
 - [x] **MATR-06**: Matrices support `bark()` with formatted row/column output
 
@@ -159,8 +159,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | TUPL-06 | Phase 10 | Complete |
 | MATR-01 | Phase 11 | Complete |
 | MATR-02 | Phase 11 | Complete |
-| MATR-03 | Phase 11 | Pending |
-| MATR-04 | Phase 11 | Pending |
+| MATR-03 | Phase 11 | Complete |
+| MATR-04 | Phase 11 | Complete |
 | MATR-05 | Phase 11 | Complete |
 | MATR-06 | Phase 11 | Complete |
 | INHR-01 | Phase 12 | Pending |

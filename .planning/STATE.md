@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Language Completeness
 status: in-progress
-last_updated: "2026-02-26T04:57:42Z"
+last_updated: "2026-02-26T05:07:43.847Z"
 progress:
-  total_phases: 3
+  total_phases: 4
   completed_phases: 3
   total_plans: 12
-  completed_plans: 10
+  completed_plans: 11
 ---
 
 # Project State
@@ -23,18 +23,18 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 11 of 13 (Matrices)
-Plan: 1 of 3 in current phase (11-01 complete)
+Plan: 2 of 3 in current phase (11-02 complete)
 Status: Phase 11 In Progress
-Last activity: 2026-02-26 — Plan 11-01 completed (matrix foundations: ObjMatrix, constructor, methods, bark output)
+Last activity: 2026-02-26 — Plan 11-02 completed (matrix arithmetic, broadcasting, equality, transpose/dot/trace/determinant)
 
-Progress: [##░░░░░░░░] 22% (v1.1)
+Progress: [#########░] 92% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 10
+- Total plans completed: 11
 - Average duration: 8min
-- Total execution time: 83min
+- Total execution time: 88min
 
 **By Phase:**
 
@@ -43,7 +43,7 @@ Progress: [##░░░░░░░░] 22% (v1.1)
 | 08 | 4 | 28min | 7min |
 | 09 | 3 | 30min | 10min |
 | 10 | 2 | 15min | 8min |
-| 11 | 1 | 10min | 10min |
+| 11 | 2 | 15min | 8min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -56,6 +56,7 @@ Progress: [##░░░░░░░░] 22% (v1.1)
 - 10-01: 3min (2 tasks, 7 files)
 - 10-02: 12min (2 tasks, 5 files)
 - 11-01: 10min (2 tasks, 13 files)
+- 11-02: 5min (2 tasks, 3 files)
 
 *Updated after each plan completion*
 
@@ -91,6 +92,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 11]: Parser member() accepts keyword tokens as member names after dot (fixes m.set where 'set' is TOKEN_SET_TYPE)
 - [Phase 11]: ObjMatrix uses flat double* data (not Value*) -- no ref-counted elements, no obj_release handling needed
 - [Phase 11]: Bark matrix output uses two-pass column alignment with smart float display (whole numbers as int, fractional as %.2f)
+- [Phase 11]: Element-wise * for matrix*matrix (NOT matmul) -- matmul via .dot() method
+- [Phase 11]: Recursive cofactor expansion for determinant with 10x10 size cap
+- [Phase 11]: Int auto-coerces to double for scalar broadcasting (m * 3 works without 3.0)
 
 ### Pending Todos
 
@@ -103,5 +107,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 11-01-PLAN.md
+Stopped at: Completed 11-02-PLAN.md
 Resume file: None

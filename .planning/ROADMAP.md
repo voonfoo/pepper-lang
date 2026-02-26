@@ -146,6 +146,6 @@ Plans:
 | 8. Foundation Infrastructure + Default Parameters | v1.1 | 4/4 | Complete | 2026-02-26 |
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
-| 11. Matrices | 1/3 | In Progress|  | - |
+| 11. Matrices | 2/3 | In Progress|  | - |
 | 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |
