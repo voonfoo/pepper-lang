@@ -25,6 +25,7 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_ARRAY:    return "[?]";
         case TYPE_DICT:     return "dict";
         case TYPE_SET:      return "set";
+        case TYPE_TUPLE:    return "(?)";
         case TYPE_BREED:    return "<breed>";
         case TYPE_FUNCTION: return "fn(?)";
     }
@@ -72,6 +73,14 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
             }
             string_buffer_append_char(buf, ']');
             break;
+        case TYPE_TUPLE:
+            string_buffer_append_char(buf, '(');
+            for (int i = 0; i < type->tuple.count; i++) {
+                if (i > 0) string_buffer_append(buf, ", ", 2);
+                type_name_to_buffer(&type->tuple.element_types[i], buf);
+            }
+            string_buffer_append_char(buf, ')');
+            break;
         case TYPE_BREED:
             if (type->breed.name != NULL) {
                 string_buffer_append(buf, type->breed.name, type->breed.name_len);
@@ -103,8 +112,8 @@ const char* type_name_full(const PepperType* type) {
      * This allows two type_name_full calls in the same printf to work
      * because the pointers are independent static strings. */
     if (type->kind != TYPE_ARRAY && type->kind != TYPE_DICT &&
-        type->kind != TYPE_SET && type->kind != TYPE_BREED &&
-        type->kind != TYPE_FUNCTION) {
+        type->kind != TYPE_SET && type->kind != TYPE_TUPLE &&
+        type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION) {
         return type_name(type->kind);
     }
     static StringBuffer buf = {0};
@@ -131,6 +140,13 @@ bool types_equal(const PepperType* a, const PepperType* b) {
     }
     if (a->kind == TYPE_SET) {
         return types_equal(a->set.element_type, b->set.element_type);
+    }
+    if (a->kind == TYPE_TUPLE) {
+        if (a->tuple.count != b->tuple.count) return false;
+        for (int i = 0; i < a->tuple.count; i++) {
+            if (!types_equal(&a->tuple.element_types[i], &b->tuple.element_types[i])) return false;
+        }
+        return true;
     }
     if (a->kind == TYPE_BREED) {
         return a->breed.name_len == b->breed.name_len &&
@@ -309,9 +325,22 @@ static void type_error(Checker* c, ASTNode* node, const char* fmt, ...) {
 
 /* ---------- Hashability check ---------- */
 
-static bool is_hashable_type(PepperTypeKind kind) {
-    return kind == TYPE_INT || kind == TYPE_FLOAT ||
-           kind == TYPE_STR || kind == TYPE_BOOL;
+static bool is_hashable_type_full(const PepperType* type) {
+    switch (type->kind) {
+        case TYPE_INT:
+        case TYPE_FLOAT:
+        case TYPE_STR:
+        case TYPE_BOOL:
+            return true;
+        case TYPE_TUPLE:
+            /* Tuple is hashable if all elements are hashable */
+            for (int i = 0; i < type->tuple.count; i++) {
+                if (!is_hashable_type_full(&type->tuple.element_types[i])) return false;
+            }
+            return true;
+        default:
+            return false;
+    }
 }
 
 /* ---------- Type resolution from annotation ---------- */
@@ -320,6 +349,24 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
     if (type_ann == NULL) return TYPE_VOID_VAL;
 
     Token name = type_ann->type_ann.name;
+
+    /* Tuple type: (T1, T2, ..., TN) -- parser stores TOKEN_LEFT_PAREN as name type */
+    if (name.type == TOKEN_LEFT_PAREN) {
+        int param_count = type_ann->type_ann.fn_param_count;
+        ASTNode** param_nodes = type_ann->type_ann.fn_param_types;
+
+        PepperType* elem_types = arena_new(c->arena, PepperType, param_count);
+        for (int i = 0; i < param_count; i++) {
+            elem_types[i] = resolve_type(c, param_nodes[i]);
+            if (elem_types[i].kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        }
+
+        PepperType result;
+        result.kind = TYPE_TUPLE;
+        result.tuple.element_types = elem_types;
+        result.tuple.count = param_count;
+        return result;
+    }
 
     /* Array type: [T] -- parser stores TOKEN_LEFT_BRACKET as name type */
     if (name.type == TOKEN_LEFT_BRACKET) {
@@ -379,8 +426,8 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
         if (key_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
         /* Enforce hashable key type (DICT-07) */
-        if (!is_hashable_type(key_type.kind)) {
-            type_error(c, key_ann, "dict key type must be hashable (int, float, str, or bool), got %s",
+        if (!is_hashable_type_full(&key_type)) {
+            type_error(c, key_ann, "dict key type must be hashable (int, float, str, bool, or hashable tuple), got %s",
                        type_name_full(&key_type));
             return TYPE_ERROR_VAL;
         }
@@ -407,8 +454,8 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
         if (elem_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
         /* Enforce hashable element type (SET-06) */
-        if (!is_hashable_type(elem_type.kind)) {
-            type_error(c, elem_ann, "set element type must be hashable (int, float, str, or bool), got %s",
+        if (!is_hashable_type_full(&elem_type)) {
+            type_error(c, elem_ann, "set element type must be hashable (int, float, str, bool, or hashable tuple), got %s",
                        type_name_full(&elem_type));
             return TYPE_ERROR_VAL;
         }
@@ -707,9 +754,10 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                 (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
                  left_type.kind == TYPE_STR || left_type.kind == TYPE_BOOL))
                 return TYPE_BOOL_VAL;
-            /* Structural equality for dicts and sets */
+            /* Structural equality for dicts, sets, and tuples */
             if (left_type.kind == right_type.kind &&
-                (left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET))
+                (left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET ||
+                 left_type.kind == TYPE_TUPLE))
                 return TYPE_BOOL_VAL;
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
@@ -835,6 +883,11 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
         if (obj_type.kind == TYPE_ERROR || idx_type.kind == TYPE_ERROR ||
             val_type.kind == TYPE_ERROR) {
             return TYPE_VOID_VAL;
+        }
+
+        if (obj_type.kind == TYPE_TUPLE) {
+            type_error(c, node, "Ruh-roh! Tuples are immutable -- can't assign to tuple elements, pup!");
+            return TYPE_ERROR_VAL;
         }
 
         if (obj_type.kind == TYPE_ARRAY) {
@@ -1346,6 +1399,32 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (recv_type.kind == TYPE_TUPLE) {
+        /* length() -> int */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* elements() -> [?] (for for-each loop compatibility) */
+        if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "elements() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            /* Returns an array -- element type is heterogeneous at runtime */
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = NULL;
+            return result;
+        }
+        type_error(c, node, "tuple has no method '%.*s', pup! Available methods: length, elements",
+                   method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
     if (recv_type.kind == TYPE_BREED) {
         /* Breed instance method call */
         BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
@@ -1463,6 +1542,32 @@ static PepperType check_index_expr(Checker* c, ASTNode* node) {
             return *obj_type.dict.value_type;
         }
         return TYPE_ERROR_VAL;
+    }
+
+    if (obj_type.kind == TYPE_TUPLE) {
+        if (idx_type.kind != TYPE_INT) {
+            type_error(c, node, "tuple index must be int, got %s",
+                       type_name_full(&idx_type));
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Constant-only index access for type safety */
+        ASTNode* idx_node = node->index_expr.index;
+        if (idx_node->type != NODE_LITERAL || idx_node->literal.value.type != TOKEN_INT_LITERAL) {
+            type_error(c, node, "tuple index must be a constant integer, pup! Destructure with 'let (x, y) = t' for dynamic access.");
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Parse the integer value from the token */
+        int64_t idx = strtoll(idx_node->literal.value.start, NULL, 10);
+        if (idx < 0 || idx >= obj_type.tuple.count) {
+            type_error(c, node, "tuple index %d out of bounds (tuple has %d elements), pup!",
+                       (int)idx, obj_type.tuple.count);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Return the position-specific type */
+        return obj_type.tuple.element_types[idx];
     }
 
     type_error(c, node, "type '%s' is not indexable, pup!",
@@ -1997,6 +2102,105 @@ static PepperType check_fstring(Checker* c, ASTNode* node) {
     return TYPE_STR_VAL;
 }
 
+/* ---------- Tuple literal type checking ---------- */
+
+static PepperType check_tuple_literal(Checker* c, ASTNode* node, const PepperType* hint) {
+    int count = node->tuple_literal.element_count;
+
+    PepperType* elem_types = arena_new(c->arena, PepperType, count);
+
+    /* If we have a type hint (from let t: (int, str) = ...), validate against it */
+    PepperType* hint_elem_types = NULL;
+    int hint_count = 0;
+    if (hint != NULL && hint->kind == TYPE_TUPLE) {
+        hint_elem_types = hint->tuple.element_types;
+        hint_count = hint->tuple.count;
+        if (hint_count != count) {
+            type_error(c, node, "tuple literal has %d elements, expected %d from type annotation",
+                       count, hint_count);
+            return TYPE_ERROR_VAL;
+        }
+    }
+
+    for (int i = 0; i < count; i++) {
+        PepperType* elem_hint = (hint_elem_types != NULL && i < hint_count) ? &hint_elem_types[i] : NULL;
+        elem_types[i] = check_node(c, node->tuple_literal.elements[i], elem_hint);
+        if (elem_types[i].kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+        /* Validate against hint if present */
+        if (hint_elem_types != NULL && i < hint_count) {
+            if (!types_equal(&elem_types[i], &hint_elem_types[i])) {
+                type_error(c, node->tuple_literal.elements[i],
+                           "tuple element %d: expected %s, got %s",
+                           i, type_name_full(&hint_elem_types[i]),
+                           type_name_full(&elem_types[i]));
+                return TYPE_ERROR_VAL;
+            }
+        }
+    }
+
+    PepperType result;
+    result.kind = TYPE_TUPLE;
+    result.tuple.element_types = elem_types;
+    result.tuple.count = count;
+    return result;
+}
+
+/* ---------- Tuple destructuring type checking ---------- */
+
+static PepperType check_tuple_destructure(Checker* c, ASTNode* node) {
+    /* Type-check the initializer */
+    PepperType* init_hint = NULL;
+    PepperType hint_type;
+
+    /* If there's a type annotation, resolve it first for the hint */
+    if (node->tuple_destructure.type_ann != NULL) {
+        hint_type = resolve_type(c, node->tuple_destructure.type_ann);
+        if (hint_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        if (hint_type.kind != TYPE_TUPLE) {
+            type_error(c, node, "tuple destructuring requires a tuple type annotation, got %s",
+                       type_name_full(&hint_type));
+            return TYPE_ERROR_VAL;
+        }
+        init_hint = &hint_type;
+    }
+
+    PepperType init_type = check_node(c, node->tuple_destructure.initializer, init_hint);
+    if (init_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+
+    if (init_type.kind != TYPE_TUPLE) {
+        type_error(c, node, "cannot destructure non-tuple type %s",
+                   type_name_full(&init_type));
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Validate element count matches */
+    int name_count = node->tuple_destructure.name_count;
+    if (name_count != init_type.tuple.count) {
+        type_error(c, node, "tuple destructuring expects %d elements, got %d",
+                   init_type.tuple.count, name_count);
+        return TYPE_ERROR_VAL;
+    }
+
+    /* Bind each name to its corresponding tuple element type */
+    for (int i = 0; i < name_count; i++) {
+        Token name = node->tuple_destructure.names[i];
+        bool is_wildcard = (name.length == 1 && name.start[0] == '_');
+
+        if (!is_wildcard) {
+            /* Register the variable in the checker's local scope with its type */
+            Symbol* sym = arena_new(c->arena, Symbol, 1);
+            sym->type = init_type.tuple.element_types[i];
+            sym->is_mutable = node->tuple_destructure.is_mutable;
+            sym->decl_line = node->line;
+            sym->decl_column = node->column;
+            symtable_define(&c->symbols, name.start, name.length, sym);
+        }
+    }
+
+    return TYPE_VOID_VAL;
+}
+
 /* ---------- Array literal type checking ---------- */
 
 static PepperType check_array_literal(Checker* c, ASTNode* node,
@@ -2059,9 +2263,9 @@ static PepperType check_dict_literal(Checker* c, ASTNode* node, const PepperType
     if (first_key_type.kind == TYPE_ERROR || first_val_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
     /* Enforce hashable key type */
-    if (!is_hashable_type(first_key_type.kind)) {
+    if (!is_hashable_type_full(&first_key_type)) {
         type_error(c, node->dict_literal.keys[0],
-                   "dict keys must be hashable (int, float, str, or bool), got %s",
+                   "dict keys must be hashable (int, float, str, bool, or hashable tuple), got %s",
                    type_name_full(&first_key_type));
         return TYPE_ERROR_VAL;
     }
@@ -2128,9 +2332,9 @@ static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType*
     if (first_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
     /* Enforce hashable element type */
-    if (!is_hashable_type(first_type.kind)) {
+    if (!is_hashable_type_full(&first_type)) {
         type_error(c, node->set_literal.elements[0],
-                   "set elements must be hashable (int, float, str, or bool), got %s",
+                   "set elements must be hashable (int, float, str, bool, or hashable tuple), got %s",
                    type_name_full(&first_type));
         return TYPE_ERROR_VAL;
     }
@@ -2529,6 +2733,10 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
             return check_dict_literal(c, node, expected);
         case NODE_SET_LITERAL:
             return check_set_literal(c, node, expected);
+        case NODE_TUPLE_LITERAL:
+            return check_tuple_literal(c, node, expected);
+        case NODE_TUPLE_DESTRUCTURE:
+            return check_tuple_destructure(c, node);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:

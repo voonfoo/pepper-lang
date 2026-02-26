@@ -17,6 +17,7 @@ typedef enum PepperTypeKind {
     TYPE_ARRAY,     /* array type [T] -- element_type gives T */
     TYPE_DICT,      /* dict type dict[K, V] -- key_type and value_type */
     TYPE_SET,       /* set type set[T] -- element_type */
+    TYPE_TUPLE,     /* tuple type (int, str, bool) -- element_types gives per-position types */
     TYPE_BREED,     /* breed (user-defined struct type) */
     TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
 } PepperTypeKind;
@@ -28,6 +29,7 @@ struct PepperType {
         struct { PepperType* element_type; } array;  /* For TYPE_ARRAY */
         struct { PepperType* key_type; PepperType* value_type; } dict;  /* For TYPE_DICT */
         struct { PepperType* element_type; } set;   /* For TYPE_SET */
+        struct { PepperType* element_types; int count; } tuple;  /* For TYPE_TUPLE */
         struct { const char* name; int name_len; } breed; /* For TYPE_BREED */
         struct {
             PepperType* param_types;  /* Arena-allocated array */
