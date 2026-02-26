@@ -271,16 +271,49 @@ static void symtable_free(SymbolTable* st) {
 
 /* ---------- Internal: BreedInfo ---------- */
 
-typedef struct {
+typedef struct BreedInfo {
     const char* name;
     int name_len;
-    PepperType* field_types;   /* Arena-allocated array of field types */
-    const char** field_names;  /* Arena-allocated array of field name pointers */
-    int* field_name_lens;      /* Arena-allocated array of field name lengths */
-    int field_count;
+    PepperType* field_types;   /* MERGED: parent fields first, then child fields */
+    const char** field_names;  /* MERGED */
+    int* field_name_lens;      /* MERGED */
+    int field_count;           /* MERGED total */
+    int own_field_count;       /* child's own fields only */
+    struct BreedInfo* parent;  /* NULL if no parent */
     /* Methods are stored as FunctionSignature entries in the functions table
      * with prefix "BreedName.methodName" */
 } BreedInfo;
+
+/* Check if source type can be assigned to target type.
+ * For non-breed types, this is identical to types_equal.
+ * For breed types, walks the source breed's parent chain looking for target. */
+static bool types_assignable(const PepperType* target, const PepperType* source,
+                              const Table* breeds) {
+    /* Non-breed types: exact match required */
+    if (target->kind != TYPE_BREED || source->kind != TYPE_BREED) {
+        return types_equal(target, source);
+    }
+
+    /* Same breed name: trivially assignable */
+    if (types_equal(target, source)) return true;
+
+    /* Walk source's parent chain looking for target breed name */
+    const char* target_name = target->breed.name;
+    int target_name_len = target->breed.name_len;
+
+    BreedInfo* bi = (BreedInfo*)table_get((Table*)breeds, source->breed.name, source->breed.name_len);
+    if (bi == NULL) return false;
+
+    BreedInfo* cursor = bi->parent;
+    while (cursor != NULL) {
+        if (cursor->name_len == target_name_len &&
+            memcmp(cursor->name, target_name, (size_t)target_name_len) == 0) {
+            return true;
+        }
+        cursor = cursor->parent;
+    }
+    return false;
+}
 
 /* ---------- Internal: Checker state ---------- */
 
@@ -299,6 +332,9 @@ typedef struct {
     bool in_method;            /* true when checking a breed method */
     const char* current_breed; /* breed name if in_method is true */
     int current_breed_len;
+    bool in_override;          /* true when checking an overriding trick (for super validation) */
+    const char* current_override_parent_breed;  /* parent breed name for super resolution */
+    int current_override_parent_breed_len;
     int loop_depth;            /* 0 = not in loop, >0 = nested loop depth */
 } Checker;
 
@@ -677,6 +713,28 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
         return result;
     }
 
+    /* "super" is valid only inside overriding breed methods, and only as super.method() */
+    if (name.type == TOKEN_SUPER ||
+        (name.length == 5 && memcmp(name.start, "super", 5) == 0)) {
+        /* super as a standalone identifier is handled by check_call for super.method().
+         * If we reach here, it means super is used outside a call context.
+         * Return the parent breed type for member access patterns. */
+        if (!c->in_method) {
+            type_error(c, node, "'super' can only be used inside a breed trick, pup!");
+            return TYPE_ERROR_VAL;
+        }
+        if (!c->in_override) {
+            type_error(c, node, "'super' can only be used inside an overriding trick, pup!");
+            return TYPE_ERROR_VAL;
+        }
+        /* Return the parent breed type so super.method() resolves properly */
+        PepperType result;
+        result.kind = TYPE_BREED;
+        result.breed.name = c->current_override_parent_breed;
+        result.breed.name_len = c->current_override_parent_breed_len;
+        return result;
+    }
+
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
     if (sym == NULL) {
         type_error(c, node, "undefined variable '%.*s'", name.length, name.start);
@@ -855,7 +913,7 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
         PepperType init_type = check_node(c, node->var_decl.initializer, &var_type);
 
         if (var_type.kind != TYPE_ERROR && init_type.kind != TYPE_ERROR &&
-            !types_equal(&var_type, &init_type)) {
+            !types_assignable(&var_type, &init_type, &c->breeds)) {
             type_error(c, node, "type error: expected %s, got %s",
                        type_name_full(&var_type), type_name_full(&init_type));
             return TYPE_ERROR_VAL;
@@ -1021,7 +1079,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     /* Check the assigned value's type matches the variable's type */
     PepperType value_type = check_node(c, node->assign.value, NULL);
     if (value_type.kind != TYPE_ERROR && sym->type.kind != TYPE_ERROR &&
-        !types_equal(&value_type, &sym->type)) {
+        !types_assignable(&sym->type, &value_type, &c->breeds)) {
         type_error(c, node, "type error: expected %s, got %s",
                    type_name_full(&sym->type), type_name_full(&value_type));
     }
@@ -1618,7 +1676,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             if (arg_type.kind != TYPE_ERROR &&
                 sig->param_types != NULL &&
                 sig->param_types[i].kind != TYPE_ERROR &&
-                !types_equal(&arg_type, &sig->param_types[i])) {
+                !types_assignable(&sig->param_types[i], &arg_type, &c->breeds)) {
                 type_error(c, node->call.args[i],
                            "argument %d of '%.*s.%.*s': expected %s, got %s",
                            i + 1, bi->name_len, bi->name,
@@ -1765,6 +1823,63 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    /* Super call: super.method(args) */
+    if (callee->type == NODE_MEMBER &&
+        callee->member.object->type == NODE_IDENTIFIER &&
+        callee->member.object->identifier.name.length == 5 &&
+        memcmp(callee->member.object->identifier.name.start, "super", 5) == 0) {
+
+        if (!c->in_method) {
+            type_error(c, node, "'super' can only be used inside a breed trick, pup!");
+            return TYPE_ERROR_VAL;
+        }
+        if (!c->in_override) {
+            type_error(c, node, "'super' can only be used inside an overriding trick, pup!");
+            return TYPE_ERROR_VAL;
+        }
+
+        Token method_name = callee->member.name;
+
+        /* Look up method in direct parent */
+        int pkey_len = c->current_override_parent_breed_len + 1 + method_name.length;
+        char* pkey = arena_alloc(c->arena, (size_t)(pkey_len + 1), 1);
+        memcpy(pkey, c->current_override_parent_breed, (size_t)c->current_override_parent_breed_len);
+        pkey[c->current_override_parent_breed_len] = '.';
+        memcpy(pkey + c->current_override_parent_breed_len + 1, method_name.start, (size_t)method_name.length);
+        pkey[pkey_len] = '\0';
+
+        FunctionSignature* sig = (FunctionSignature*)table_get(&c->functions, pkey, pkey_len);
+        if (sig == NULL) {
+            type_error(c, node, "parent breed '%.*s' has no trick '%.*s', pup!",
+                       c->current_override_parent_breed_len, c->current_override_parent_breed,
+                       method_name.length, method_name.start);
+            return TYPE_ERROR_VAL;
+        }
+
+        /* Check arguments match parent signature */
+        int arg_count = node->call.arg_count;
+        if (arg_count != sig->param_count) {
+            type_error(c, node, "super.%.*s() expects %d arguments, got %d, pup!",
+                       method_name.length, method_name.start,
+                       sig->param_count, arg_count);
+            return TYPE_ERROR_VAL;
+        }
+        for (int i = 0; i < arg_count; i++) {
+            PepperType arg_type = check_node(c, node->call.args[i], NULL);
+            if (arg_type.kind != TYPE_ERROR &&
+                !types_assignable(&sig->param_types[i], &arg_type, &c->breeds)) {
+                type_error(c, node->call.args[i],
+                           "super.%.*s() argument %d: expected %s, got %s, pup!",
+                           method_name.length, method_name.start,
+                           i + 1,
+                           type_name_full(&sig->param_types[i]),
+                           type_name_full(&arg_type));
+            }
+        }
+
+        return sig->return_type;
+    }
+
     /* If callee is NODE_MEMBER, this is a method call */
     if (callee->type == NODE_MEMBER) {
         return check_method_call(c, node);
@@ -1822,7 +1937,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
                 PepperType arg_type = check_node(c, node->call.args[i], &bi->field_types[field_idx]);
                 if (arg_type.kind != TYPE_ERROR &&
                     bi->field_types[field_idx].kind != TYPE_ERROR &&
-                    !types_equal(&arg_type, &bi->field_types[field_idx])) {
+                    !types_assignable(&bi->field_types[field_idx], &arg_type, &c->breeds)) {
                     type_error(c, node->call.args[i],
                                "field '%.*s': expected %s, got %s",
                                arg_name.length, arg_name.start,
@@ -1836,7 +1951,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
                 PepperType arg_type = check_node(c, node->call.args[i], &bi->field_types[i]);
                 if (arg_type.kind != TYPE_ERROR &&
                     bi->field_types[i].kind != TYPE_ERROR &&
-                    !types_equal(&arg_type, &bi->field_types[i])) {
+                    !types_assignable(&bi->field_types[i], &arg_type, &c->breeds)) {
                     type_error(c, node->call.args[i],
                                "field '%.*s': expected %s, got %s",
                                bi->field_name_lens[i], bi->field_names[i],
@@ -1927,7 +2042,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
                 }
                 if (ft->function.param_types != NULL &&
                     ft->function.param_types[i].kind != TYPE_ERROR &&
-                    !types_equal(&arg_type, &ft->function.param_types[i])) {
+                    !types_assignable(&ft->function.param_types[i], &arg_type, &c->breeds)) {
                     type_error(c, node->call.args[i],
                                "argument %d of '%.*s': expected %s, got %s",
                                i + 1, fn_name_len, fn_name,
@@ -1987,7 +2102,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             continue;
         }
         if (sig->param_types[i].kind != TYPE_ERROR &&
-            !types_equal(&arg_type, &sig->param_types[i])) {
+            !types_assignable(&sig->param_types[i], &arg_type, &c->breeds)) {
             type_error(c, node->call.args[i],
                        "argument %d of '%.*s': expected %s, got %s",
                        i + 1, fn_name_len, fn_name,
@@ -2637,25 +2752,94 @@ static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType*
 static void register_breed(Checker* c, ASTNode* node) {
     Token name = node->breed_def.name;
 
-    /* Count fields and methods */
-    int field_count = 0;
-    for (int i = 0; i < node->breed_def.member_count; i++) {
-        ASTNode* member = node->breed_def.members[i];
-        if (member->type == NODE_PARAM) {
-            field_count++;
+    /* Resolve parent breed if extends is present */
+    BreedInfo* parent_bi = NULL;
+    if (node->breed_def.has_parent) {
+        Token parent_name = node->breed_def.parent_name;
+        parent_bi = (BreedInfo*)table_get(&c->breeds, parent_name.start, parent_name.length);
+
+        if (parent_bi == NULL) {
+            /* Parent breed not found -- produce helpful error */
+            type_error(c, node, "breed '%.*s' extends unknown breed '%.*s'",
+                       name.length, name.start,
+                       parent_name.length, parent_name.start);
+        }
+
+        /* Cycle detection: walk parent chain looking for self */
+        if (parent_bi != NULL) {
+            BreedInfo* cursor = parent_bi;
+            bool cycle = false;
+            while (cursor != NULL) {
+                if (cursor->name_len == name.length &&
+                    memcmp(cursor->name, name.start, (size_t)name.length) == 0) {
+                    cycle = true;
+                    break;
+                }
+                cursor = cursor->parent;
+            }
+            if (cycle) {
+                type_error(c, node, "inheritance cycle detected: '%.*s' -> '%.*s' -> ... -> '%.*s'",
+                           name.length, name.start,
+                           parent_name.length, parent_name.start,
+                           name.length, name.start);
+                parent_bi = NULL; /* Prevent further parent-related processing */
+            }
         }
     }
 
-    /* Build BreedInfo */
+    /* Count child's own fields */
+    int own_field_count = 0;
+    for (int i = 0; i < node->breed_def.member_count; i++) {
+        ASTNode* member = node->breed_def.members[i];
+        if (member->type == NODE_PARAM) {
+            own_field_count++;
+        }
+    }
+
+    /* Check for field shadowing: child fields must not duplicate parent field names */
+    if (parent_bi != NULL) {
+        for (int i = 0; i < node->breed_def.member_count; i++) {
+            ASTNode* member = node->breed_def.members[i];
+            if (member->type != NODE_PARAM) continue;
+            Token field_name = member->param.name;
+            for (int j = 0; j < parent_bi->field_count; j++) {
+                if (parent_bi->field_name_lens[j] == field_name.length &&
+                    memcmp(parent_bi->field_names[j], field_name.start, (size_t)field_name.length) == 0) {
+                    type_error(c, member,
+                               "field '%.*s' in breed '%.*s' shadows field from parent breed '%.*s' -- field shadowing is not allowed",
+                               field_name.length, field_name.start,
+                               name.length, name.start,
+                               parent_bi->name_len, parent_bi->name);
+                }
+            }
+        }
+    }
+
+    /* Compute merged field count */
+    int parent_field_count = (parent_bi != NULL) ? parent_bi->field_count : 0;
+    int total_field_count = parent_field_count + own_field_count;
+
+    /* Build merged arrays: parent fields first, then child fields */
     BreedInfo* bi = arena_new(c->arena, BreedInfo, 1);
     bi->name = name.start;
     bi->name_len = name.length;
-    bi->field_count = field_count;
-    bi->field_types = field_count > 0 ? arena_new(c->arena, PepperType, field_count) : NULL;
-    bi->field_names = field_count > 0 ? arena_new(c->arena, const char*, field_count) : NULL;
-    bi->field_name_lens = field_count > 0 ? arena_new(c->arena, int, field_count) : NULL;
+    bi->field_count = total_field_count;
+    bi->own_field_count = own_field_count;
+    bi->parent = parent_bi;
 
-    int fi = 0;
+    bi->field_types = total_field_count > 0 ? arena_new(c->arena, PepperType, total_field_count) : NULL;
+    bi->field_names = total_field_count > 0 ? arena_new(c->arena, const char*, total_field_count) : NULL;
+    bi->field_name_lens = total_field_count > 0 ? arena_new(c->arena, int, total_field_count) : NULL;
+
+    /* Copy parent fields first */
+    for (int i = 0; i < parent_field_count; i++) {
+        bi->field_types[i] = parent_bi->field_types[i];
+        bi->field_names[i] = parent_bi->field_names[i];
+        bi->field_name_lens[i] = parent_bi->field_name_lens[i];
+    }
+
+    /* Then child's own fields */
+    int fi = parent_field_count;
     for (int i = 0; i < node->breed_def.member_count; i++) {
         ASTNode* member = node->breed_def.members[i];
         if (member->type == NODE_PARAM) {
@@ -2691,8 +2875,8 @@ static void register_breed(Checker* c, ASTNode* node) {
             if (param_count > 0) {
                 param_types = arena_new(c->arena, PepperType, param_count);
                 for (int j = 0; j < param_count; j++) {
-                    ASTNode* param = member->fn_def.params[j];
-                    param_types[j] = resolve_type(c, param->param.type_ann);
+                    ASTNode* param_node = member->fn_def.params[j];
+                    param_types[j] = resolve_type(c, param_node->param.type_ann);
                 }
             }
 
@@ -2723,12 +2907,57 @@ static void register_breed(Checker* c, ASTNode* node) {
             table_set(&c->functions, key, key_len, sig);
         }
     }
+
+    /* Copy parent method signatures for inherited (non-overridden) methods.
+     * Walk the full ancestor chain to get ALL inherited methods. */
+    if (parent_bi != NULL) {
+        BreedInfo* ancestor = parent_bi;
+        while (ancestor != NULL) {
+            /* Iterate the functions table looking for "AncestorName.methodName" keys */
+            for (int i = 0; i < c->functions.capacity; i++) {
+                Entry* entry = &c->functions.entries[i];
+                if (!entry->is_occupied || entry->is_tombstone) continue;
+
+                /* Check if key starts with "AncestorName." */
+                if (entry->key_length > ancestor->name_len + 1 &&
+                    memcmp(entry->key, ancestor->name, (size_t)ancestor->name_len) == 0 &&
+                    entry->key[ancestor->name_len] == '.') {
+
+                    /* Extract method name (part after the dot) */
+                    const char* method_part = entry->key + ancestor->name_len + 1;
+                    int method_part_len = entry->key_length - ancestor->name_len - 1;
+
+                    /* Build child key: "ChildName.methodName" */
+                    int child_key_len = name.length + 1 + method_part_len;
+                    char* child_key = arena_alloc(c->arena, (size_t)(child_key_len + 1), 1);
+                    memcpy(child_key, name.start, (size_t)name.length);
+                    child_key[name.length] = '.';
+                    memcpy(child_key + name.length + 1, method_part, (size_t)method_part_len);
+                    child_key[child_key_len] = '\0';
+
+                    /* Only copy if child doesn't already have this method */
+                    if (table_get(&c->functions, child_key, child_key_len) == NULL) {
+                        FunctionSignature* parent_sig = (FunctionSignature*)entry->value;
+                        /* Create a copy with the child's key */
+                        FunctionSignature* child_sig = arena_new(c->arena, FunctionSignature, 1);
+                        *child_sig = *parent_sig; /* shallow copy */
+                        child_sig->name = child_key;
+                        child_sig->name_len = child_key_len;
+                        table_set(&c->functions, child_key, child_key_len, child_sig);
+                    }
+                }
+            }
+
+            ancestor = ancestor->parent;
+        }
+    }
 }
 
 /* ---------- Breed definition type checking (Pass 2) ---------- */
 
 static PepperType check_breed_def(Checker* c, ASTNode* node) {
     Token name = node->breed_def.name;
+    BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, name.start, name.length);
 
     /* Check method bodies */
     for (int i = 0; i < node->breed_def.member_count; i++) {
@@ -2740,6 +2969,115 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
             bool saved_in_method = c->in_method;
             const char* saved_breed = c->current_breed;
             int saved_breed_len = c->current_breed_len;
+            bool saved_in_override = c->in_override;
+            const char* saved_override_parent = c->current_override_parent_breed;
+            int saved_override_parent_len = c->current_override_parent_breed_len;
+
+            /* --- Override validation --- */
+            bool is_override = member->fn_def.is_override;
+
+            if (is_override) {
+                if (!node->breed_def.has_parent || bi == NULL || bi->parent == NULL) {
+                    type_error(c, member,
+                               "'override' on trick '%.*s' but breed '%.*s' has no parent breed",
+                               member->fn_def.name.length, member->fn_def.name.start,
+                               name.length, name.start);
+                } else {
+                    /* Find the parent method being overridden -- walk parent chain */
+                    FunctionSignature* parent_sig = NULL;
+                    BreedInfo* search = bi->parent;
+                    const char* found_breed_name = NULL;
+                    int found_breed_name_len = 0;
+                    while (search != NULL) {
+                        int pkey_len = search->name_len + 1 + member->fn_def.name.length;
+                        char* pkey = arena_alloc(c->arena, (size_t)(pkey_len + 1), 1);
+                        memcpy(pkey, search->name, (size_t)search->name_len);
+                        pkey[search->name_len] = '.';
+                        memcpy(pkey + search->name_len + 1, member->fn_def.name.start,
+                               (size_t)member->fn_def.name.length);
+                        pkey[pkey_len] = '\0';
+                        parent_sig = (FunctionSignature*)table_get(&c->functions, pkey, pkey_len);
+                        if (parent_sig != NULL) {
+                            found_breed_name = search->name;
+                            found_breed_name_len = search->name_len;
+                            break;
+                        }
+                        search = search->parent;
+                    }
+
+                    if (parent_sig == NULL) {
+                        type_error(c, member,
+                                   "'override trick %.*s' but no parent breed defines a trick with that name",
+                                   member->fn_def.name.length, member->fn_def.name.start);
+                    } else {
+                        /* Validate signature match: exact parameter types and return type */
+                        int child_param_count = member->fn_def.param_count;
+                        if (child_param_count != parent_sig->param_count) {
+                            type_error(c, member,
+                                       "override trick '%.*s' has %d parameters, but parent '%.*s' version has %d",
+                                       member->fn_def.name.length, member->fn_def.name.start,
+                                       child_param_count,
+                                       found_breed_name_len, found_breed_name,
+                                       parent_sig->param_count);
+                        } else {
+                            for (int j = 0; j < child_param_count; j++) {
+                                PepperType child_ptype = resolve_type(c, member->fn_def.params[j]->param.type_ann);
+                                if (!types_equal(&child_ptype, &parent_sig->param_types[j])) {
+                                    type_error(c, member->fn_def.params[j],
+                                               "override parameter %d type mismatch: expected %s (from parent '%.*s'), got %s",
+                                               j + 1,
+                                               type_name_full(&parent_sig->param_types[j]),
+                                               found_breed_name_len, found_breed_name,
+                                               type_name_full(&child_ptype));
+                                }
+                            }
+                        }
+                        PepperType child_return = resolve_type(c, member->fn_def.return_type);
+                        if (!types_equal(&child_return, &parent_sig->return_type)) {
+                            type_error(c, member,
+                                       "override trick '%.*s' return type mismatch: expected %s (from parent '%.*s'), got %s",
+                                       member->fn_def.name.length, member->fn_def.name.start,
+                                       type_name_full(&parent_sig->return_type),
+                                       found_breed_name_len, found_breed_name,
+                                       type_name_full(&child_return));
+                        }
+                    }
+                }
+            } else {
+                /* Non-override trick -- check it doesn't accidentally shadow a parent method */
+                if (node->breed_def.has_parent && bi != NULL && bi->parent != NULL) {
+                    BreedInfo* search = bi->parent;
+                    while (search != NULL) {
+                        int pkey_len = search->name_len + 1 + member->fn_def.name.length;
+                        char* pkey = arena_alloc(c->arena, (size_t)(pkey_len + 1), 1);
+                        memcpy(pkey, search->name, (size_t)search->name_len);
+                        pkey[search->name_len] = '.';
+                        memcpy(pkey + search->name_len + 1, member->fn_def.name.start,
+                               (size_t)member->fn_def.name.length);
+                        pkey[pkey_len] = '\0';
+                        FunctionSignature* psig = (FunctionSignature*)table_get(&c->functions, pkey, pkey_len);
+                        if (psig != NULL) {
+                            type_error(c, member,
+                                       "trick '%.*s' in breed '%.*s' has the same name as a trick in parent breed '%.*s' -- use 'override trick' to override it",
+                                       member->fn_def.name.length, member->fn_def.name.start,
+                                       name.length, name.start,
+                                       search->name_len, search->name);
+                            break;
+                        }
+                        search = search->parent;
+                    }
+                }
+            }
+
+            /* Set override context for super validation */
+            c->in_override = is_override;
+            if (is_override && bi != NULL && bi->parent != NULL) {
+                c->current_override_parent_breed = bi->parent->name;
+                c->current_override_parent_breed_len = bi->parent->name_len;
+            } else {
+                c->current_override_parent_breed = NULL;
+                c->current_override_parent_breed_len = 0;
+            }
 
             /* Set method context */
             c->in_function = true;
@@ -2806,6 +3144,9 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
             c->in_method = saved_in_method;
             c->current_breed = saved_breed;
             c->current_breed_len = saved_breed_len;
+            c->in_override = saved_in_override;
+            c->current_override_parent_breed = saved_override_parent;
+            c->current_override_parent_breed_len = saved_override_parent_len;
         }
         /* NODE_PARAM fields don't need Pass 2 checking beyond what register_breed did */
     }
@@ -3030,6 +3371,9 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     c.in_method = false;
     c.current_breed = NULL;
     c.current_breed_len = 0;
+    c.in_override = false;
+    c.current_override_parent_breed = NULL;
+    c.current_override_parent_breed_len = 0;
     c.loop_depth = 0;
 
     symtable_init(&c.symbols);
