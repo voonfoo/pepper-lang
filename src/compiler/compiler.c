@@ -126,29 +126,32 @@ static void emit_node(Compiler* c, ASTNode* node);
 
 /* ---------- Escape sequence processing ---------- */
 
-/* Encode a Unicode codepoint as UTF-8 into buf. Returns number of bytes written. */
+/* Encode a Unicode codepoint as UTF-8 into buf. Returns number of bytes written.
+ * Uses unsigned char intermediary to avoid MSVC C4310 (signed truncation). */
 static int encode_utf8(uint32_t codepoint, char* buf) {
     if (codepoint <= 0x7F) {
-        buf[0] = (char)codepoint;
+        buf[0] = (char)(unsigned char)codepoint;
         return 1;
     } else if (codepoint <= 0x7FF) {
-        buf[0] = (char)(0xC0 | (codepoint >> 6));
-        buf[1] = (char)(0x80 | (codepoint & 0x3F));
+        buf[0] = (char)(unsigned char)(0xC0 | (codepoint >> 6));
+        buf[1] = (char)(unsigned char)(0x80 | (codepoint & 0x3F));
         return 2;
     } else if (codepoint <= 0xFFFF) {
-        buf[0] = (char)(0xE0 | (codepoint >> 12));
-        buf[1] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
-        buf[2] = (char)(0x80 | (codepoint & 0x3F));
+        buf[0] = (char)(unsigned char)(0xE0 | (codepoint >> 12));
+        buf[1] = (char)(unsigned char)(0x80 | ((codepoint >> 6) & 0x3F));
+        buf[2] = (char)(unsigned char)(0x80 | (codepoint & 0x3F));
         return 3;
     } else if (codepoint <= 0x10FFFF) {
-        buf[0] = (char)(0xF0 | (codepoint >> 18));
-        buf[1] = (char)(0x80 | ((codepoint >> 12) & 0x3F));
-        buf[2] = (char)(0x80 | ((codepoint >> 6) & 0x3F));
-        buf[3] = (char)(0x80 | (codepoint & 0x3F));
+        buf[0] = (char)(unsigned char)(0xF0 | (codepoint >> 18));
+        buf[1] = (char)(unsigned char)(0x80 | ((codepoint >> 12) & 0x3F));
+        buf[2] = (char)(unsigned char)(0x80 | ((codepoint >> 6) & 0x3F));
+        buf[3] = (char)(unsigned char)(0x80 | (codepoint & 0x3F));
         return 4;
     }
     /* Invalid codepoint — use replacement character U+FFFD */
-    buf[0] = (char)0xEF; buf[1] = (char)0xBF; buf[2] = (char)0xBD;
+    buf[0] = (char)(unsigned char)0xEF;
+    buf[1] = (char)(unsigned char)0xBF;
+    buf[2] = (char)(unsigned char)0xBD;
     return 3;
 }
 
