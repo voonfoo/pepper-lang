@@ -3,6 +3,7 @@
 #include "common/memory.h"
 #include "common/strings.h"
 #include "common/arena.h"
+#include "common/file_utils.h"
 #include "diagnostic/diagnostic.h"
 #include "parser/parser.h"
 #include "checker/checker.h"
@@ -28,6 +29,14 @@ static bool vm_is_stdlib_module(const char* name);
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
                                         const char* module_path_raw,
                                         const char** names, int name_count);
+
+/* --- Argument count check macro --- */
+
+#define CHECK_ARGS(vm, name, arg_count, expected) \
+    if ((arg_count) != (expected)) { \
+        runtime_error(vm, name "() takes exactly %d argument(s), pup!", (expected)); \
+        return INTERPRET_RUNTIME_ERROR; \
+    }
 
 /* --- Stack operations --- */
 
@@ -166,10 +175,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
 
     /* contains(substr) -> bool */
     if (method_name == vm->str_contains) {
-        if (arg_count != 1) {
-            runtime_error(vm, "contains() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "contains", arg_count, 1);
         Value arg = peek(vm, 0);
         if (!IS_STRING(arg)) {
             runtime_error(vm, "contains() argument must be a string, pup!");
@@ -184,10 +190,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
 
     /* slice(start, end) -> str */
     if (method_name == vm->str_slice) {
-        if (arg_count != 2) {
-            runtime_error(vm, "slice() takes exactly 2 arguments, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "slice", arg_count, 2);
         Value end_val = peek(vm, 0);
         Value start_val = peek(vm, 1);
         if (!IS_INT(start_val) || !IS_INT(end_val)) {
@@ -218,10 +221,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
 
     /* split(delim) -> [str] */
     if (method_name == vm->str_split) {
-        if (arg_count != 1) {
-            runtime_error(vm, "split() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "split", arg_count, 1);
         Value arg = peek(vm, 0);
         if (!IS_STRING(arg)) {
             runtime_error(vm, "split() argument must be a string, pup!");
@@ -285,10 +285,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
 
     /* push(val) -> void (returns the array for stack consistency) */
     if (method_name == vm->str_push) {
-        if (arg_count != 1) {
-            runtime_error(vm, "push() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "push", arg_count, 1);
         Value val = vm->stack_top[-1];
         ARRAY_PUSH(arr->elements, Value, val);
         vm->stack_top--;
@@ -314,10 +311,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
 
     /* join(delim) -> str */
     if (method_name == vm->str_join) {
-        if (arg_count != 1) {
-            runtime_error(vm, "join() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "join", arg_count, 1);
         Value delim_val = peek(vm, 0);
         if (!IS_STRING(delim_val)) {
             runtime_error(vm, "join() argument must be a string, pup!");
@@ -382,10 +376,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
 
     /* has(key) -> bool */
     if (method_name == vm->str_has) {
-        if (arg_count != 1) {
-            runtime_error(vm, "has() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "has", arg_count, 1);
         Value key = peek(vm, 0);
         bool found = value_table_get(&dict->table, key, NULL);
         vm->stack_top -= arg_count + 1;
@@ -395,10 +386,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
 
     /* get(key, default) -> V */
     if (method_name == vm->str_get) {
-        if (arg_count != 2) {
-            runtime_error(vm, "get() takes exactly 2 arguments, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "get", arg_count, 2);
         Value key = peek(vm, 1);
         Value default_val = peek(vm, 0);
         Value found_val;
@@ -410,10 +398,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
 
     /* remove(key) -> void (silent no-op on missing key) */
     if (method_name == vm->str_remove) {
-        if (arg_count != 1) {
-            runtime_error(vm, "remove() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "remove", arg_count, 1);
         Value key = peek(vm, 0);
         Value old_val;
         bool found = value_table_get(&dict->table, key, &old_val);
@@ -479,10 +464,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
 
     /* merge(other) -> dict[K, V] */
     if (method_name == vm->str_merge) {
-        if (arg_count != 1) {
-            runtime_error(vm, "merge() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "merge", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_DICT(other_val)) {
             runtime_error(vm, "merge() argument must be a dict, pup!");
@@ -536,10 +518,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* add(value) -> void */
     if (method_name == vm->str_add) {
-        if (arg_count != 1) {
-            runtime_error(vm, "add() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "add", arg_count, 1);
         Value elem = peek(vm, 0);
         bool is_new = value_table_set(&set->table, elem, BOOL_VAL(true));
         if (is_new) {
@@ -552,10 +531,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* remove(value) -> void (silent no-op on missing) */
     if (method_name == vm->str_remove) {
-        if (arg_count != 1) {
-            runtime_error(vm, "remove() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "remove", arg_count, 1);
         Value elem = peek(vm, 0);
         bool found = value_table_delete(&set->table, elem);
         if (found) {
@@ -568,10 +544,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* has(value) -> bool */
     if (method_name == vm->str_has) {
-        if (arg_count != 1) {
-            runtime_error(vm, "has() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "has", arg_count, 1);
         Value elem = peek(vm, 0);
         bool found = value_table_get(&set->table, elem, NULL);
         vm->stack_top -= arg_count + 1;
@@ -593,10 +566,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* union(other) -> set[T] */
     if (method_name->length == 5 && memcmp(method_name->chars, "union", 5) == 0) {
-        if (arg_count != 1) {
-            runtime_error(vm, "union() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "union", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
             runtime_error(vm, "union() argument must be a set, pup!");
@@ -631,10 +601,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* intersect(other) -> set[T] */
     if (method_name->length == 9 && memcmp(method_name->chars, "intersect", 9) == 0) {
-        if (arg_count != 1) {
-            runtime_error(vm, "intersect() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "intersect", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
             runtime_error(vm, "intersect() argument must be a set, pup!");
@@ -661,10 +628,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
 
     /* diff(other) -> set[T] */
     if (method_name->length == 4 && memcmp(method_name->chars, "diff", 4) == 0) {
-        if (arg_count != 1) {
-            runtime_error(vm, "diff() takes exactly 1 argument, pup!");
-            return INTERPRET_RUNTIME_ERROR;
-        }
+        CHECK_ARGS(vm, "diff", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
             runtime_error(vm, "diff() argument must be a set, pup!");
@@ -1015,6 +979,47 @@ static void close_upvalues(VM* vm, Value* last) {
     }
 }
 
+/* --- Matrix arithmetic helpers --- */
+
+/* Element-wise binary operation on two matrices of the same dimensions. */
+static ObjMatrix* matrix_matrix_op(ObjMatrix* a, ObjMatrix* b, char op) {
+    ObjMatrix* r = new_matrix(a->rows, a->cols, 0.0);
+    int n = a->rows * a->cols;
+    switch (op) {
+        case '+': for (int i = 0; i < n; i++) r->data[i] = a->data[i] + b->data[i]; break;
+        case '-': for (int i = 0; i < n; i++) r->data[i] = a->data[i] - b->data[i]; break;
+        case '*': for (int i = 0; i < n; i++) r->data[i] = a->data[i] * b->data[i]; break;
+        default: break;
+    }
+    return r;
+}
+
+/* Scalar broadcast operation on a matrix. If scalar_left is true, op is scalar OP matrix. */
+static ObjMatrix* matrix_scalar_op(ObjMatrix* m, double scalar, bool scalar_left, char op) {
+    ObjMatrix* r = new_matrix(m->rows, m->cols, 0.0);
+    int n = m->rows * m->cols;
+    switch (op) {
+        case '+': for (int i = 0; i < n; i++) r->data[i] = m->data[i] + scalar; break;
+        case '-':
+            if (scalar_left) {
+                for (int i = 0; i < n; i++) r->data[i] = scalar - m->data[i];
+            } else {
+                for (int i = 0; i < n; i++) r->data[i] = m->data[i] - scalar;
+            }
+            break;
+        case '*': for (int i = 0; i < n; i++) r->data[i] = m->data[i] * scalar; break;
+        default: break;
+    }
+    return r;
+}
+
+/* Extract a double from a numeric Value (int or float). Returns false if not numeric. */
+static bool value_as_double(Value v, double* out) {
+    if (IS_FLOAT(v)) { *out = AS_FLOAT(v); return true; }
+    if (IS_INT(v))   { *out = (double)AS_INT(v); return true; }
+    return false;
+}
+
 /* --- The main execution loop --- */
 
 static InterpretResult run(VM* vm) {
@@ -1189,51 +1194,16 @@ static void* dispatch_table[] = {
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) {
-                        r->data[i] = ma->data[i] + mb->data[i];
-                    }
-                    PUSH(OBJ_VAL(r));
+                    PUSH(OBJ_VAL(matrix_matrix_op(ma, mb, '+')));
                 }
-                /* Matrix + float (scalar broadcast) */
-                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double scalar = AS_FLOAT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) {
-                        r->data[i] = ma->data[i] + scalar;
-                    }
-                    PUSH(OBJ_VAL(r));
+                /* Matrix +/- scalar or scalar +/- Matrix */
+                else if (IS_MATRIX(a) && (IS_FLOAT(b) || IS_INT(b))) {
+                    double s; value_as_double(b, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(a), s, false, '+')));
                 }
-                /* float + Matrix (scalar broadcast) */
-                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double scalar = AS_FLOAT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) {
-                        r->data[i] = scalar + mb->data[i];
-                    }
-                    PUSH(OBJ_VAL(r));
-                }
-                /* Matrix + int (auto-coerce int to float) */
-                else if (IS_MATRIX(a) && IS_INT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double scalar = (double)AS_INT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) {
-                        r->data[i] = ma->data[i] + scalar;
-                    }
-                    PUSH(OBJ_VAL(r));
-                }
-                /* int + Matrix (auto-coerce) */
-                else if (IS_INT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double scalar = (double)AS_INT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) {
-                        r->data[i] = scalar + mb->data[i];
-                    }
-                    PUSH(OBJ_VAL(r));
+                else if ((IS_FLOAT(a) || IS_INT(a)) && IS_MATRIX(b)) {
+                    double s; value_as_double(a, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '+')));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't add those types together, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -1263,40 +1233,16 @@ static void* dispatch_table[] = {
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) {
-                        r->data[i] = ma->data[i] - mb->data[i];
-                    }
-                    PUSH(OBJ_VAL(r));
+                    PUSH(OBJ_VAL(matrix_matrix_op(ma, mb, '-')));
                 }
-                /* Matrix - scalar (broadcast) */
-                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double s = AS_FLOAT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
-                    PUSH(OBJ_VAL(r));
+                /* Matrix - scalar or scalar - Matrix */
+                else if (IS_MATRIX(a) && (IS_FLOAT(b) || IS_INT(b))) {
+                    double s; value_as_double(b, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(a), s, false, '-')));
                 }
-                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double s = AS_FLOAT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
-                    PUSH(OBJ_VAL(r));
-                }
-                else if (IS_MATRIX(a) && IS_INT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double s = (double)AS_INT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] - s;
-                    PUSH(OBJ_VAL(r));
-                }
-                else if (IS_INT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double s = (double)AS_INT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s - mb->data[i];
-                    PUSH(OBJ_VAL(r));
+                else if ((IS_FLOAT(a) || IS_INT(a)) && IS_MATRIX(b)) {
+                    double s; value_as_double(a, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '-')));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't subtract those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -1326,40 +1272,16 @@ static void* dispatch_table[] = {
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) {
-                        r->data[i] = ma->data[i] * mb->data[i];
-                    }
-                    PUSH(OBJ_VAL(r));
+                    PUSH(OBJ_VAL(matrix_matrix_op(ma, mb, '*')));
                 }
-                /* Matrix * scalar (broadcast) */
-                else if (IS_MATRIX(a) && IS_FLOAT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double s = AS_FLOAT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
-                    PUSH(OBJ_VAL(r));
+                /* Matrix * scalar or scalar * Matrix */
+                else if (IS_MATRIX(a) && (IS_FLOAT(b) || IS_INT(b))) {
+                    double s; value_as_double(b, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(a), s, false, '*')));
                 }
-                else if (IS_FLOAT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double s = AS_FLOAT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
-                    PUSH(OBJ_VAL(r));
-                }
-                else if (IS_MATRIX(a) && IS_INT(b)) {
-                    ObjMatrix* ma = AS_MATRIX(a);
-                    double s = (double)AS_INT(b);
-                    ObjMatrix* r = new_matrix(ma->rows, ma->cols, 0.0);
-                    for (int i = 0; i < ma->rows * ma->cols; i++) r->data[i] = ma->data[i] * s;
-                    PUSH(OBJ_VAL(r));
-                }
-                else if (IS_INT(a) && IS_MATRIX(b)) {
-                    ObjMatrix* mb = AS_MATRIX(b);
-                    double s = (double)AS_INT(a);
-                    ObjMatrix* r = new_matrix(mb->rows, mb->cols, 0.0);
-                    for (int i = 0; i < mb->rows * mb->cols; i++) r->data[i] = s * mb->data[i];
-                    PUSH(OBJ_VAL(r));
+                else if ((IS_FLOAT(a) || IS_INT(a)) && IS_MATRIX(b)) {
+                    double s; value_as_double(a, &s);
+                    PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '*')));
                 } else {
                     runtime_error(vm, "Ruh-roh! Can't multiply those types, pup!");
                     return INTERPRET_RUNTIME_ERROR;
@@ -2421,11 +2343,9 @@ static void* dispatch_table[] = {
 
 /* --- Module system helpers --- */
 
-/* Check if a module path refers to a standard library module. */
+/* vm_is_stdlib_module: delegate to shared stdlib registry. */
 static bool vm_is_stdlib_module(const char* name) {
-    return (strcmp(name, "math") == 0) ||
-           (strcmp(name, "str") == 0) ||
-           (strcmp(name, "io") == 0);
+    return is_stdlib_module_name(name);
 }
 
 /* Resolve a module path relative to the importing file's directory.
@@ -2477,37 +2397,6 @@ static bool resolve_module_path(const char* importer_path, const char* module_pa
     return true;
 }
 
-/* Read a file into a malloc'd null-terminated buffer. Returns NULL on failure. */
-static char* vm_read_file(const char* path) {
-    FILE* file = NULL;
-#ifdef _MSC_VER
-    fopen_s(&file, path, "rb");
-#else
-    file = fopen(path, "rb");
-#endif
-    if (file == NULL) return NULL;
-
-    fseek(file, 0L, SEEK_END);
-    long file_size = ftell(file);
-    fseek(file, 0L, SEEK_SET);
-
-    if (file_size < 0) {
-        fclose(file);
-        return NULL;
-    }
-
-    char* buffer = (char*)malloc((size_t)file_size + 1);
-    if (buffer == NULL) {
-        fclose(file);
-        return NULL;
-    }
-
-    size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
-    buffer[bytes_read] = '\0';
-    fclose(file);
-
-    return buffer;
-}
 
 /* Try to open a file with extension fallback.
  * If path doesn't exist as-is and doesn't end with .poodle,
@@ -2612,7 +2501,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     }
 
     /* Read the module file */
-    char* source = vm_read_file(actual_path);
+    char* source = read_file(actual_path);
     if (source == NULL) {
         runtime_error(vm, "Ruh-roh! Cannot read module file '%s', pup!", actual_path);
         return INTERPRET_RUNTIME_ERROR;
@@ -2629,43 +2518,35 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     memcpy(loading_path, actual_path, ap_len);
     vm->loading_stack[vm->loading_stack_count++] = loading_path;
 
-    /* Parse -- keep arena alive so we can walk the AST for export names */
+    InterpretResult result = INTERPRET_RUNTIME_ERROR;
     Arena arena = arena_create(1024 * 1024);
+    bool mod_vm_initialized = false;
+    VM mod_vm;
+
+    /* Parse -- keep arena alive so we can walk the AST for export names */
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) {
         runtime_error(vm, "Ruh-roh! Parse error in module '%s', pup!", actual_path);
-        arena_destroy(&arena);
-        free(source);
-        vm->loading_stack_count--;
-        free(loading_path);
-        return INTERPRET_RUNTIME_ERROR;
+        goto cleanup;
     }
 
     /* Type check */
     CheckResult cr = check(pr.program, source, &arena);
     if (cr.had_error) {
         runtime_error(vm, "Ruh-roh! Type error in module '%s', pup!", actual_path);
-        arena_destroy(&arena);
-        free(source);
-        vm->loading_stack_count--;
-        free(loading_path);
-        return INTERPRET_RUNTIME_ERROR;
+        goto cleanup;
     }
 
     /* Compile */
-    CompileResult comp = compile(pr.program, source);
+    CompileResult comp = compile(pr.program, source, false);
     if (comp.had_error) {
         runtime_error(vm, "Ruh-roh! Compile error in module '%s', pup!", actual_path);
-        arena_destroy(&arena);
-        free(source);
-        vm->loading_stack_count--;
-        free(loading_path);
-        return INTERPRET_RUNTIME_ERROR;
+        goto cleanup;
     }
 
     /* Execute the module in a fresh temporary VM. */
-    VM mod_vm;
     vm_init(&mod_vm);
+    mod_vm_initialized = true;
     /* Share the loading stack for circular detection in nested imports */
     mod_vm.loading_stack_count = vm->loading_stack_count;
     for (int i = 0; i < vm->loading_stack_count; i++) {
@@ -2673,89 +2554,83 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     }
     register_builtin_natives(&mod_vm);
 
-    InterpretResult result = vm_interpret(&mod_vm, comp.function, source, actual_path);
-
-    /* Pop loading stack */
-    vm->loading_stack_count--;
-    free(loading_path);
-
+    result = vm_interpret(&mod_vm, comp.function, source, actual_path);
     if (result != INTERPRET_OK) {
-        vm_free(&mod_vm);
-        arena_destroy(&arena);
-        free(source);
-        return result;
+        goto cleanup;
     }
 
     /* Build export table by walking the module's AST.
      * The compiler assigns local slots sequentially for top-level declarations.
      * After vm_interpret returns, the module's locals remain on mod_vm.stack. */
-    Table* exports = (Table*)malloc(sizeof(Table));
-    table_init(exports);
+    {
+        Table* exports = (Table*)malloc(sizeof(Table));
+        table_init(exports);
 
-    ASTNode* program = pr.program;
-    int slot = 0;
-    for (int i = 0; i < program->program.stmt_count; i++) {
-        ASTNode* stmt = program->program.stmts[i];
-        if (stmt == NULL) continue;
+        ASTNode* program = pr.program;
+        int slot = 0;
+        for (int i = 0; i < program->program.stmt_count; i++) {
+            ASTNode* stmt = program->program.stmts[i];
+            if (stmt == NULL) continue;
 
-        if (stmt->type == NODE_LET_DECL || stmt->type == NODE_MUT_DECL) {
-            Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm.stack[slot];
-            table_set(exports, stmt->var_decl.name.start,
-                      stmt->var_decl.name.length, heap_val);
-            slot++;
-        } else if (stmt->type == NODE_FN_DEF) {
-            Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm.stack[slot];
-            table_set(exports, stmt->fn_def.name.start,
-                      stmt->fn_def.name.length, heap_val);
-            slot++;
-        } else if (stmt->type == NODE_BREED_DEF) {
-            Value* heap_val = (Value*)malloc(sizeof(Value));
-            *heap_val = mod_vm.stack[slot];
-            table_set(exports, stmt->breed_def.name.start,
-                      stmt->breed_def.name.length, heap_val);
-            /* Breed uses 1 slot for class, plus 1 slot per method closure */
-            int method_count = 0;
-            for (int j = 0; j < stmt->breed_def.member_count; j++) {
-                if (stmt->breed_def.members[j]->type == NODE_FN_DEF) method_count++;
+            if (stmt->type == NODE_LET_DECL || stmt->type == NODE_MUT_DECL) {
+                Value* heap_val = (Value*)malloc(sizeof(Value));
+                *heap_val = mod_vm.stack[slot];
+                table_set(exports, stmt->var_decl.name.start,
+                          stmt->var_decl.name.length, heap_val);
+                slot++;
+            } else if (stmt->type == NODE_FN_DEF) {
+                Value* heap_val = (Value*)malloc(sizeof(Value));
+                *heap_val = mod_vm.stack[slot];
+                table_set(exports, stmt->fn_def.name.start,
+                          stmt->fn_def.name.length, heap_val);
+                slot++;
+            } else if (stmt->type == NODE_BREED_DEF) {
+                Value* heap_val = (Value*)malloc(sizeof(Value));
+                *heap_val = mod_vm.stack[slot];
+                table_set(exports, stmt->breed_def.name.start,
+                          stmt->breed_def.name.length, heap_val);
+                /* Breed uses 1 slot for class, plus 1 slot per method closure */
+                int method_count = 0;
+                for (int j = 0; j < stmt->breed_def.member_count; j++) {
+                    if (stmt->breed_def.members[j]->type == NODE_FN_DEF) method_count++;
+                }
+                slot += 1 + method_count;
+            } else if (stmt->type == NODE_RETRIEVE) {
+                /* Imported names occupy slots */
+                slot += stmt->retrieve.name_count;
             }
-            slot += 1 + method_count;
-        } else if (stmt->type == NODE_RETRIEVE) {
-            /* Imported names occupy slots */
-            slot += stmt->retrieve.name_count;
+            /* Expression statements use OP_POP -- no persistent slot */
         }
-        /* Expression statements use OP_POP -- no persistent slot */
-    }
 
-    /* Cache the module exports for future imports */
-    ObjString* cache_key = copy_string(actual_path, (int)strlen(actual_path));
-    table_set(&vm->loaded_modules, cache_key->chars, cache_key->length, exports);
+        /* Cache the module exports for future imports */
+        ObjString* cache_key = copy_string(actual_path, (int)strlen(actual_path));
+        table_set(&vm->loaded_modules, cache_key->chars, cache_key->length, exports);
 
-    /* Extract requested names and push onto caller VM's stack */
-    for (int i = 0; i < name_count; i++) {
-        void* val_ptr = table_get(exports, names[i], (int)strlen(names[i]));
-        if (val_ptr == NULL) {
-            runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
-                          module_path_raw, names[i]);
-            vm_free(&mod_vm);
-            arena_destroy(&arena);
-            free(source);
-            return INTERPRET_RUNTIME_ERROR;
-        }
-        if (!push(vm, *(Value*)val_ptr)) {
-            vm_free(&mod_vm);
-            arena_destroy(&arena);
-            free(source);
-            return INTERPRET_RUNTIME_ERROR;
+        /* Extract requested names and push onto caller VM's stack */
+        for (int i = 0; i < name_count; i++) {
+            void* val_ptr = table_get(exports, names[i], (int)strlen(names[i]));
+            if (val_ptr == NULL) {
+                runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
+                              module_path_raw, names[i]);
+                result = INTERPRET_RUNTIME_ERROR;
+                goto cleanup;
+            }
+            if (!push(vm, *(Value*)val_ptr)) {
+                result = INTERPRET_RUNTIME_ERROR;
+                goto cleanup;
+            }
         }
     }
 
-    vm_free(&mod_vm);
+    result = INTERPRET_OK;
+
+cleanup:
+    if (mod_vm_initialized) vm_free(&mod_vm);
     arena_destroy(&arena);
     free(source);
-
-    return INTERPRET_OK;
+    vm->loading_stack_count--;
+    free(loading_path);
+    return result;
 }
 
 void vm_init(VM* vm) {

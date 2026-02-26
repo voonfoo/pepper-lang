@@ -57,47 +57,68 @@ sniff big_sum == 499500:
 else:
     bark("FAIL: large array sum")
 
-# --- Test 3: Simulated 2D matrix (flattened) ---
+# --- Test 3: 2D matrix (using matrix type) ---
 bark("")
-bark("=== Test 3: Flattened 2D matrix ===")
-let rows: int = 10
-let cols: int = 10
-mut matrix: [int] = []
-loop i in 0..rows * cols:
-    matrix.push(0)
+bark("=== Test 3: Matrix type ===")
+let mat: matrix = Matrix(10, 10)
 
-# Fill with multiplication table: matrix[r][c] = (r+1)*(c+1)
-loop r in 0..rows:
-    loop c in 0..cols:
-        matrix[r * cols + c] = (r + 1) * (c + 1)
+# Fill with multiplication table: mat.set(r,c, val)
+loop r in 0..10:
+    loop c in 0..10:
+        mat.set(r, c, (r + 1) * (c + 1))
 
 # Verify corners and center
-sniff matrix[0 * cols + 0] == 1:
+sniff mat.get(0, 0) == 1.0:
     bark("PASS: top-left = 1")
 else:
     bark("FAIL: top-left")
 
-sniff matrix[9 * cols + 9] == 100:
+sniff mat.get(9, 9) == 100.0:
     bark("PASS: bottom-right = 100")
 else:
     bark("FAIL: bottom-right")
 
-sniff matrix[4 * cols + 4] == 25:
+sniff mat.get(4, 4) == 25.0:
     bark("PASS: center = 25")
 else:
     bark("FAIL: center")
 
 # Sum of entire multiplication table
-mut mat_sum: int = 0
-loop r in 0..rows:
-    loop c in 0..cols:
-        mat_sum = mat_sum + matrix[r * cols + c]
+mut mat_sum: float = 0.0
+loop r in 0..10:
+    loop c in 0..10:
+        mat_sum = mat_sum + mat.get(r, c)
 # Sum = (sum 1..10)^2 = 55^2 = 3025
 bark(f"matrix sum: {mat_sum}")
-sniff mat_sum == 3025:
+sniff mat_sum == 3025.0:
     bark("PASS: matrix sum")
 else:
     bark("FAIL: matrix sum")
+
+# Matrix arithmetic
+let scaled: matrix = mat * 2.0
+sniff scaled.get(2, 3) == 24.0:
+    bark("PASS: scalar multiply")
+else:
+    bark("FAIL: scalar multiply")
+
+# Identity and transpose
+let id3: matrix = Matrix.identity(3)
+sniff id3.get(0, 0) == 1.0 and id3.get(1, 1) == 1.0 and id3.get(0, 1) == 0.0:
+    bark("PASS: identity matrix")
+else:
+    bark("FAIL: identity matrix")
+
+let small: matrix = [[1, 2, 3], [4, 5, 6]]
+let t: matrix = small.transpose()
+sniff t.rows() == 3 and t.cols() == 2:
+    bark("PASS: transpose dimensions")
+else:
+    bark("FAIL: transpose dimensions")
+sniff t.get(0, 0) == 1.0 and t.get(0, 1) == 4.0 and t.get(2, 0) == 3.0:
+    bark("PASS: transpose values")
+else:
+    bark("FAIL: transpose values")
 
 # --- Test 4: Array passed to function, mutated, changes visible ---
 bark("")

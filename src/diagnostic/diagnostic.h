@@ -43,4 +43,11 @@ void diagnostic_set_color(int on);
 int format_diagnostic(const Diagnostic* diag, const char* source,
                       const char* file_path, char* buf, int buf_size);
 
+/* Helper: format and print an array of errors (parse or check) to stderr.
+ * Each error must have { const char* message; int line; int column; } layout.
+ * 'error_size' is sizeof(one error struct), 'error_base' is a pointer to the
+ * first error. This avoids depending on parser/checker headers. */
+void print_errors(const void* error_base, int error_count, int error_size,
+                  const char* source, const char* file_path);
+
 #endif /* PEPPER_DIAGNOSTIC_H */

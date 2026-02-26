@@ -35,7 +35,7 @@ static TestCompileResult compile_source(const char* source) {
         TestCompileResult fail = { .had_error = true, .chunk = NULL, .function = NULL };
         return fail;
     }
-    CompileResult result = compile(pr.program, source);
+    CompileResult result = compile(pr.program, source, false);
     arena_destroy(&arena);
 
     TestCompileResult tr;

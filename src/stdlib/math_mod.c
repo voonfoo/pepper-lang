@@ -13,14 +13,6 @@ static bool to_double(Value v, double* out) {
     return false;
 }
 
-/* Print a runtime error from a native function.
- * This prints to stderr. The native fn should return a default value after.
- * The checker prevents most type errors at compile time, so these are last-resort
- * guards for dynamic edge cases. */
-static void native_error(const char* func_name, const char* msg) {
-    fprintf(stderr, "runtime error: Ruh-roh! %s() says: %s\n", func_name, msg);
-}
-
 /* --- Math module native functions --- */
 
 static Value native_abs(VM* vm, int arg_count, Value* args) {

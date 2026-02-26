@@ -5,6 +5,7 @@
 #include "debug/debug.h"
 #include "diagnostic/diagnostic.h"
 #include "common/arena.h"
+#include "common/file_utils.h"
 #include "vm/object.h"
 #include "stdlib/stdlib.h"
 #include "repl/repl.h"
@@ -13,45 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-
-/* Read an entire file into a malloc'd null-terminated buffer.
- * Opens in binary mode for cross-platform consistency (Pitfall 6).
- * Returns NULL on failure (prints error to stderr). */
-static char* read_file(const char* path) {
-    FILE* file = NULL;
-#ifdef _MSC_VER
-    fopen_s(&file, path, "rb");
-#else
-    file = fopen(path, "rb");
-#endif
-    if (file == NULL) {
-        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", path);
-        return NULL;
-    }
-
-    fseek(file, 0L, SEEK_END);
-    long file_size = ftell(file);
-    fseek(file, 0L, SEEK_SET);
-
-    if (file_size < 0) {
-        fprintf(stderr, "Ruh-roh! Could not determine size of file '%s'\n", path);
-        fclose(file);
-        return NULL;
-    }
-
-    char* buffer = (char*)malloc((size_t)file_size + 1);
-    if (buffer == NULL) {
-        fprintf(stderr, "Ruh-roh! Not enough memory to read file '%s'\n", path);
-        fclose(file);
-        return NULL;
-    }
-
-    size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
-    buffer[bytes_read] = '\0';
-    fclose(file);
-
-    return buffer;
-}
 
 /* Print usage information to stderr. */
 static void print_usage(void) {
@@ -78,6 +40,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     /* Step 1: Read the source file */
     char* source = read_file(file_path);
     if (source == NULL) {
+        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", file_path);
         return 2;
     }
 
@@ -90,20 +53,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     /* Step 3: Parse */
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) {
-        char buf[2048];
-        for (int i = 0; i < pr.error_count; i++) {
-            Diagnostic diag;
-            diag.level = DIAG_ERROR;
-            diag.message = pr.errors[i].message;
-            diag.suggestion = NULL;
-            diag.line = pr.errors[i].line;
-            diag.column = pr.errors[i].column;
-            diag.length = 0;
-            int written = format_diagnostic(&diag, source, file_path, buf, (int)sizeof(buf));
-            if (written > 0) {
-                fprintf(stderr, "%s", buf);
-            }
-        }
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), source, file_path);
         arena_destroy(&arena);
         free(source);
         intern_table_free();
@@ -113,20 +63,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     /* Step 4: Type check */
     CheckResult cr = check(pr.program, source, &arena);
     if (cr.had_error) {
-        char buf[2048];
-        for (int i = 0; i < cr.error_count; i++) {
-            Diagnostic diag;
-            diag.level = DIAG_ERROR;
-            diag.message = cr.errors[i].message;
-            diag.suggestion = NULL;
-            diag.line = cr.errors[i].line;
-            diag.column = cr.errors[i].column;
-            diag.length = 0;
-            int written = format_diagnostic(&diag, source, file_path, buf, (int)sizeof(buf));
-            if (written > 0) {
-                fprintf(stderr, "%s", buf);
-            }
-        }
+        print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
         arena_destroy(&arena);
         free(source);
         intern_table_free();
@@ -134,7 +71,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     }
 
     /* Step 5: Compile */
-    CompileResult comp = compile(pr.program, source);
+    CompileResult comp = compile(pr.program, source, false);
 
     /* AST no longer needed after compilation */
     arena_destroy(&arena);

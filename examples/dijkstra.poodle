@@ -2,6 +2,7 @@
 #
 # Finds shortest paths from a source node in a weighted graph.
 # Uses a simple linear scan for min extraction (no priority queue).
+# Uses dicts for distance tracking and a set for visited nodes.
 
 let INF: int = 999999
 
@@ -9,12 +10,11 @@ let INF: int = 999999
 #   edge_to[k], edge_wt[k]: target and weight of edge k
 #   adj_start[u], adj_count[u]: edges of node u start at index adj_start[u]
 
-fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int): [int]:
-    mut dist: [int] = []
-    mut visited: [int] = []
+fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int): dict[int, int]:
+    mut dist: dict[int, int] = {}
+    mut visited: set[int] = set[int]()
     loop i in 0..n:
-        dist.push(INF)
-        visited.push(0)
+        dist[i] = INF
     dist[source] = 0
 
     loop iter in 0..n:
@@ -22,15 +22,15 @@ fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count:
         mut u: int = 0 - 1
         mut best: int = INF
         loop i in 0..n:
-            sniff visited[i] == 0 and dist[i] < best:
-                best = dist[i]
+            sniff not visited.has(i) and dist.get(i, INF) < best:
+                best = dist.get(i, INF)
                 u = i
 
         # All remaining nodes unreachable
         sniff u == 0 - 1:
             sit
 
-        visited[u] = 1
+        visited.add(u)
 
         # Relax edges from u
         let start: int = adj_start[u]
@@ -38,50 +38,49 @@ fn dijkstra(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count:
         loop i in 0..count:
             let v: int = edge_to[start + i]
             let w: int = edge_wt[start + i]
-            let new_dist: int = dist[u] + w
-            sniff new_dist < dist[v]:
+            let new_dist: int = dist.get(u, INF) + w
+            sniff new_dist < dist.get(v, INF):
                 dist[v] = new_dist
 
     fetch dist
 
 fn dijkstra_path(n: int, edge_to: [int], edge_wt: [int], adj_start: [int], adj_count: [int], source: int, target: int): [int]:
-    mut dist: [int] = []
-    mut visited: [int] = []
-    mut parent: [int] = []
+    mut dist: dict[int, int] = {}
+    mut visited: set[int] = set[int]()
+    mut parent: dict[int, int] = {}
     loop i in 0..n:
-        dist.push(INF)
-        visited.push(0)
-        parent.push(0 - 1)
+        dist[i] = INF
     dist[source] = 0
 
     loop iter in 0..n:
         mut u: int = 0 - 1
         mut best: int = INF
         loop i in 0..n:
-            sniff visited[i] == 0 and dist[i] < best:
-                best = dist[i]
+            sniff not visited.has(i) and dist.get(i, INF) < best:
+                best = dist.get(i, INF)
                 u = i
         sniff u == 0 - 1:
             sit
-        visited[u] = 1
+        visited.add(u)
         let start: int = adj_start[u]
         let count: int = adj_count[u]
         loop i in 0..count:
             let v: int = edge_to[start + i]
             let w: int = edge_wt[start + i]
-            let new_dist: int = dist[u] + w
-            sniff new_dist < dist[v]:
+            let new_dist: int = dist.get(u, INF) + w
+            sniff new_dist < dist.get(v, INF):
                 dist[v] = new_dist
                 parent[v] = u
 
-    sniff dist[target] == INF:
+    sniff dist.get(target, INF) == INF:
         fetch []
 
     mut path: [int] = []
     mut cur: int = target
-    loop while cur != 0 - 1:
+    loop while parent.has(cur):
         path.push(cur)
-        cur = parent[cur]
+        cur = parent.get(cur, 0 - 1)
+    path.push(cur)
 
     mut rev: [int] = []
     loop i in 0..path.length():
@@ -121,13 +120,14 @@ bark("     |         |   /     |")
 bark("    (3)---7---(4)---1---(5)")
 bark("")
 
-let dist: [int] = dijkstra(n, edge_to, edge_wt, adj_start, adj_count, 0)
+let dist: dict[int, int] = dijkstra(n, edge_to, edge_wt, adj_start, adj_count, 0)
 bark("Shortest distances from node 0:")
 loop i in 0..n:
-    sniff dist[i] == INF:
+    let d: int = dist.get(i, INF)
+    sniff d == INF:
         bark(f"  Node {i}: unreachable")
     else:
-        bark(f"  Node {i}: {dist[i]}")
+        bark(f"  Node {i}: {d}")
 
 bark("")
 
@@ -139,4 +139,4 @@ loop target in 1..n:
         sniff i > 0:
             path_str = path_str + " -> "
         path_str = path_str + f"{path[i]}"
-    bark(f"Path to {target} (cost {dist[target]}): {path_str}")
+    bark(f"Path to {target} (cost {dist.get(target, INF)}): {path_str}")

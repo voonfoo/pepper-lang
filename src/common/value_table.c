@@ -8,6 +8,7 @@
 void value_table_init(ValueTable* table) {
     table->entries = NULL;
     table->count = 0;
+    table->tombstones = 0;
     table->capacity = 0;
 }
 
@@ -15,6 +16,7 @@ void value_table_free(ValueTable* table) {
     FREE(table->entries);
     table->entries = NULL;
     table->count = 0;
+    table->tombstones = 0;
     table->capacity = 0;
 }
 
@@ -76,11 +78,12 @@ static void vt_adjust_capacity(ValueTable* table, int new_capacity) {
     table->entries = new_entries;
     table->capacity = new_capacity;
     table->count = new_count;
+    table->tombstones = 0;  /* Tombstones are not carried over */
 }
 
 bool value_table_set(ValueTable* table, Value key, Value value) {
-    /* Grow if load factor exceeded. */
-    if (table->count + 1 > (int)(table->capacity * VT_MAX_LOAD)) {
+    /* Grow if load factor exceeded (count tombstones toward load). */
+    if (table->count + table->tombstones + 1 > (int)(table->capacity * VT_MAX_LOAD)) {
         int new_capacity = GROW_CAPACITY(table->capacity);
         if (new_capacity < VT_INITIAL_CAPACITY) {
             new_capacity = VT_INITIAL_CAPACITY;
@@ -91,8 +94,9 @@ bool value_table_set(ValueTable* table, Value key, Value value) {
     ValueEntry* entry = vt_find_entry(table->entries, table->capacity, key);
 
     bool is_new = !entry->is_occupied;
-    if (is_new && !entry->is_tombstone) {
+    if (is_new) {
         table->count++;
+        if (entry->is_tombstone) table->tombstones--;
     }
 
     entry->key = key;
@@ -124,5 +128,6 @@ bool value_table_delete(ValueTable* table, Value key) {
     entry->is_occupied = false;
     entry->is_tombstone = true;
     table->count--;
+    table->tombstones++;
     return true;
 }

@@ -3,6 +3,8 @@
 # Grid legend: 0 = walkable, 1 = wall
 # Uses flattened 1D arrays to represent the 2D grid.
 # Coordinates encoded as index = y * WIDTH + x
+#
+# Uses dicts for node scores and sets for O(1) membership checks.
 
 let WIDTH: int = 8
 let HEIGHT: int = 6
@@ -48,11 +50,11 @@ fn heuristic(from_idx: int, to_idx: int): int:
     fetch abs(fx - tx) + abs(fy - ty)
 
 # Find index of minimum f_score in open set
-fn find_min(open_set: [int], f_score: [int]): int:
+fn find_min(open_set: [int], f_score: dict[int, int]): int:
     mut best: int = 0
-    mut best_f: int = f_score[open_set[0]]
+    mut best_f: int = f_score.get(open_set[0], 9999)
     loop i in 1..open_set.length():
-        let f: int = f_score[open_set[i]]
+        let f: int = f_score.get(open_set[i], 9999)
         sniff f < best_f:
             best_f = f
             best = i
@@ -65,13 +67,6 @@ fn remove_at(arr: [int], idx: int): [int]:
         sniff i != idx:
             result.push(arr[i])
     fetch result
-
-# Check if value is in array
-fn contains(arr: [int], val: int): bool:
-    loop i in 0..arr.length():
-        sniff arr[i] == val:
-            fetch true
-    fetch false
 
 # Get walkable neighbors (4-directional)
 fn get_neighbors(idx: int, grid: [int]): [int]:
@@ -100,13 +95,14 @@ fn get_neighbors(idx: int, grid: [int]): [int]:
             neighbors.push(n)
     fetch neighbors
 
-# Reconstruct path from came_from array
-fn reconstruct_path(came_from: [int], current: int): [int]:
+# Reconstruct path from came_from dict
+fn reconstruct_path(came_from: dict[int, int], current: int): [int]:
     mut path: [int] = []
     mut node: int = current
-    loop while node != 0 - 1:
+    loop while came_from.has(node):
         path.push(node)
-        node = came_from[node]
+        node = came_from.get(node, 0 - 1)
+    path.push(node)
     # Reverse the path
     mut reversed: [int] = []
     loop i in 0..path.length():
@@ -115,23 +111,17 @@ fn reconstruct_path(came_from: [int], current: int): [int]:
 
 # A* algorithm
 fn astar(grid: [int], start: int, goal: int): [int]:
-    let size: int = WIDTH * HEIGHT
-
-    # Initialize score arrays
-    mut g_score: [int] = []
-    mut f_score: [int] = []
-    mut came_from: [int] = []
-    mut closed: [int] = []
-    loop i in 0..size:
-        g_score.push(9999)
-        f_score.push(9999)
-        came_from.push(0 - 1)
-        closed.push(0)
+    # Use dicts for scores so only visited nodes are tracked
+    mut g_score: dict[int, int] = {}
+    mut f_score: dict[int, int] = {}
+    mut came_from: dict[int, int] = {}
+    mut closed: set[int] = set[int]()
 
     g_score[start] = 0
     f_score[start] = heuristic(start, goal)
 
     mut open_set: [int] = [start]
+    mut open_members: set[int] = {start}
 
     loop while open_set.length() > 0:
         # Find node with lowest f_score
@@ -144,7 +134,8 @@ fn astar(grid: [int], start: int, goal: int): [int]:
 
         # Remove current from open set, add to closed
         open_set = remove_at(open_set, best_idx)
-        closed[current] = 1
+        open_members.remove(current)
+        closed.add(current)
 
         # Explore neighbors
         let neighbors: [int] = get_neighbors(current, grid)
@@ -152,25 +143,26 @@ fn astar(grid: [int], start: int, goal: int): [int]:
             let neighbor: int = neighbors[i]
 
             # Skip if already evaluated
-            sniff closed[neighbor] == 1:
+            sniff closed.has(neighbor):
                 stay
 
-            let tentative_g: int = g_score[current] + 1
+            let tentative_g: int = g_score.get(current, 9999) + 1
 
-            sniff tentative_g < g_score[neighbor]:
+            sniff tentative_g < g_score.get(neighbor, 9999):
                 # This path is better
                 came_from[neighbor] = current
                 g_score[neighbor] = tentative_g
                 f_score[neighbor] = tentative_g + heuristic(neighbor, goal)
 
-                sniff not contains(open_set, neighbor):
+                sniff not open_members.has(neighbor):
                     open_set.push(neighbor)
+                    open_members.add(neighbor)
 
     # No path found
     fetch []
 
 # Print grid with path marked
-fn print_grid(grid: [int], path: [int], start: int, goal: int):
+fn print_grid(grid: [int], path_set: set[int], start: int, goal: int):
     loop y in 0..HEIGHT:
         mut row: str = ""
         loop x in 0..WIDTH:
@@ -181,11 +173,18 @@ fn print_grid(grid: [int], path: [int], start: int, goal: int):
                 row = row + "G "
             esniff grid[idx] == 1:
                 row = row + "# "
-            esniff contains(path, idx):
+            esniff path_set.has(idx):
                 row = row + "* "
             else:
                 row = row + ". "
         bark(row)
+
+# Helper to convert path array to set for O(1) lookup
+fn to_set(arr: [int]): set[int]:
+    mut s: set[int] = set[int]()
+    loop item in arr:
+        s.add(item)
+    fetch s
 
 # Run it!
 let grid: [int] = make_grid()
@@ -193,9 +192,9 @@ let grid: [int] = make_grid()
 let start: int = 0 * WIDTH + 0
 let goal: int = 5 * WIDTH + 7
 
-let no_path: [int] = []
+let empty: set[int] = set[int]()
 bark("Grid (S=start, G=goal, #=wall):")
-print_grid(grid, no_path, start, goal)
+print_grid(grid, empty, start, goal)
 
 let path: [int] = astar(grid, start, goal)
 
@@ -204,7 +203,7 @@ sniff path.length() > 0:
     bark(f"Path found! Length: {path.length()} steps")
     bark("")
     bark("Path (* = route):")
-    print_grid(grid, path, start, goal)
+    print_grid(grid, to_set(path), start, goal)
 
     bark("")
     bark("Coordinates:")

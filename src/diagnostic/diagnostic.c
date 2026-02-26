@@ -23,7 +23,6 @@
 #define ANSI_RED     "\033[31m"
 #define ANSI_YELLOW  "\033[33m"
 #define ANSI_CYAN    "\033[36m"
-#define ANSI_MAGENTA "\033[35m"
 #define ANSI_BOLD    "\033[1m"
 #define ANSI_RESET   "\033[0m"
 
@@ -282,4 +281,32 @@ int format_diagnostic(const Diagnostic* diag, const char* source,
     }
 
     return pos;
+}
+
+/* Generic error printer for arrays of {message, line, column} structs. */
+void print_errors(const void* error_base, int error_count, int error_size,
+                  const char* source, const char* file_path) {
+    char buf[2048];
+    const char* ptr = (const char*)error_base;
+    for (int i = 0; i < error_count; i++) {
+        /* All error structs start with { const char* message; int line; int column; } */
+        const char* message;
+        int line, column;
+        memcpy(&message, ptr, sizeof(const char*));
+        memcpy(&line, ptr + sizeof(const char*), sizeof(int));
+        memcpy(&column, ptr + sizeof(const char*) + sizeof(int), sizeof(int));
+
+        Diagnostic diag;
+        diag.level = DIAG_ERROR;
+        diag.message = message;
+        diag.suggestion = NULL;
+        diag.line = line;
+        diag.column = column;
+        diag.length = 0;
+        int written = format_diagnostic(&diag, source, file_path, buf, (int)sizeof(buf));
+        if (written > 0) {
+            fprintf(stderr, "%s", buf);
+        }
+        ptr += error_size;
+    }
 }

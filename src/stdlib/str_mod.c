@@ -6,11 +6,6 @@
 #include <string.h>
 #include <errno.h>
 
-/* Print a runtime error from a native function. */
-static void native_error(const char* func_name, const char* msg) {
-    fprintf(stderr, "runtime error: Ruh-roh! %s() says: %s\n", func_name, msg);
-}
-
 /* --- String module native functions --- */
 
 static Value native_trim(VM* vm, int arg_count, Value* args) {

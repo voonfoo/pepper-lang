@@ -17,7 +17,7 @@ static void string_buffer_ensure(StringBuffer* buf, int additional) {
         new_capacity = needed;
     }
 
-    buf->data = REALLOC(buf->data, char, buf->capacity, new_capacity);
+    buf->data = REALLOC(buf->data, char, new_capacity);
     buf->capacity = new_capacity;
 }
 

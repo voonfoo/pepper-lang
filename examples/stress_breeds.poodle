@@ -70,7 +70,7 @@ breed MutableBox:
     value: int
     trick get(): int:
         fetch paw.value
-    trick set(v: int):
+    trick put(v: int):
         paw.value = v
 
 fn increment_box(box: MutableBox, amount: int):
@@ -232,7 +232,7 @@ bark("")
 bark("=== Test 8: Breed field mutation in loop ===")
 mut accumulator: MutableBox = MutableBox(value: 0)
 loop i in 1..11:
-    accumulator.set(accumulator.get() + i)
+    accumulator.put(accumulator.get() + i)
 # Sum 1..10 = 55
 bark(f"accumulated: {accumulator.get()}")
 sniff accumulator.get() == 55:
