@@ -128,6 +128,37 @@ ObjArray* new_array(ElemTypeKind elem_type) {
     return arr;
 }
 
+ObjDict* new_dict(ElemTypeKind key_type, ElemTypeKind val_type) {
+    ObjDict* dict = ALLOC(ObjDict, 1);
+    if (dict == NULL) return NULL;
+
+    dict->obj.type = OBJ_DICT;
+    dict->obj.ref_count = 1;
+    dict->obj.next = objects;
+    objects = (Obj*)dict;
+
+    dict->key_type = key_type;
+    dict->value_type = val_type;
+    value_table_init(&dict->table);
+
+    return dict;
+}
+
+ObjSet* new_set(ElemTypeKind elem_type) {
+    ObjSet* set = ALLOC(ObjSet, 1);
+    if (set == NULL) return NULL;
+
+    set->obj.type = OBJ_SET;
+    set->obj.ref_count = 1;
+    set->obj.next = objects;
+    objects = (Obj*)set;
+
+    set->element_type = elem_type;
+    value_table_init(&set->table);
+
+    return set;
+}
+
 void intern_table_init(void) {
     table_init(&intern_table);
     objects = NULL;
@@ -229,6 +260,27 @@ void obj_release(Obj* obj) {
             for (int i = 0; i < arr->elements.count; i++) {
                 Value elem = ARRAY_GET(arr->elements, Value, i);
                 value_release(elem);
+            }
+        }
+
+        if (obj->type == OBJ_DICT) {
+            ObjDict* dict = (ObjDict*)obj;
+            for (int i = 0; i < dict->table.capacity; i++) {
+                ValueEntry* entry = &dict->table.entries[i];
+                if (entry->is_occupied && !entry->is_tombstone) {
+                    value_release(entry->key);
+                    value_release(entry->value);
+                }
+            }
+        }
+
+        if (obj->type == OBJ_SET) {
+            ObjSet* set = (ObjSet*)obj;
+            for (int i = 0; i < set->table.capacity; i++) {
+                ValueEntry* entry = &set->table.entries[i];
+                if (entry->is_occupied && !entry->is_tombstone) {
+                    value_release(entry->key);
+                }
             }
         }
 
@@ -338,6 +390,20 @@ void obj_free(Obj* obj) {
              * cascading frees during bulk intern_table_free cleanup. */
             ARRAY_FREE(arr->elements);
             FREE(arr);
+            break;
+        }
+        case OBJ_DICT: {
+            ObjDict* dict = (ObjDict*)obj;
+            /* Element release is handled in obj_release (not here). */
+            value_table_free(&dict->table);
+            FREE(dict);
+            break;
+        }
+        case OBJ_SET: {
+            ObjSet* set = (ObjSet*)obj;
+            /* Element release is handled in obj_release (not here). */
+            value_table_free(&set->table);
+            FREE(set);
             break;
         }
         case OBJ_CLASS: {

@@ -152,6 +152,10 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_INDEX_SET", offset);
         case OP_ARRAY_NEW:
             return byte_instruction("OP_ARRAY_NEW", chunk, offset);
+        case OP_DICT_NEW:
+            return byte_instruction("OP_DICT_NEW", chunk, offset);
+        case OP_SET_NEW:
+            return byte_instruction("OP_SET_NEW", chunk, offset);
         case OP_CLOSURE: {
             offset++;
             uint8_t constant_idx = chunk->code[offset++];

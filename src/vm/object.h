@@ -4,6 +4,7 @@
 #include "vm/value.h"
 #include "common/table.h"
 #include "common/array.h"
+#include "common/value_table.h"
 #include "compiler/chunk.h"
 #include <stdint.h>
 
@@ -26,6 +27,8 @@ typedef enum {
     OBJ_CLOSURE,
     OBJ_UPVALUE,
     OBJ_ARRAY,
+    OBJ_DICT,
+    OBJ_SET,
     OBJ_CLASS,
     OBJ_INSTANCE,
     OBJ_NATIVE,
@@ -83,6 +86,21 @@ typedef struct {
     DynArray elements;      /* DynArray of Value */
 } ObjArray;
 
+/* Heap-allocated dictionary object (key-value hash map). */
+typedef struct {
+    Obj obj;                   /* Base object (must be first field) */
+    ElemTypeKind key_type;     /* Runtime type tag for keys */
+    ElemTypeKind value_type;   /* Runtime type tag for values */
+    ValueTable table;          /* Backing hash table */
+} ObjDict;
+
+/* Heap-allocated set object (unique value collection). */
+typedef struct {
+    Obj obj;                   /* Base object (must be first field) */
+    ElemTypeKind element_type; /* Runtime type tag for elements */
+    ValueTable table;          /* Backing hash table (values are sentinels) */
+} ObjSet;
+
 /* Heap-allocated breed class (struct definition). */
 typedef struct {
     Obj obj;                /* Base object (must be first field) */
@@ -124,6 +142,10 @@ typedef struct {
 #define AS_UPVALUE(value)    ((ObjUpvalue*)AS_OBJ(value))
 #define IS_ARRAY(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_ARRAY)
 #define AS_ARRAY(value)      ((ObjArray*)AS_OBJ(value))
+#define IS_DICT(value)       (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_DICT)
+#define AS_DICT(value)       ((ObjDict*)AS_OBJ(value))
+#define IS_SET(value)        (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_SET)
+#define AS_SET(value)        ((ObjSet*)AS_OBJ(value))
 #define IS_CLASS(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLASS)
 #define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
 #define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
@@ -147,6 +169,14 @@ ObjUpvalue* new_upvalue(Value* slot);
 /* Allocate a new ObjArray. Initializes empty DynArray, sets element_type.
  * Registered in the object linked list. */
 ObjArray* new_array(ElemTypeKind elem_type);
+
+/* Allocate a new ObjDict. Initializes empty ValueTable, sets key/value types.
+ * Registered in the object linked list. */
+ObjDict* new_dict(ElemTypeKind key_type, ElemTypeKind val_type);
+
+/* Allocate a new ObjSet. Initializes empty ValueTable, sets element type.
+ * Registered in the object linked list. */
+ObjSet* new_set(ElemTypeKind elem_type);
 
 /* Allocate a new ObjClass with the given name.
  * Initializes methods table, sets field_names=NULL, field_count=0.
