@@ -64,13 +64,13 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Breed Inheritance
 
-- [ ] **INHR-01**: User can define breed inheritance with `breed Dog extends Animal:` syntax
-- [ ] **INHR-02**: Child breed inherits all parent fields (parent fields come first in memory layout)
-- [ ] **INHR-03**: Child breed inherits all parent tricks (methods) — accessible without redefinition
-- [ ] **INHR-04**: Child breed can override parent tricks — child version called on child instances
-- [ ] **INHR-05**: User can call parent trick from child with `super.method()` syntax
-- [ ] **INHR-06**: Subtype assignment works: `let a: Animal = Dog(...)` is valid
-- [ ] **INHR-07**: Type checker validates `extends` references an existing breed and prevents cycles
+- [x] **INHR-01**: User can define breed inheritance with `breed Dog extends Animal:` syntax
+- [x] **INHR-02**: Child breed inherits all parent fields (parent fields come first in memory layout)
+- [x] **INHR-03**: Child breed inherits all parent tricks (methods) — accessible without redefinition
+- [x] **INHR-04**: Child breed can override parent tricks — child version called on child instances
+- [x] **INHR-05**: User can call parent trick from child with `super.method()` syntax
+- [x] **INHR-06**: Subtype assignment works: `let a: Animal = Dog(...)` is valid
+- [x] **INHR-07**: Type checker validates `extends` references an existing breed and prevents cycles
 
 ### Pattern Matching
 
@@ -163,13 +163,13 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MATR-04 | Phase 11 | Complete |
 | MATR-05 | Phase 11 | Complete |
 | MATR-06 | Phase 11 | Complete |
-| INHR-01 | Phase 12 | Pending |
-| INHR-02 | Phase 12 | Pending |
-| INHR-03 | Phase 12 | Pending |
-| INHR-04 | Phase 12 | Pending |
-| INHR-05 | Phase 12 | Pending |
-| INHR-06 | Phase 12 | Pending |
-| INHR-07 | Phase 12 | Pending |
+| INHR-01 | Phase 12 | Complete |
+| INHR-02 | Phase 12 | Complete |
+| INHR-03 | Phase 12 | Complete |
+| INHR-04 | Phase 12 | Complete |
+| INHR-05 | Phase 12 | Complete |
+| INHR-06 | Phase 12 | Complete |
+| INHR-07 | Phase 12 | Complete |
 | PMTCH-01 | Phase 13 | Pending |
 | PMTCH-02 | Phase 13 | Pending |
 | PMTCH-03 | Phase 13 | Pending |

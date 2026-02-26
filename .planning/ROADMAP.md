@@ -147,5 +147,5 @@ Plans:
 | 9. Dictionaries + Sets | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Tuples | 2/2 | Complete    | 2026-02-26 | - |
 | 11. Matrices | 3/3 | Complete    | 2026-02-26 | - |
-| 12. Breed Inheritance | v1.1 | 0/TBD | Not started | - |
+| 12. Breed Inheritance | 1/2 | In Progress|  | - |
 | 13. Pattern Matching | v1.1 | 0/TBD | Not started | - |

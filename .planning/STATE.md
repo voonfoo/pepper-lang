@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Language Completeness
-status: unknown
-last_updated: "2026-02-26T05:21:20.334Z"
+status: in-progress
+last_updated: "2026-02-26T07:11:06Z"
 progress:
-  total_phases: 4
+  total_phases: 5
   completed_phases: 4
-  total_plans: 12
-  completed_plans: 12
+  total_plans: 14
+  completed_plans: 13
 ---
 
 # Project State
@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Milestone v1.1 Language Completeness — Phase 11: Matrices
+**Current focus:** Milestone v1.1 Language Completeness — Phase 12: Breed Inheritance
 
 ## Current Position
 
-Phase: 11 of 13 (Matrices)
-Plan: 3 of 3 in current phase (11-03 complete)
-Status: Phase 11 Complete
-Last activity: 2026-02-26 — Plan 11-03 completed (matrix literals, Matrix.identity, Matrix.zeros)
+Phase: 12 of 13 (Breed Inheritance)
+Plan: 1 of 2 in current phase (12-01 complete)
+Status: Phase 12 In Progress
+Last activity: 2026-02-26 — Plan 12-01 completed (lexer/parser/checker inheritance infrastructure)
 
-Progress: [##########] 100% (v1.1)
+Progress: [#########-] 93% (v1.1)
 
 ## Performance Metrics
 
 **Velocity (v1.1):**
-- Total plans completed: 12
-- Average duration: 8min
-- Total execution time: 94min
+- Total plans completed: 13
+- Average duration: 7min
+- Total execution time: 95min
 
 **By Phase:**
 
@@ -44,6 +44,7 @@ Progress: [##########] 100% (v1.1)
 | 09 | 3 | 30min | 10min |
 | 10 | 2 | 15min | 8min |
 | 11 | 3 | 21min | 7min |
+| 12 | 1 | 1min | 1min |
 
 **Recent Trend:**
 - 08-01: 8min (2 tasks, 9 files)
@@ -58,6 +59,7 @@ Progress: [##########] 100% (v1.1)
 - 11-01: 10min (2 tasks, 13 files)
 - 11-02: 5min (2 tasks, 3 files)
 - 11-03: 6min (2 tasks, 3 files)
+- 12-01: 1min (2 tasks, 7 files)
 
 *Updated after each plan completion*
 
@@ -99,6 +101,9 @@ Key decisions from research (all resolved before planning begins):
 - [Phase 11]: OP_MATRIX_NEW uses mode byte (2/3=constructor, 4=literal, 5=identity, 6=zeros) -- avoids opcode proliferation
 - [Phase 11]: Matrix literal detection is type-annotation-driven (TYPE_MATRIX hint in check_array_literal)
 - [Phase 11]: Static Matrix.method() calls intercepted before general method dispatch in checker and compiler
+- [Phase 12]: types_assignable walks full parent chain for breed subtype assignment; types_equal unchanged for override signature matching
+- [Phase 12]: BreedInfo merges parent fields first then child fields; inherited method signatures copied to child prefix in functions table
+- [Phase 12]: super resolves to parent breed type in check_identifier; super.method() validated in check_call before general method dispatch
 
 ### Pending Todos
 
@@ -111,5 +116,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 11-03-PLAN.md
+Stopped at: Completed 12-01-PLAN.md
 Resume file: None
