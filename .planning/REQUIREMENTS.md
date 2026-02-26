@@ -17,11 +17,11 @@ Requirements for v1.1 Language Completeness milestone. Each maps to roadmap phas
 
 ### Default Parameters
 
-- [ ] **DPARM-01**: User can define functions with trailing default parameter values using `fn f(a: int, b: int = 5)` syntax
-- [ ] **DPARM-02**: Default values are compile-time constants (int, float, str, bool literals)
-- [ ] **DPARM-03**: Compiler fills missing arguments with defaults at call site — `f(10)` compiles as `f(10, 5)`
-- [ ] **DPARM-04**: Type checker validates default value types match parameter annotations
-- [ ] **DPARM-05**: Non-default parameters cannot follow default parameters (enforced at parse time)
+- [x] **DPARM-01**: User can define functions with trailing default parameter values using `fn f(a: int, b: int = 5)` syntax
+- [x] **DPARM-02**: Default values are compile-time constants (int, float, str, bool literals)
+- [x] **DPARM-03**: Compiler fills missing arguments with defaults at call site — `f(10)` compiles as `f(10, 5)`
+- [x] **DPARM-04**: Type checker validates default value types match parameter annotations
+- [x] **DPARM-05**: Non-default parameters cannot follow default parameters (enforced at parse time)
 
 ### Dictionaries
 
@@ -131,11 +131,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | INFRA-03 | Phase 8 | Complete |
 | INFRA-04 | Phase 8 | Complete |
 | INFRA-05 | Phase 8 | Complete |
-| DPARM-01 | Phase 8 | Pending |
-| DPARM-02 | Phase 8 | Pending |
-| DPARM-03 | Phase 8 | Pending |
-| DPARM-04 | Phase 8 | Pending |
-| DPARM-05 | Phase 8 | Pending |
+| DPARM-01 | Phase 8 | Complete |
+| DPARM-02 | Phase 8 | Complete |
+| DPARM-03 | Phase 8 | Complete |
+| DPARM-04 | Phase 8 | Complete |
+| DPARM-05 | Phase 8 | Complete |
 | DICT-01 | Phase 9 | Pending |
 | DICT-02 | Phase 9 | Pending |
 | DICT-03 | Phase 9 | Pending |
