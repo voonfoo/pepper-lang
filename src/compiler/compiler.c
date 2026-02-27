@@ -1491,6 +1491,7 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
     /* Create child compiler for function body */
     Compiler child;
     init_compiler(&child, c, c->source);
+    child.repl_globals = c->repl_globals;
 
     /* Create a new ObjFunction */
     ObjFunction* fn = new_function();
@@ -1562,8 +1563,19 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
                                     node->fn_def.defaults, pnames);
     }
 
-    /* Add the function name as a local variable in the parent scope */
-    add_local(c, node->fn_def.name, false);
+    if (c->scope_depth == 0 && c->repl_globals != NULL) {
+        /* REPL top-level: define function as immutable global */
+        Token name = node->fn_def.name;
+        ObjString* name_str = copy_string(name.start, name.length);
+        int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
+        emit_byte(c, (uint8_t)name_idx, node->line, node->column);
+        emit_byte(c, 0, node->line, node->column);  /* is_mutable = false */
+        stage_pending_global(c, name_str->chars, name_str->length, false);
+    } else {
+        /* Script mode / nested scope: keep as local */
+        add_local(c, node->fn_def.name, false);
+    }
 }
 
 /* ---------- Breed definition compilation ---------- */
@@ -1698,7 +1710,20 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
             int upvalue_idx = resolve_upvalue(c, &parent_token);
             if (upvalue_idx != -1) {
                 emit_bytes(c, OP_GET_UPVALUE, (uint8_t)upvalue_idx, line, col);
+            } else if (c->repl_globals != NULL) {
+                /* REPL: parent breed should be a known global */
+                CompilerGlobal* pg = find_global_any(c, parent_token.start, parent_token.length);
+                if (pg != NULL) {
+                    ObjString* parent_str = copy_string(parent_token.start, parent_token.length);
+                    int pidx = chunk_add_constant(current_chunk(c), OBJ_VAL(parent_str));
+                    emit_bytes(c, OP_GET_GLOBAL, (uint8_t)pidx, line, col);
+                } else {
+                    c->had_error = true;
+                    fprintf(stderr, "error: undefined breed '%.*s' at line %d\n",
+                            parent_token.length, parent_token.start, line);
+                }
             } else {
+                /* Script mode: assume global (existing behavior for native/late-bound) */
                 ObjString* parent_str = copy_string(parent_token.start, parent_token.length);
                 int pidx = chunk_add_constant(current_chunk(c), OBJ_VAL(parent_str));
                 emit_bytes(c, OP_GET_GLOBAL, (uint8_t)pidx, line, col);
@@ -1719,6 +1744,7 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
         /* Create child compiler for method body */
         Compiler child;
         init_compiler(&child, c, c->source);
+        child.repl_globals = c->repl_globals;
 
         ObjFunction* fn = new_function();
         fn->arity = member->fn_def.param_count;
@@ -1807,6 +1833,25 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
     if (node->breed_def.has_parent) {
         copy_inherited_defaults(node->breed_def.name.start, node->breed_def.name.length,
                                 node->breed_def.parent_name.start, node->breed_def.parent_name.length);
+    }
+
+    /* REPL mode: also define the breed as a global so it persists across inputs.
+     * The class is already on the stack as a local. Push a copy via OP_GET_LOCAL
+     * and consume it with OP_DEFINE_GLOBAL. The local stays on the stack and is
+     * cleaned up when the chunk returns. */
+    if (c->scope_depth == 0 && c->repl_globals != NULL) {
+        Token bname = node->breed_def.name;
+        /* Find the local slot for the breed (just added above) */
+        int breed_slot = resolve_local(c, &bname);
+        if (breed_slot != -1) {
+            emit_bytes(c, OP_GET_LOCAL, (uint8_t)breed_slot, line, col);
+            ObjString* bname_str = copy_string(bname.start, bname.length);
+            int bname_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(bname_str));
+            emit_byte(c, OP_DEFINE_GLOBAL, line, col);
+            emit_byte(c, (uint8_t)bname_idx, line, col);
+            emit_byte(c, 0, line, col);  /* is_mutable = false */
+            stage_pending_global(c, bname_str->chars, bname_str->length, false);
+        }
     }
 }
 
@@ -2312,9 +2357,25 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
     }
 
     /* After OP_IMPORT, the VM pushes each imported value onto the stack.
-     * Add each imported name as a local variable (bound to the stack value). */
-    for (int i = 0; i < node->retrieve.name_count; i++) {
-        add_local(c, node->retrieve.names[i], false);
+     * In REPL mode, define them as globals; in script mode, add as locals. */
+    if (c->scope_depth == 0 && c->repl_globals != NULL) {
+        /* REPL: OP_IMPORT pushed values in order [name0, name1, ...nameN-1].
+         * nameN-1 is on top. Emit OP_DEFINE_GLOBAL in reverse order
+         * so each pop matches the correct name. */
+        for (int i = node->retrieve.name_count - 1; i >= 0; i--) {
+            Token iname = node->retrieve.names[i];
+            ObjString* iname_str = copy_string(iname.start, iname.length);
+            int iname_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(iname_str));
+            emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
+            emit_byte(c, (uint8_t)iname_idx, node->line, node->column);
+            emit_byte(c, 0, node->line, node->column);  /* is_mutable = false */
+            stage_pending_global(c, iname_str->chars, iname_str->length, false);
+        }
+    } else {
+        /* Script mode: add each imported name as a local */
+        for (int i = 0; i < node->retrieve.name_count; i++) {
+            add_local(c, node->retrieve.names[i], false);
+        }
     }
 }
 
