@@ -28,6 +28,21 @@ typedef struct {
     bool is_local;     /* true = captured from immediately enclosing scope's locals */
 } CompilerUpvalue;
 
+/* A known global variable tracked by the compiler across REPL inputs. */
+typedef struct {
+    const char* name;      /* Pointer into interned string (ObjString->chars) */
+    int name_len;
+    bool is_mutable;       /* true = mut, false = let/fn/breed/retrieve */
+} CompilerGlobal;
+
+/* Persistent compiler state across REPL inputs.
+ * Owned by the REPL loop, passed into compile(). NULL in script mode. */
+typedef struct {
+    CompilerGlobal* entries;
+    int count;
+    int capacity;
+} CompilerGlobals;
+
 /* Compiler state for an AST-walking bytecode compiler.
  * Self-referencing struct to support nested function compilation. */
 typedef struct Compiler Compiler;
@@ -50,6 +65,14 @@ struct Compiler {
     int continue_jumps[MAX_BREAK_JUMPS]; /* Pending continue forward-jumps (range loops only) */
     int continue_jump_count;        /* Number of pending continues */
     bool is_range_loop;             /* true if innermost loop is a range loop */
+
+    /* REPL globals state (NULL in script mode) */
+    CompilerGlobals* repl_globals;
+
+    /* Pending globals for current compilation (atomic commit on success) */
+    CompilerGlobal* pending_globals;
+    int pending_count;
+    int pending_capacity;
 };
 
 /* Result of compilation. */
@@ -67,5 +90,23 @@ CompileResult compile(ASTNode* program, const char* source, bool repl_mode);
 
 /* Backward-compatible macro for REPL compilation. */
 #define compile_repl(p, s) compile((p), (s), true)
+
+/* Initialize/free persistent compiler globals state for REPL. */
+void compiler_globals_init(CompilerGlobals* cg);
+void compiler_globals_free(CompilerGlobals* cg);
+
+/* Pre-register native function names in the compiler globals list.
+ * Must be called after compiler_globals_init(). */
+void compiler_globals_preregister_natives(CompilerGlobals* cg);
+
+/* Compile with persistent REPL globals state.
+ * On success, new globals are committed to `globals`.
+ * On failure, `globals` is unchanged (atomic). */
+CompileResult compile_repl_persistent(ASTNode* program, const char* source,
+                                       CompilerGlobals* globals);
+
+/* Free breed/fn_defaults registries that persist during REPL mode.
+ * Call once when the REPL exits. */
+void compiler_cleanup_repl_registries(void);
 
 #endif /* PEPPER_COMPILER_H */
