@@ -11,6 +11,14 @@
 #define FRAMES_MAX 256
 #define STACK_MAX 16384
 
+/* Global variable entry stored in vm->globals table.
+ * Both native functions and user-defined globals use this wrapper
+ * so OP_GET_GLOBAL has a single uniform code path. */
+typedef struct {
+    Value value;       /* The stored value */
+    bool is_mutable;   /* true = mut (assignable), false = let (immutable) */
+} GlobalEntry;
+
 /* A single call frame in the VM's call stack. */
 typedef struct {
     ObjClosure* closure;    /* The closure being executed */

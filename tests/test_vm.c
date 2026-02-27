@@ -1150,8 +1150,13 @@ void test_vm_input_registered(void) {
     void* val = table_get(&vm.globals, "input", 5);
     TEST_ASSERT_NOT_NULL(val);
 
-    /* It should be an ObjNative. */
-    ObjNative* native = (ObjNative*)val;
+    /* Globals table now stores GlobalEntry*, unwrap to get the Value. */
+    GlobalEntry* entry = (GlobalEntry*)val;
+    TEST_ASSERT_FALSE(entry->is_mutable);  /* natives are immutable */
+    TEST_ASSERT_TRUE(IS_OBJ(entry->value));
+
+    /* The wrapped value should be an ObjNative. */
+    ObjNative* native = AS_NATIVE(entry->value);
     TEST_ASSERT_EQUAL_INT(OBJ_NATIVE, native->obj.type);
     TEST_ASSERT_EQUAL_INT(1, native->arity);
     TEST_ASSERT_EQUAL_STRING("input", native->name);

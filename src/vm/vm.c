@@ -1456,8 +1456,8 @@ static void* dispatch_table[] = {
                     runtime_error(vm, "Ruh-roh! Undefined variable '%s', pup!", name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
-                /* The value in globals is an Obj pointer (e.g., ObjNative*). */
-                PUSH(OBJ_VAL((Obj*)val));
+                GlobalEntry* entry = (GlobalEntry*)val;
+                PUSH(entry->value);
                 DISPATCH();
             }
 
@@ -2843,6 +2843,15 @@ void vm_free(VM* vm) {
     vm->objects = NULL;
     vm->object_count = 0;
 
+    /* Free GlobalEntry* values in globals table before freeing the table */
+    if (vm->globals.entries != NULL) {
+        for (int i = 0; i < vm->globals.capacity; i++) {
+            Entry* e = &vm->globals.entries[i];
+            if (e->is_occupied && !e->is_tombstone && e->value != NULL) {
+                free(e->value);  /* free the GlobalEntry* */
+            }
+        }
+    }
     table_free(&vm->globals);
     table_free(&vm->strings);
 
@@ -2907,5 +2916,8 @@ InterpretResult vm_interpret(VM* vm, ObjFunction* function, const char* source, 
 void define_native(VM* vm, const char* name, NativeFn function, int arity) {
     ObjNative* native = new_native(function, arity, name);
     ObjString* name_str = copy_string(name, (int)strlen(name));
-    table_set(&vm->globals, name_str->chars, name_str->length, native);
+    GlobalEntry* entry = (GlobalEntry*)malloc(sizeof(GlobalEntry));
+    entry->value = OBJ_VAL(native);
+    entry->is_mutable = false;  /* natives are always immutable */
+    table_set(&vm->globals, name_str->chars, name_str->length, entry);
 }
