@@ -41,7 +41,7 @@ Full details: `.planning/milestones/v1.1-ROADMAP.md`
 
 **Milestone Goal:** Make the REPL a first-class execution environment that supports the full language with type checking and persistent state.
 
-- [ ] **Phase 14: VM Globals Infrastructure** - Add OP_DEFINE_GLOBAL/OP_SET_GLOBAL opcodes and VM handlers so values can persist across REPL inputs
+- [x] **Phase 14: VM Globals Infrastructure** - Add OP_DEFINE_GLOBAL/OP_SET_GLOBAL opcodes and VM handlers so values can persist across REPL inputs (completed 2026-02-27)
 - [ ] **Phase 15: Compiler REPL Globals Emission** - Teach the compiler to emit global opcodes for top-level REPL declarations, delivering cross-input state persistence
 - [ ] **Phase 16: Persistent Type Checker** - Add CheckerState with long-lived arena so the type checker works across REPL inputs
 - [ ] **Phase 17: Error Recovery and Script Parity** - Atomic input processing so failed inputs leave state unchanged, plus full script-mode parity
@@ -143,7 +143,7 @@ Note: Phase 18 (Multi-line) is independent of Phases 16-17 and could be develope
 | 11. Matrices | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 12. Breed Inheritance | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 13. Pattern Matching | v1.1 | 2/2 | Complete | 2026-02-26 |
-| 14. VM Globals Infrastructure | 1/2 | In Progress|  | - |
+| 14. VM Globals Infrastructure | 2/2 | Complete   | 2026-02-27 | - |
 | 15. Compiler REPL Globals Emission | v1.2 | 0/0 | Not started | - |
 | 16. Persistent Type Checker | v1.2 | 0/0 | Not started | - |
 | 17. Error Recovery and Script Parity | v1.2 | 0/0 | Not started | - |
