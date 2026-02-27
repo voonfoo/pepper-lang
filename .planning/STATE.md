@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: REPL Completeness
 status: unknown
-last_updated: "2026-02-27T02:01:56.453Z"
+last_updated: "2026-02-27T03:46:54Z"
 progress:
   total_phases: 1
   completed_phases: 1
-  total_plans: 2
-  completed_plans: 2
+  total_plans: 3
+  completed_plans: 3
 ---
 
 # Project State
@@ -23,9 +23,9 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 15 of 19 (Compiler REPL Globals Emission) — second of 6 phases in v1.2
-Plan: 1 of 3 in current phase
+Plan: 2 of 3 in current phase
 Status: Executing Phase 15
-Last activity: 2026-02-27 — Completed 15-01 (CompilerGlobals + REPL emission)
+Last activity: 2026-02-27 — Completed 15-02 (fn/breed/retrieve REPL emission)
 
 Progress: [██████████] 100%
 
@@ -41,7 +41,7 @@ Progress: [██████████] 100%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 14. VM Globals Infrastructure | 2 | 6min | 3min |
-| 15. Compiler REPL Globals Emission | 1/3 | 3min | 3min |
+| 15. Compiler REPL Globals Emission | 2/3 | 5min | 2.5min |
 | 16. Persistent Type Checker | 0 | - | - |
 | 17. Error Recovery and Script Parity | 0 | - | - |
 | 18. Multi-line Input | 0 | - | - |
@@ -63,6 +63,9 @@ Recent decisions affecting current work:
 - Pending globals staged in Compiler, committed to CompilerGlobals only on success (atomic semantics) (15-01)
 - compile_repl_persistent() is separate function from compile() for zero-risk backward compatibility (15-01)
 - REPL breed/fn_defaults registries not freed per-input, cleaned up on exit (15-01)
+- emit_breed_def uses dual local+global pattern: add_local for method resolution + OP_DEFINE_GLOBAL for persistence (15-02)
+- emit_retrieve uses reverse-order OP_DEFINE_GLOBAL to match LIFO stack pop order with name array (15-02)
+- Child compilers in emit_fn_def/emit_breed_def get repl_globals propagated for reading cross-input globals (15-02)
 
 ### Pending Todos
 
@@ -75,5 +78,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: Completed 15-01-PLAN.md
+Stopped at: Completed 15-02-PLAN.md
 Resume file: None

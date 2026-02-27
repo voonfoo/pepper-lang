@@ -10,9 +10,9 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 ### State Persistence
 
 - [x] **STATE-01**: User can define a variable in one REPL input and use it in subsequent inputs
-- [ ] **STATE-02**: User can define a function in one REPL input and call it in subsequent inputs
-- [ ] **STATE-03**: User can define a breed in one REPL input and instantiate it in subsequent inputs
-- [ ] **STATE-04**: User can define a breed with tricks and call those tricks on instances across inputs
+- [x] **STATE-02**: User can define a function in one REPL input and call it in subsequent inputs
+- [x] **STATE-03**: User can define a breed in one REPL input and instantiate it in subsequent inputs
+- [x] **STATE-04**: User can define a breed with tricks and call those tricks on instances across inputs
 
 ### Type Checking
 
@@ -31,7 +31,7 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 ### Script Parity
 
 - [ ] **PARITY-01**: All language features work identically in REPL and script mode
-- [ ] **PARITY-02**: Module imports via `retrieve` work in the REPL
+- [x] **PARITY-02**: Module imports via `retrieve` work in the REPL
 - [ ] **PARITY-03**: Error messages in REPL match script mode quality and formatting
 
 ### Redefinition
@@ -71,9 +71,9 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 | Requirement | Phase | Status |
 |-------------|-------|--------|
 | STATE-01 | Phase 15 | Complete |
-| STATE-02 | Phase 15 | Pending |
-| STATE-03 | Phase 15 | Pending |
-| STATE-04 | Phase 15 | Pending |
+| STATE-02 | Phase 15 | Complete |
+| STATE-03 | Phase 15 | Complete |
+| STATE-04 | Phase 15 | Complete |
 | TYPE-01 | Phase 16 | Pending |
 | TYPE-02 | Phase 16 | Pending |
 | TYPE-03 | Phase 16 | Pending |
@@ -83,7 +83,7 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 | MULTI-03 | Phase 18 | Pending |
 | MULTI-04 | Phase 18 | Pending |
 | PARITY-01 | Phase 17 | Pending |
-| PARITY-02 | Phase 15 | Pending |
+| PARITY-02 | Phase 15 | Complete |
 | PARITY-03 | Phase 17 | Pending |
 | REDEF-01 | Phase 19 | Pending |
 | REDEF-02 | Phase 19 | Pending |
