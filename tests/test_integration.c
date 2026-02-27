@@ -110,6 +110,73 @@ static InterpretResult run_program(const char* source) {
     return result;
 }
 
+/* ---- REPL multi-input test infrastructure ---- */
+
+/* State for a simulated REPL session (persists across inputs). */
+typedef struct {
+    VM vm;
+    CompilerGlobals globals;
+} ReplSession;
+
+/* Initialize a REPL session. Call once at the start of each test. */
+static void repl_session_init(ReplSession* s) {
+    vm_init(&s->vm);
+    register_builtin_natives(&s->vm);
+    register_all_stdlib();
+    compiler_globals_init(&s->globals);
+    compiler_globals_preregister_natives(&s->globals);
+}
+
+/* Free a REPL session. Call once at the end of each test. */
+static void repl_session_free(ReplSession* s) {
+    compiler_cleanup_repl_registries();
+    compiler_globals_free(&s->globals);
+    vm_free(&s->vm);
+}
+
+/* Execute one REPL input in a session. Returns the InterpretResult.
+ * Captures bark() output into captured_output.
+ * On compile error, returns INTERPRET_COMPILE_ERROR without running the VM. */
+static InterpretResult repl_input(ReplSession* s, const char* source) {
+    Arena arena = arena_create(64 * 1024);
+
+    /* Parse */
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    /* Skip type checker (REPL mode -- same as repl.c) */
+
+    /* Compile with persistent globals */
+    CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
+    arena_destroy(&arena);
+
+    if (comp.had_error) {
+        return INTERPRET_COMPILE_ERROR;
+    }
+
+    /* Execute */
+    capture_start();
+    InterpretResult result = vm_interpret(&s->vm, comp.function, source, "<repl>");
+    capture_end();
+
+    return result;
+}
+
+/* Execute one REPL input without capture (for setup steps where we don't care about output). */
+static InterpretResult repl_input_silent(ReplSession* s, const char* source) {
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
+    CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
+    arena_destroy(&arena);
+    if (comp.had_error) { return INTERPRET_COMPILE_ERROR; }
+    InterpretResult result = vm_interpret(&s->vm, comp.function, source, "<repl>");
+    return result;
+}
+
 /* ---------- Unity hooks ---------- */
 
 void setUp(void) {
@@ -1631,6 +1698,186 @@ void test_default_param_breed_method(void) {
     TEST_ASSERT_EQUAL_STRING("[INFO] app: started\n[ERROR] app: failed\n", captured_output);
 }
 
+/* ========== REPL State Persistence Tests (Phase 15) ========== */
+
+void test_repl_let_variable_persistence(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "let x = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_mut_reassignment_across_inputs(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "mut x = 1\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input_silent(&s, "x = 99\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    InterpretResult r3 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("99\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_function_persistence(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "fn add(a: int, b: int): int:\n    fetch a + b\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input(&s, "bark(add(1, 2))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_breed_persistence(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input(&s, "let d = Dog(\"Rex\", 5)\nbark(d.name)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("Rex\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_breed_with_tricks(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Cat:\n"
+        "    name: str\n"
+        "    trick greet(): str:\n"
+        "        fetch \"Meow, I'm \" + paw.name\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input(&s,
+        "let c = Cat(\"Whiskers\")\n"
+        "bark(c.greet())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("Meow, I'm Whiskers\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_retrieve_persistence(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "retrieve sqrt from \"math\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r2 = repl_input(&s, "bark(sqrt(4.0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_immutable_assign_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "let x = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Assigning to immutable should be a compile error */
+    InterpretResult r2 = repl_input_silent(&s, "x = 99\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r2);
+
+    repl_session_free(&s);
+}
+
+void test_repl_atomic_failure_recovery(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r1 = repl_input_silent(&s, "let x = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad input: reference undefined variable (compile error) */
+    InterpretResult r2 = repl_input_silent(&s, "bark(undefined_var)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r2);
+
+    /* Previous state should be intact */
+    InterpretResult r3 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_multiple_variables(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    repl_input_silent(&s, "let a = 10\n");
+    repl_input_silent(&s, "let b = 20\n");
+    repl_input_silent(&s, "let c = 30\n");
+
+    InterpretResult r = repl_input(&s, "bark(a + b + c)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("60\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_function_calling_function(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    repl_input_silent(&s, "fn double(n: int): int:\n    fetch n * 2\n");
+    repl_input_silent(&s, "fn quadruple(n: int): int:\n    fetch double(double(n))\n");
+
+    InterpretResult r = repl_input(&s, "bark(quadruple(5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_function_reads_global_variable(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Define a global variable */
+    InterpretResult r1 = repl_input_silent(&s, "let x = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Define a function that reads the global variable */
+    InterpretResult r2 = repl_input_silent(&s, "fn foo(): int:\n    fetch x\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    /* Call the function and verify it returns the global's value */
+    InterpretResult r3 = repl_input(&s, "bark(foo())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    repl_session_free(&s);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -1839,6 +2086,19 @@ int main(void) {
     RUN_TEST(test_compile_repl_statement_returns_void);
     RUN_TEST(test_repl_variable_persistence);
     RUN_TEST(test_normal_compile_still_pops_expression);
+
+    /* REPL state persistence tests (Phase 15) */
+    RUN_TEST(test_repl_let_variable_persistence);
+    RUN_TEST(test_repl_mut_reassignment_across_inputs);
+    RUN_TEST(test_repl_function_persistence);
+    RUN_TEST(test_repl_breed_persistence);
+    RUN_TEST(test_repl_breed_with_tricks);
+    RUN_TEST(test_repl_retrieve_persistence);
+    RUN_TEST(test_repl_immutable_assign_error);
+    RUN_TEST(test_repl_atomic_failure_recovery);
+    RUN_TEST(test_repl_multiple_variables);
+    RUN_TEST(test_repl_function_calling_function);
+    RUN_TEST(test_repl_function_reads_global_variable);
 
     return UNITY_END();
 }
