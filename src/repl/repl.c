@@ -242,7 +242,7 @@ static char* check_multiline(char* first_line) {
 
 /* Execute a single REPL input. The VM persists across calls.
  * If the input is a single expression statement, display its value with "=> ". */
-static void repl_execute(VM* vm, const char* input) {
+static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals) {
     /* Create per-iteration arena (64 KB) */
     Arena arena = arena_create(64 * 1024);
 
@@ -275,8 +275,8 @@ static void repl_execute(VM* vm, const char* input) {
      * so it would report false "undefined variable" errors. Runtime errors
      * still catch type mismatches. */
 
-    /* Compile in REPL mode (expression values stay on stack) */
-    CompileResult comp = compile_repl(pr.program, input);
+    /* Compile in REPL mode with persistent globals state */
+    CompileResult comp = compile_repl_persistent(pr.program, input, globals);
     arena_destroy(&arena);
 
     if (comp.had_error) {
@@ -311,6 +311,11 @@ void run_repl(void) {
     register_builtin_natives(&vm);
     register_all_stdlib();
 
+    /* Initialize persistent compiler state for REPL globals */
+    CompilerGlobals compiler_globals;
+    compiler_globals_init(&compiler_globals);
+    compiler_globals_preregister_natives(&compiler_globals);
+
     /* Set up linenoise */
     linenoiseSetMultiLine(1);
     linenoiseHistorySetMaxLen(256);
@@ -343,7 +348,7 @@ void run_repl(void) {
         }
 
         /* Execute */
-        repl_execute(&vm, full_input);
+        repl_execute(&vm, full_input, &compiler_globals);
 
         free(full_input);
     }
@@ -352,6 +357,8 @@ void run_repl(void) {
 
     /* Cleanup */
     repl_vm = NULL;
+    compiler_cleanup_repl_registries();
+    compiler_globals_free(&compiler_globals);
     vm_free(&vm);
     intern_table_free();
 }

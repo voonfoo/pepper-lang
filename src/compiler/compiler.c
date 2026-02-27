@@ -85,6 +85,108 @@ static BreedFieldInfo* breed_registry = NULL;
  * value on the stack (no OP_POP) so the REPL can display the result. */
 static bool compiler_repl_mode = false;
 
+/* ---- CompilerGlobals persistent state ---- */
+
+void compiler_globals_init(CompilerGlobals* cg) {
+    cg->entries = NULL;
+    cg->count = 0;
+    cg->capacity = 0;
+}
+
+void compiler_globals_free(CompilerGlobals* cg) {
+    free(cg->entries);
+    cg->entries = NULL;
+    cg->count = 0;
+    cg->capacity = 0;
+}
+
+static void add_compiler_global(CompilerGlobals* cg, const char* name, int name_len, bool is_mutable) {
+    if (cg->count >= cg->capacity) {
+        int new_cap = cg->capacity < 8 ? 8 : cg->capacity * 2;
+        cg->entries = realloc(cg->entries, sizeof(CompilerGlobal) * (size_t)new_cap);
+        cg->capacity = new_cap;
+    }
+    cg->entries[cg->count].name = name;
+    cg->entries[cg->count].name_len = name_len;
+    cg->entries[cg->count].is_mutable = is_mutable;
+    cg->count++;
+}
+
+void compiler_globals_preregister_natives(CompilerGlobals* cg) {
+    /* Only "input" is registered via define_native() in the VM.
+     * bark is a dedicated opcode (OP_BARK), not a global. */
+    add_compiler_global(cg, "input", 5, false);
+}
+
+/* Find a global in the committed CompilerGlobals list. Returns NULL if not found. */
+static CompilerGlobal* find_compiler_global(CompilerGlobals* cg, const char* name, int name_len) {
+    for (int i = 0; i < cg->count; i++) {
+        if (cg->entries[i].name_len == name_len &&
+            memcmp(cg->entries[i].name, name, (size_t)name_len) == 0) {
+            return &cg->entries[i];
+        }
+    }
+    return NULL;
+}
+
+/* ---- Pending globals (atomic commit) ---- */
+
+static void stage_pending_global(Compiler* c, const char* name, int name_len, bool is_mutable) {
+    if (c->pending_count >= c->pending_capacity) {
+        int new_cap = c->pending_capacity < 8 ? 8 : c->pending_capacity * 2;
+        c->pending_globals = realloc(c->pending_globals, sizeof(CompilerGlobal) * (size_t)new_cap);
+        c->pending_capacity = new_cap;
+    }
+    c->pending_globals[c->pending_count].name = name;
+    c->pending_globals[c->pending_count].name_len = name_len;
+    c->pending_globals[c->pending_count].is_mutable = is_mutable;
+    c->pending_count++;
+}
+
+/* Find a global in the pending list. Returns NULL if not found. */
+static CompilerGlobal* find_pending_global(Compiler* c, const char* name, int name_len) {
+    for (int i = 0; i < c->pending_count; i++) {
+        if (c->pending_globals[i].name_len == name_len &&
+            memcmp(c->pending_globals[i].name, name, (size_t)name_len) == 0) {
+            return &c->pending_globals[i];
+        }
+    }
+    return NULL;
+}
+
+/* Find a global in either pending or committed lists. Pending checked first. */
+static CompilerGlobal* find_global_any(Compiler* c, const char* name, int name_len) {
+    CompilerGlobal* g = find_pending_global(c, name, name_len);
+    if (g != NULL) return g;
+    if (c->repl_globals != NULL) {
+        return find_compiler_global(c->repl_globals, name, name_len);
+    }
+    return NULL;
+}
+
+/* Commit pending globals to the persistent list (called on success). */
+static void commit_pending_globals(Compiler* c) {
+    if (c->repl_globals == NULL) return;
+    for (int i = 0; i < c->pending_count; i++) {
+        add_compiler_global(c->repl_globals,
+                            c->pending_globals[i].name,
+                            c->pending_globals[i].name_len,
+                            c->pending_globals[i].is_mutable);
+    }
+    free(c->pending_globals);
+    c->pending_globals = NULL;
+    c->pending_count = 0;
+    c->pending_capacity = 0;
+}
+
+/* Discard pending globals (called on error). */
+static void discard_pending_globals(Compiler* c) {
+    free(c->pending_globals);
+    c->pending_globals = NULL;
+    c->pending_count = 0;
+    c->pending_capacity = 0;
+}
+
 static void register_breed_fields(const char* name, int name_len,
                                    const char** field_names, int* field_name_lens,
                                    int field_count) {
@@ -500,8 +602,19 @@ static void emit_identifier(Compiler* c, ASTNode* node) {
         return;
     }
 
-    /* Check if this is a native built-in function (stored in VM globals). */
-    if (is_native_builtin(name.start, name.length)) {
+    /* REPL mode: check pending + committed globals */
+    if (c->repl_globals != NULL) {
+        CompilerGlobal* g = find_global_any(c, name.start, name.length);
+        if (g != NULL) {
+            ObjString* str = copy_string(name.start, name.length);
+            int idx = chunk_add_constant(current_chunk(c), OBJ_VAL(str));
+            emit_bytes(c, OP_GET_GLOBAL, (uint8_t)idx, node->line, node->column);
+            return;
+        }
+    }
+
+    /* Script mode: check hardcoded native builtins (unchanged path) */
+    if (c->repl_globals == NULL && is_native_builtin(name.start, name.length)) {
         ObjString* str = copy_string(name.start, name.length);
         int idx = chunk_add_constant(current_chunk(c), OBJ_VAL(str));
         emit_bytes(c, OP_GET_GLOBAL, (uint8_t)idx, node->line, node->column);
@@ -558,7 +671,19 @@ static void emit_var_decl(Compiler* c, ASTNode* node) {
         /* Compile the initializer -- its value ends up on stack at the local's slot */
         emit_node(c, node->var_decl.initializer);
     }
-    add_local(c, node->var_decl.name, node->var_decl.is_mutable);
+
+    if (c->scope_depth == 0 && c->repl_globals != NULL) {
+        /* REPL top-level: define as global instead of local */
+        Token name = node->var_decl.name;
+        ObjString* name_str = copy_string(name.start, name.length);
+        int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
+        emit_byte(c, (uint8_t)name_idx, node->line, node->column);
+        emit_byte(c, node->var_decl.is_mutable ? 1 : 0, node->line, node->column);
+        stage_pending_global(c, name_str->chars, name_str->length, node->var_decl.is_mutable);
+    } else {
+        add_local(c, node->var_decl.name, node->var_decl.is_mutable);
+    }
 }
 
 static void emit_assign(Compiler* c, ASTNode* node) {
@@ -601,7 +726,7 @@ static void emit_assign(Compiler* c, ASTNode* node) {
     /* Compile the value expression */
     emit_node(c, node->assign.value);
 
-    /* Find the local or upvalue */
+    /* Find the local, upvalue, or global */
     ASTNode* target = node->assign.target;
     Token name = target->identifier.name;
     int slot = resolve_local(c, &name);
@@ -611,6 +736,25 @@ static void emit_assign(Compiler* c, ASTNode* node) {
         int upvalue = resolve_upvalue(c, &name);
         if (upvalue != -1) {
             emit_bytes(c, OP_SET_UPVALUE, (uint8_t)upvalue, line, col);
+        } else if (c->repl_globals != NULL) {
+            /* REPL mode: check pending + committed globals */
+            CompilerGlobal* g = find_global_any(c, name.start, name.length);
+            if (g != NULL) {
+                if (!g->is_mutable) {
+                    c->had_error = true;
+                    fprintf(stderr, "error: cannot assign to immutable variable '%.*s' at line %d\n",
+                            name.length, name.start, line);
+                    return;
+                }
+                ObjString* str = copy_string(name.start, name.length);
+                int idx = chunk_add_constant(current_chunk(c), OBJ_VAL(str));
+                emit_bytes(c, OP_SET_GLOBAL, (uint8_t)idx, line, col);
+            } else {
+                c->had_error = true;
+                fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
+                        name.length, name.start, line);
+                return;
+            }
         } else {
             c->had_error = true;
             fprintf(stderr, "error: undefined variable '%.*s' at line %d\n",
@@ -2340,4 +2484,41 @@ CompileResult compile(ASTNode* program, const char* source, bool repl_mode) {
     result.had_error = compiler.had_error;
     result.function = fn;
     return result;
+}
+
+CompileResult compile_repl_persistent(ASTNode* program, const char* source,
+                                       CompilerGlobals* globals) {
+    Compiler compiler;
+    init_compiler(&compiler, NULL, source);
+
+    ObjFunction* fn = new_function();
+    compiler.function = fn;
+
+    /* Thread persistent globals into the compiler */
+    compiler.repl_globals = globals;
+
+    compiler_repl_mode = true;
+    emit_node(&compiler, program);
+    compiler_repl_mode = false;
+
+    /* Atomic commit: only persist new globals if compilation succeeded */
+    if (!compiler.had_error) {
+        commit_pending_globals(&compiler);
+    } else {
+        discard_pending_globals(&compiler);
+    }
+
+    /* In REPL mode, do NOT free breed_registry and fn_defaults_registry.
+     * They must persist across inputs so breed instantiation with named args
+     * and method calls with default params work in subsequent inputs. */
+
+    CompileResult result;
+    result.had_error = compiler.had_error;
+    result.function = fn;
+    return result;
+}
+
+void compiler_cleanup_repl_registries(void) {
+    free_breed_registry();
+    free_fn_defaults_registry();
 }
