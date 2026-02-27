@@ -1102,6 +1102,8 @@ static void* dispatch_table[] = {
     [OP_GET_LOCAL]      = &&op_OP_GET_LOCAL,
     [OP_SET_LOCAL]      = &&op_OP_SET_LOCAL,
     [OP_GET_GLOBAL]     = &&op_OP_GET_GLOBAL,
+    [OP_DEFINE_GLOBAL]  = &&op_OP_DEFINE_GLOBAL,
+    [OP_SET_GLOBAL]     = &&op_OP_SET_GLOBAL,
     [OP_JUMP]           = &&op_OP_JUMP,
     [OP_JUMP_IF_FALSE]  = &&op_OP_JUMP_IF_FALSE,
     [OP_LOOP]           = &&op_OP_LOOP,
@@ -1458,6 +1460,47 @@ static void* dispatch_table[] = {
                 }
                 GlobalEntry* entry = (GlobalEntry*)val;
                 PUSH(entry->value);
+                DISPATCH();
+            }
+
+            CASE(OP_DEFINE_GLOBAL): {
+                uint8_t name_idx = READ_BYTE();
+                uint8_t is_mutable = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+                Value val = POP();
+
+                /* Strict: error if already defined (redefinition deferred to Phase 19) */
+                if (table_get(&vm->globals, name->chars, name->length) != NULL) {
+                    runtime_error(vm, "Ruh-roh! Global '%s' is already defined, pup!", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                GlobalEntry* entry = (GlobalEntry*)malloc(sizeof(GlobalEntry));
+                entry->value = val;
+                entry->is_mutable = (is_mutable != 0);
+                table_set(&vm->globals, name->chars, name->length, entry);
+                DISPATCH();
+            }
+
+            CASE(OP_SET_GLOBAL): {
+                uint8_t name_idx = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+
+                void* existing = table_get(&vm->globals, name->chars, name->length);
+                if (existing == NULL) {
+                    runtime_error(vm, "Ruh-roh! Undefined variable '%s', pup!", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                GlobalEntry* entry = (GlobalEntry*)existing;
+                if (!entry->is_mutable) {
+                    runtime_error(vm, "Ruh-roh! Cannot assign to immutable variable '%s', pup!", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                entry->value = PEEK(0);  /* leave value on stack */
                 DISPATCH();
             }
 
