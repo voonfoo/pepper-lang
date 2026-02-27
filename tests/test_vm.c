@@ -1162,6 +1162,204 @@ void test_vm_input_registered(void) {
     TEST_ASSERT_EQUAL_STRING("input", native->name);
 }
 
+/* Phase 14 Plan 02: OP_DEFINE_GLOBAL and OP_SET_GLOBAL tests */
+
+void test_vm_define_global_get_global_int(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Push value 42 */
+    emit_constant(&chunk, INT_VAL(42), 1);
+    /* OP_DEFINE_GLOBAL "x" mut */
+    ObjString* name = copy_string("x", 1);
+    int name_idx = chunk_add_constant(&chunk, OBJ_VAL(name));
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, 1, 1, 0);  /* is_mutable = true */
+    /* OP_GET_GLOBAL "x" */
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    /* Return */
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "let x = 42; x", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(42, AS_INT(vm.last_result));
+}
+
+void test_vm_define_set_get_global_mutable(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    /* Define mut x = 10 */
+    emit_constant(&chunk, INT_VAL(10), 1);
+    ObjString* name = copy_string("x", 1);
+    int name_idx = chunk_add_constant(&chunk, OBJ_VAL(name));
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, 1, 1, 0);  /* is_mutable = true */
+    /* Set x = 99 */
+    emit_constant(&chunk, INT_VAL(99), 1);
+    chunk_write(&chunk, OP_SET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, OP_POP, 1, 0);  /* discard SET result from stack */
+    /* Get x */
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "mut x = 10; x = 99; x", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(99, AS_INT(vm.last_result));
+}
+
+void test_vm_define_global_already_defined_error(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    ObjString* name = copy_string("x", 1);
+    int name_idx = chunk_add_constant(&chunk, OBJ_VAL(name));
+    /* Define x = 1 */
+    emit_constant(&chunk, INT_VAL(1), 1);
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, 1, 1, 0);
+    /* Try to define x = 2 (should error) */
+    emit_constant(&chunk, INT_VAL(2), 1);
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, 1, 1, 0);
+    chunk_write(&chunk, OP_FALSE, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "let x = 1; let x = 2", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+}
+
+void test_vm_set_global_undefined_error(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    ObjString* name = copy_string("y", 1);
+    int name_idx = chunk_add_constant(&chunk, OBJ_VAL(name));
+    emit_constant(&chunk, INT_VAL(5), 1);
+    chunk_write(&chunk, OP_SET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "y = 5", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+}
+
+void test_vm_set_global_immutable_error(void) {
+    Chunk chunk;
+    chunk_init(&chunk);
+    ObjString* name = copy_string("x", 1);
+    int name_idx = chunk_add_constant(&chunk, OBJ_VAL(name));
+    /* Define immutable x = 42 (is_mutable = 0) */
+    emit_constant(&chunk, INT_VAL(42), 1);
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, 0, 1, 0);  /* is_mutable = false (let) */
+    /* Try to set x = 99 (should error) */
+    emit_constant(&chunk, INT_VAL(99), 1);
+    chunk_write(&chunk, OP_SET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "let x = 42; x = 99", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+}
+
+void test_vm_global_persists_across_interpret(void) {
+    /* First interpret: define global x = 42 */
+    Chunk chunk1;
+    chunk_init(&chunk1);
+    emit_constant(&chunk1, INT_VAL(42), 1);
+    ObjString* name1 = copy_string("x", 1);
+    int name_idx1 = chunk_add_constant(&chunk1, OBJ_VAL(name1));
+    chunk_write(&chunk1, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk1, (uint8_t)name_idx1, 1, 0);
+    chunk_write(&chunk1, 1, 1, 0);  /* mut */
+    chunk_write(&chunk1, OP_FALSE, 1, 0);
+    chunk_write(&chunk1, OP_RETURN, 1, 0);
+    InterpretResult r1 = run_chunk(&vm, &chunk1, "mut x = 42", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Second interpret: get global x (should still be 42) */
+    Chunk chunk2;
+    chunk_init(&chunk2);
+    ObjString* name2 = copy_string("x", 1);
+    int name_idx2 = chunk_add_constant(&chunk2, OBJ_VAL(name2));
+    chunk_write(&chunk2, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk2, (uint8_t)name_idx2, 1, 0);
+    chunk_write(&chunk2, OP_RETURN, 1, 0);
+    InterpretResult r2 = run_chunk(&vm, &chunk2, "x", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(42, AS_INT(vm.last_result));
+}
+
+void test_vm_native_still_works_after_global_entry(void) {
+    /* Register builtins so "input" native is available as a GlobalEntry */
+    register_builtin_natives(&vm);
+
+    /* Also define a user global via OP_DEFINE_GLOBAL */
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, INT_VAL(100), 1);
+    ObjString* user_name = copy_string("myvar", 5);
+    int user_idx = chunk_add_constant(&chunk, OBJ_VAL(user_name));
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)user_idx, 1, 0);
+    chunk_write(&chunk, 1, 1, 0);  /* mutable */
+
+    /* Verify native "input" is still retrievable via OP_GET_GLOBAL */
+    ObjString* input_name = copy_string("input", 5);
+    int input_idx = chunk_add_constant(&chunk, OBJ_VAL(input_name));
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)input_idx, 1, 0);
+    /* Pop the native function, then get user global to return */
+    chunk_write(&chunk, OP_POP, 1, 0);
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)user_idx, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult result = run_chunk(&vm, &chunk, "myvar", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_EQUAL_INT64(100, AS_INT(vm.last_result));
+}
+
+void test_vm_define_global_various_types(void) {
+    /* Define float global */
+    Chunk chunk;
+    chunk_init(&chunk);
+    emit_constant(&chunk, FLOAT_VAL(3.14), 1);
+    ObjString* pi_name = copy_string("pi", 2);
+    int pi_idx = chunk_add_constant(&chunk, OBJ_VAL(pi_name));
+    chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)pi_idx, 1, 0);
+    chunk_write(&chunk, 0, 1, 0);  /* immutable */
+    /* Get it back */
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)pi_idx, 1, 0);
+    chunk_write(&chunk, OP_RETURN, 1, 0);
+    InterpretResult r1 = run_chunk(&vm, &chunk, "let pi = 3.14; pi", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_DOUBLE_WITHIN(0.001, 3.14, AS_FLOAT(vm.last_result));
+
+    /* Define bool global (reuse same VM -- tests multi-global coexistence) */
+    Chunk chunk2;
+    chunk_init(&chunk2);
+    chunk_write(&chunk2, OP_TRUE, 1, 0);
+    ObjString* flag_name = copy_string("flag", 4);
+    int flag_idx = chunk_add_constant(&chunk2, OBJ_VAL(flag_name));
+    chunk_write(&chunk2, OP_DEFINE_GLOBAL, 1, 0);
+    chunk_write(&chunk2, (uint8_t)flag_idx, 1, 0);
+    chunk_write(&chunk2, 0, 1, 0);  /* immutable */
+    chunk_write(&chunk2, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk2, (uint8_t)flag_idx, 1, 0);
+    chunk_write(&chunk2, OP_RETURN, 1, 0);
+    InterpretResult r2 = run_chunk(&vm, &chunk2, "let flag = true; flag", "test.poodle");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_TRUE(vm.has_last_result);
+    TEST_ASSERT_TRUE(AS_BOOL(vm.last_result));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -1255,6 +1453,16 @@ int main(void) {
     RUN_TEST(test_vm_native_call_dispatch);
     RUN_TEST(test_vm_native_wrong_arity);
     RUN_TEST(test_vm_input_registered);
+
+    /* Phase 14 Plan 02: OP_DEFINE_GLOBAL and OP_SET_GLOBAL */
+    RUN_TEST(test_vm_define_global_get_global_int);
+    RUN_TEST(test_vm_define_set_get_global_mutable);
+    RUN_TEST(test_vm_define_global_already_defined_error);
+    RUN_TEST(test_vm_set_global_undefined_error);
+    RUN_TEST(test_vm_set_global_immutable_error);
+    RUN_TEST(test_vm_global_persists_across_interpret);
+    RUN_TEST(test_vm_native_still_works_after_global_entry);
+    RUN_TEST(test_vm_define_global_various_types);
 
     return UNITY_END();
 }

@@ -126,6 +126,16 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return byte_instruction("OP_SET_LOCAL", chunk, offset);
         case OP_GET_GLOBAL:
             return constant_instruction("OP_GET_GLOBAL", chunk, offset);
+        case OP_DEFINE_GLOBAL: {
+            uint8_t name_idx = chunk->code[offset + 1];
+            uint8_t is_mutable = chunk->code[offset + 2];
+            fprintf(stderr, "%-16s %4d '", "OP_DEFINE_GLOBAL", name_idx);
+            value_print(ARRAY_GET(chunk->constants, Value, name_idx), stderr);
+            fprintf(stderr, "' %s\n", is_mutable ? "mut" : "let");
+            return offset + 3;
+        }
+        case OP_SET_GLOBAL:
+            return constant_instruction("OP_SET_GLOBAL", chunk, offset);
         case OP_JUMP:
             return jump_instruction("OP_JUMP", 1, chunk, offset);
         case OP_JUMP_IF_FALSE:
