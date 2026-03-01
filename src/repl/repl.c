@@ -11,6 +11,7 @@
 
 #include "repl/repl.h"
 #include "parser/parser.h"
+#include "checker/checker.h"
 #include "compiler/compiler.h"
 #include "vm/vm.h"
 #include "vm/object.h"
@@ -242,7 +243,7 @@ static char* check_multiline(char* first_line) {
 
 /* Execute a single REPL input. The VM persists across calls.
  * If the input is a single expression statement, display its value with "=> ". */
-static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals) {
+static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, CheckerState* checker_state) {
     /* Create per-iteration arena (64 KB) */
     Arena arena = arena_create(64 * 1024);
 
@@ -270,10 +271,13 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals) {
         is_displayable_expr = !is_bark;
     }
 
-    /* Skip type checking in REPL mode for v1.
-     * The checker doesn't track cross-input state (previously defined globals),
-     * so it would report false "undefined variable" errors. Runtime errors
-     * still catch type mismatches. */
+    /* Type-check in REPL mode with persistent checker state */
+    CheckResult cr = check_repl(pr.program, input, &arena, checker_state);
+    if (cr.had_error) {
+        print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), input, "<repl>");
+        arena_destroy(&arena);
+        return;
+    }
 
     /* Compile in REPL mode with persistent globals state */
     CompileResult comp = compile_repl_persistent(pr.program, input, globals);
@@ -316,6 +320,11 @@ void run_repl(void) {
     compiler_globals_init(&compiler_globals);
     compiler_globals_preregister_natives(&compiler_globals);
 
+    /* Initialize persistent checker state for REPL type checking */
+    CheckerState checker_state;
+    checker_state_init(&checker_state);
+    checker_state_preregister_natives(&checker_state);
+
     /* Set up linenoise */
     linenoiseSetMultiLine(1);
     linenoiseHistorySetMaxLen(256);
@@ -348,7 +357,7 @@ void run_repl(void) {
         }
 
         /* Execute */
-        repl_execute(&vm, full_input, &compiler_globals);
+        repl_execute(&vm, full_input, &compiler_globals, &checker_state);
 
         free(full_input);
     }
@@ -359,6 +368,7 @@ void run_repl(void) {
     repl_vm = NULL;
     compiler_cleanup_repl_registries();
     compiler_globals_free(&compiler_globals);
+    checker_state_free(&checker_state);
     vm_free(&vm);
     intern_table_free();
 }

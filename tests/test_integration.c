@@ -116,6 +116,7 @@ static InterpretResult run_program(const char* source) {
 typedef struct {
     VM vm;
     CompilerGlobals globals;
+    CheckerState checker_state;
 } ReplSession;
 
 /* Initialize a REPL session. Call once at the start of each test. */
@@ -125,12 +126,15 @@ static void repl_session_init(ReplSession* s) {
     register_all_stdlib();
     compiler_globals_init(&s->globals);
     compiler_globals_preregister_natives(&s->globals);
+    checker_state_init(&s->checker_state);
+    checker_state_preregister_natives(&s->checker_state);
 }
 
 /* Free a REPL session. Call once at the end of each test. */
 static void repl_session_free(ReplSession* s) {
     compiler_cleanup_repl_registries();
     compiler_globals_free(&s->globals);
+    checker_state_free(&s->checker_state);
     vm_free(&s->vm);
 }
 
@@ -147,7 +151,12 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
         return INTERPRET_COMPILE_ERROR;
     }
 
-    /* Skip type checker (REPL mode -- same as repl.c) */
+    /* Type-check with persistent checker state */
+    CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
+    if (cr.had_error) {
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
 
     /* Compile with persistent globals */
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
@@ -170,6 +179,8 @@ static InterpretResult repl_input_silent(ReplSession* s, const char* source) {
     Arena arena = arena_create(64 * 1024);
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
+    CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
+    if (cr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
     arena_destroy(&arena);
     if (comp.had_error) { return INTERPRET_COMPILE_ERROR; }
@@ -177,11 +188,25 @@ static InterpretResult repl_input_silent(ReplSession* s, const char* source) {
     return result;
 }
 
+/* Check if a REPL input produces a type error (without running compilation or VM).
+ * Returns true if check_repl reports an error, false otherwise.
+ * Used by TYPE-01 through TYPE-04 tests below. */
+static bool repl_input_has_type_error(ReplSession* s, const char* source) {
+    Arena arena = arena_create(64 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) { arena_destroy(&arena); return false; /* parse error, not type error */ }
+    CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
+    bool had_type_error = cr.had_error;
+    arena_destroy(&arena);
+    return had_type_error;
+}
+
 /* ---------- Unity hooks ---------- */
 
 void setUp(void) {
     intern_table_init();
     captured_output[0] = '\0';
+    (void)repl_input_has_type_error;  /* suppress unused warning until TYPE tests below */
 }
 
 void tearDown(void) {

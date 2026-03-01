@@ -4364,7 +4364,8 @@ static PepperType check_program_repl(Checker* c, CheckerState* state) {
         check_node(c, c->program->program.stmts[i], NULL);
     }
 
-    symtable_pop_scope(&c->symbols);
+    /* Do NOT pop scope here -- harvest_new_definitions needs to read scope 0.
+     * symtable_free() in check_repl will clean up all scopes. */
     return TYPE_VOID_VAL;
 }
 
