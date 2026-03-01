@@ -206,7 +206,6 @@ static bool repl_input_has_type_error(ReplSession* s, const char* source) {
 void setUp(void) {
     intern_table_init();
     captured_output[0] = '\0';
-    (void)repl_input_has_type_error;  /* suppress unused warning until TYPE tests below */
 }
 
 void tearDown(void) {
@@ -1903,6 +1902,148 @@ void test_repl_function_reads_global_variable(void) {
     repl_session_free(&s);
 }
 
+/* ========== TYPE-01 through TYPE-04: REPL type checking ========== */
+
+/* TYPE-01: Compile-time type errors in REPL */
+
+void test_repl_type_error_int_string_mismatch(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "let x: int = \"hello\"\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_type_error_str_int_mismatch(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "let y: str = 42\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_valid_input_no_false_positive(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    InterpretResult r1 = repl_input_silent(&s, "let x: int = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    InterpretResult r2 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* TYPE-02: Cross-input variable/function/breed recognition */
+
+void test_repl_cross_input_variable_recognition(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    InterpretResult r1 = repl_input_silent(&s, "let x: int = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    InterpretResult r2 = repl_input(&s, "let y: int = x + 1\nbark(y)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("43\n", captured_output);
+    repl_session_free(&s);
+}
+
+void test_repl_cross_input_function_recognition(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    InterpretResult r1 = repl_input_silent(&s, "fn add(a: int, b: int): int:\n    fetch a + b\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    InterpretResult r2 = repl_input(&s, "bark(add(10, 20))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+    repl_session_free(&s);
+}
+
+void test_repl_cross_input_breed_recognition(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    InterpretResult r1 = repl_input_silent(&s, "breed Dog:\n    name: str\n    age: int\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    InterpretResult r2 = repl_input(&s, "let d = Dog(\"Rex\", 3)\nbark(d.name)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("Rex\n", captured_output);
+    repl_session_free(&s);
+}
+
+void test_repl_cross_input_mut_variable(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    InterpretResult r1 = repl_input_silent(&s, "mut counter: int = 0\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    InterpretResult r2 = repl_input_silent(&s, "counter = counter + 1\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    InterpretResult r3 = repl_input(&s, "bark(counter)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* TYPE-03: Function call signature validation across inputs */
+
+void test_repl_cross_input_fn_wrong_arg_type(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    repl_input_silent(&s, "fn greet(name: str): str:\n    fetch \"Hi \" + name\n");
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "greet(42)\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_cross_input_fn_wrong_arg_count(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    repl_input_silent(&s, "fn add(a: int, b: int): int:\n    fetch a + b\n");
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "add(1)\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_stdlib_type_check(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    repl_input_silent(&s, "retrieve sqrt from \"math\"\n");
+    /* sqrt expects float, passing string should be type error */
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "sqrt(\"hello\")\n"));
+    repl_session_free(&s);
+}
+
+/* TYPE-04: Breed field access validation across inputs */
+
+void test_repl_cross_input_breed_nonexistent_field(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    repl_input_silent(&s, "breed Dog:\n    name: str\n    age: int\n");
+    repl_input_silent(&s, "let d = Dog(\"Rex\", 3)\n");
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "bark(d.nonexistent)\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_cross_input_breed_field_type_valid(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    repl_input_silent(&s, "breed Dog:\n    name: str\n    age: int\n");
+    InterpretResult r = repl_input(&s, "let d = Dog(\"Rex\", 3)\nlet n: str = d.name\nbark(n)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("Rex\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* Atomic rejection: type error preserves previous state */
+
+void test_repl_atomic_rejection_preserves_state(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    /* Good input: define x */
+    InterpretResult r1 = repl_input_silent(&s, "let x: int = 42\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    /* Bad input: type error (should NOT corrupt state) */
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "let bad: int = \"oops\"\n"));
+    /* Good input: use x from first input */
+    InterpretResult r3 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+    repl_session_free(&s);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -2124,6 +2265,21 @@ int main(void) {
     RUN_TEST(test_repl_multiple_variables);
     RUN_TEST(test_repl_function_calling_function);
     RUN_TEST(test_repl_function_reads_global_variable);
+
+    /* TYPE-01 through TYPE-04: REPL type checking */
+    RUN_TEST(test_repl_type_error_int_string_mismatch);
+    RUN_TEST(test_repl_type_error_str_int_mismatch);
+    RUN_TEST(test_repl_valid_input_no_false_positive);
+    RUN_TEST(test_repl_cross_input_variable_recognition);
+    RUN_TEST(test_repl_cross_input_function_recognition);
+    RUN_TEST(test_repl_cross_input_breed_recognition);
+    RUN_TEST(test_repl_cross_input_mut_variable);
+    RUN_TEST(test_repl_cross_input_fn_wrong_arg_type);
+    RUN_TEST(test_repl_cross_input_fn_wrong_arg_count);
+    RUN_TEST(test_repl_stdlib_type_check);
+    RUN_TEST(test_repl_cross_input_breed_nonexistent_field);
+    RUN_TEST(test_repl_cross_input_breed_field_type_valid);
+    RUN_TEST(test_repl_atomic_rejection_preserves_state);
 
     return UNITY_END();
 }
