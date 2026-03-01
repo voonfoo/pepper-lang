@@ -13,6 +13,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Portable strdup (POSIX strdup not available under strict C17). */
+static char* checker_strdup(const char* s) {
+    size_t len = strlen(s);
+    char* copy = malloc(len + 1);
+    if (copy != NULL) memcpy(copy, s, len + 1);
+    return copy;
+}
+
+/* Duplicate a non-null-terminated string of known length. */
+static char* checker_strndup(const char* s, int len) {
+    char* copy = malloc((size_t)(len + 1));
+    if (copy != NULL) {
+        memcpy(copy, s, (size_t)len);
+        copy[len] = '\0';
+    }
+    return copy;
+}
+
 /* ---------- Type name utility ---------- */
 
 const char* type_name(PepperTypeKind kind) {
@@ -287,6 +305,156 @@ typedef struct BreedInfo {
      * with prefix "BreedName.methodName" */
 } BreedInfo;
 
+/* ---------- Persistent type structs (malloc'd, for REPL CheckerState) ---------- */
+
+/* Persistent (malloc'd) equivalents of arena-allocated checker types.
+ * These survive across REPL inputs in CheckerState. */
+typedef struct {
+    PepperType type;       /* For compound types, nested pointers are malloc'd */
+    bool is_mutable;
+} PersistentSymbol;
+
+typedef struct {
+    char* name;            /* malloc'd copy */
+    int name_len;
+    PepperType* param_types;  /* malloc'd array */
+    int param_count;
+    int required_param_count;
+    bool* has_default;     /* malloc'd array (NULL if no defaults) */
+    PepperType return_type;
+    bool accepts_any;
+} PersistentFnSig;
+
+typedef struct PersistentBreedInfo {
+    char* name;            /* malloc'd copy */
+    int name_len;
+    PepperType* field_types;      /* malloc'd array */
+    char** field_names;           /* malloc'd array of malloc'd strings */
+    int* field_name_lens;         /* malloc'd array */
+    int field_count;
+    int own_field_count;
+    struct PersistentBreedInfo* parent;  /* pointer into CheckerState.breeds table */
+} PersistentBreedInfo;
+
+/* Deep-clone a PepperType using malloc (not arena).
+ * For simple types, just copies the kind. For compound types, recursively
+ * malloc's nested structures. */
+static PepperType clone_type_malloc(const PepperType* src) {
+    PepperType result = *src;
+    switch (src->kind) {
+        case TYPE_ARRAY:
+            if (src->array.element_type != NULL) {
+                result.array.element_type = malloc(sizeof(PepperType));
+                *result.array.element_type = clone_type_malloc(src->array.element_type);
+            }
+            break;
+        case TYPE_DICT:
+            if (src->dict.key_type != NULL) {
+                result.dict.key_type = malloc(sizeof(PepperType));
+                *result.dict.key_type = clone_type_malloc(src->dict.key_type);
+            }
+            if (src->dict.value_type != NULL) {
+                result.dict.value_type = malloc(sizeof(PepperType));
+                *result.dict.value_type = clone_type_malloc(src->dict.value_type);
+            }
+            break;
+        case TYPE_SET:
+            if (src->set.element_type != NULL) {
+                result.set.element_type = malloc(sizeof(PepperType));
+                *result.set.element_type = clone_type_malloc(src->set.element_type);
+            }
+            break;
+        case TYPE_TUPLE:
+            if (src->tuple.count > 0 && src->tuple.element_types != NULL) {
+                result.tuple.element_types = malloc(sizeof(PepperType) * (size_t)src->tuple.count);
+                for (int i = 0; i < src->tuple.count; i++) {
+                    result.tuple.element_types[i] = clone_type_malloc(&src->tuple.element_types[i]);
+                }
+            }
+            break;
+        case TYPE_BREED:
+            if (src->breed.name != NULL) {
+                char* name_copy = malloc((size_t)(src->breed.name_len + 1));
+                memcpy(name_copy, src->breed.name, (size_t)src->breed.name_len);
+                name_copy[src->breed.name_len] = '\0';
+                result.breed.name = name_copy;
+            }
+            break;
+        case TYPE_FUNCTION:
+            if (src->function.param_count > 0 && src->function.param_types != NULL) {
+                result.function.param_types = malloc(sizeof(PepperType) * (size_t)src->function.param_count);
+                for (int i = 0; i < src->function.param_count; i++) {
+                    result.function.param_types[i] = clone_type_malloc(&src->function.param_types[i]);
+                }
+            }
+            if (src->function.return_type != NULL) {
+                result.function.return_type = malloc(sizeof(PepperType));
+                *result.function.return_type = clone_type_malloc(src->function.return_type);
+            }
+            break;
+        default:
+            /* Simple types: INT, FLOAT, BOOL, STR, VOID, ERROR, MATRIX */
+            break;
+    }
+    return result;
+}
+
+/* Free malloc'd compound type data. Does NOT free the PepperType struct itself
+ * (it may be embedded in a PersistentSymbol or PersistentFnSig). */
+static void free_type_malloc(PepperType* type) {
+    switch (type->kind) {
+        case TYPE_ARRAY:
+            if (type->array.element_type != NULL) {
+                free_type_malloc(type->array.element_type);
+                free(type->array.element_type);
+            }
+            break;
+        case TYPE_DICT:
+            if (type->dict.key_type != NULL) {
+                free_type_malloc(type->dict.key_type);
+                free(type->dict.key_type);
+            }
+            if (type->dict.value_type != NULL) {
+                free_type_malloc(type->dict.value_type);
+                free(type->dict.value_type);
+            }
+            break;
+        case TYPE_SET:
+            if (type->set.element_type != NULL) {
+                free_type_malloc(type->set.element_type);
+                free(type->set.element_type);
+            }
+            break;
+        case TYPE_TUPLE:
+            if (type->tuple.element_types != NULL) {
+                for (int i = 0; i < type->tuple.count; i++) {
+                    free_type_malloc(&type->tuple.element_types[i]);
+                }
+                free(type->tuple.element_types);
+            }
+            break;
+        case TYPE_BREED:
+            if (type->breed.name != NULL) {
+                free((void*)type->breed.name);
+            }
+            break;
+        case TYPE_FUNCTION:
+            if (type->function.param_types != NULL) {
+                for (int i = 0; i < type->function.param_count; i++) {
+                    free_type_malloc(&type->function.param_types[i]);
+                }
+                free(type->function.param_types);
+            }
+            if (type->function.return_type != NULL) {
+                free_type_malloc(type->function.return_type);
+                free(type->function.return_type);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 /* Check if source type can be assigned to target type.
  * For non-breed types, this is identical to types_equal.
  * For breed types, walks the source breed's parent chain looking for target. */
@@ -339,6 +507,8 @@ typedef struct {
     const char* current_override_parent_breed;  /* parent breed name for super resolution */
     int current_override_parent_breed_len;
     int loop_depth;            /* 0 = not in loop, >0 = nested loop depth */
+    bool repl_mode;            /* true when running check_repl() */
+    CheckerState* repl_state;  /* persistent state (only set in REPL mode) */
 } Checker;
 
 /* ---------- Error reporting ---------- */
@@ -3470,6 +3640,89 @@ static const char* io_names[] = {
     "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
 };
 
+/* ---------- Stdlib type signature tables (for REPL mode) ---------- */
+
+typedef struct {
+    const char* name;
+    int param_count;
+    PepperTypeKind param_types[4]; /* max 4 params for any stdlib fn */
+    PepperTypeKind return_type;
+    bool is_constant;              /* true for PI, E (not a function) */
+} StdlibTypeSig;
+
+static const StdlibTypeSig math_sigs[] = {
+    {"abs",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
+    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
+    {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
+    {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"floor",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"ceil",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_FLOAT, false},
+    {"random", 0, {0},                                 TYPE_FLOAT, false},
+    {"PI",     0, {0},                                 TYPE_FLOAT, true},
+    {"E",      0, {0},                                 TYPE_FLOAT, true},
+    {NULL,     0, {0},                                 0,          false}
+};
+
+static const StdlibTypeSig str_sigs[] = {
+    {"trim",       1, {TYPE_STR},                    TYPE_STR,   false},
+    {"upper",      1, {TYPE_STR},                    TYPE_STR,   false},
+    {"lower",      1, {TYPE_STR},                    TYPE_STR,   false},
+    {"contains",   2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
+    {"starts_with",2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
+    {"ends_with",  2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
+    {"replace",    3, {TYPE_STR, TYPE_STR, TYPE_STR},TYPE_STR,   false},
+    {"repeat",     2, {TYPE_STR, TYPE_INT},          TYPE_STR,   false},
+    {"to_int",     1, {TYPE_STR},                    TYPE_INT,   false},
+    {"to_float",   1, {TYPE_STR},                    TYPE_FLOAT, false},
+    {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false},
+    {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
+    {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
+    {NULL,         0, {0},                           0,          false}
+};
+
+static const StdlibTypeSig io_sigs[] = {
+    {"read_file",  1, {TYPE_STR},            TYPE_STR,  false},
+    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_VOID, false},
+    {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false},
+    {"read",       1, {TYPE_INT},            TYPE_STR,  false},
+    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_VOID, false},
+    {"close",      1, {TYPE_INT},            TYPE_VOID, false},
+    {"read_line",  1, {TYPE_INT},            TYPE_STR,  false},
+    {NULL,         0, {0},                   0,         false}
+};
+
+/* Look up the stdlib signature table for a module. Returns NULL if unknown. */
+static const StdlibTypeSig* get_stdlib_type_sigs(const char* module,
+                                                  int module_len, int* count) {
+    const StdlibTypeSig* sigs = NULL;
+    if (module_len == 4 && memcmp(module, "math", 4) == 0) sigs = math_sigs;
+    else if (module_len == 3 && memcmp(module, "str", 3) == 0) sigs = str_sigs;
+    else if (module_len == 2 && memcmp(module, "io", 2) == 0) sigs = io_sigs;
+    if (sigs == NULL) { *count = 0; return NULL; }
+    int n = 0;
+    while (sigs[n].name != NULL) n++;
+    *count = n;
+    return sigs;
+}
+
+/* Find a stdlib signature by name within a signature table. */
+static const StdlibTypeSig* find_stdlib_sig(const StdlibTypeSig* sigs,
+                                             const char* name, int name_len) {
+    if (sigs == NULL) return NULL;
+    for (int i = 0; sigs[i].name != NULL; i++) {
+        if ((int)strlen(sigs[i].name) == name_len &&
+            memcmp(sigs[i].name, name, (size_t)name_len) == 0) {
+            return &sigs[i];
+        }
+    }
+    return NULL;
+}
+
 /* Check if a name is a known member of a stdlib module. */
 static bool is_known_stdlib_member(const char* module, int module_len,
                                     const char* member, int member_len) {
@@ -3495,6 +3748,13 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
 
     bool is_stdlib = is_stdlib_module(path, path_len);
 
+    /* In REPL mode, look up stdlib signature tables for proper types */
+    int sig_count = 0;
+    const StdlibTypeSig* sigs = NULL;
+    if (c->repl_mode && is_stdlib) {
+        sigs = get_stdlib_type_sigs(path, path_len, &sig_count);
+    }
+
     /* Register each imported name in the current scope */
     for (int i = 0; i < node->retrieve.name_count; i++) {
         Token name = node->retrieve.names[i];
@@ -3506,9 +3766,71 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                        path_len, path, name.length, name.start);
         }
 
-        Symbol* sym = arena_new(c->arena, Symbol, 1);
-        /* Use TYPE_ERROR (poison) to suppress further type errors.
+        /* In REPL mode with stdlib module: register with proper types */
+        if (c->repl_mode && sigs != NULL) {
+            const StdlibTypeSig* sig = find_stdlib_sig(sigs, name.start, name.length);
+            if (sig != NULL) {
+                if (sig->is_constant) {
+                    /* Constants (PI, E): register as a typed symbol */
+                    Symbol* sym = arena_new(c->arena, Symbol, 1);
+                    PepperType const_type;
+                    const_type.kind = sig->return_type;
+                    memset(&const_type.array, 0, sizeof(const_type.array));
+                    sym->type = const_type;
+                    sym->is_mutable = false;
+                    sym->decl_line = name.line;
+                    sym->decl_column = name.column;
+                    symtable_define(&c->symbols, name.start, name.length, sym);
+                } else {
+                    /* Functions: register both FunctionSignature and Symbol */
+                    FunctionSignature* fsig = arena_new(c->arena, FunctionSignature, 1);
+                    fsig->name = name.start;
+                    fsig->name_len = name.length;
+                    fsig->param_count = sig->param_count;
+                    fsig->required_param_count = sig->param_count;
+                    fsig->has_default = NULL;
+                    fsig->accepts_any = false;
+                    fsig->decl_line = name.line;
+                    fsig->decl_column = name.column;
+
+                    PepperType ret_type;
+                    ret_type.kind = sig->return_type;
+                    memset(&ret_type.array, 0, sizeof(ret_type.array));
+                    fsig->return_type = ret_type;
+
+                    if (sig->param_count > 0) {
+                        fsig->param_types = arena_new(c->arena, PepperType, sig->param_count);
+                        for (int p = 0; p < sig->param_count; p++) {
+                            fsig->param_types[p].kind = sig->param_types[p];
+                            memset(&fsig->param_types[p].array, 0, sizeof(fsig->param_types[p].array));
+                        }
+                    } else {
+                        fsig->param_types = NULL;
+                    }
+
+                    table_set(&c->functions, name.start, name.length, fsig);
+
+                    /* Also define as TYPE_FUNCTION symbol */
+                    Symbol* sym = arena_new(c->arena, Symbol, 1);
+                    PepperType fn_type;
+                    fn_type.kind = TYPE_FUNCTION;
+                    fn_type.function.param_types = fsig->param_types;
+                    fn_type.function.param_count = fsig->param_count;
+                    fn_type.function.return_type = (fsig->return_type.kind != TYPE_VOID)
+                        ? clone_type(&fsig->return_type, c->arena) : NULL;
+                    sym->type = fn_type;
+                    sym->is_mutable = false;
+                    sym->decl_line = name.line;
+                    sym->decl_column = name.column;
+                    symtable_define(&c->symbols, name.start, name.length, sym);
+                }
+                continue; /* Skip the default poison-type registration */
+            }
+        }
+
+        /* Default: Use TYPE_ERROR (poison) to suppress further type errors.
          * Runtime validates actual types. */
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
         sym->type = TYPE_ERROR_VAL;
         sym->is_mutable = false;
         sym->decl_line = name.line;
@@ -3632,6 +3954,8 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     c.current_override_parent_breed = NULL;
     c.current_override_parent_breed_len = 0;
     c.loop_depth = 0;
+    c.repl_mode = false;
+    c.repl_state = NULL;
 
     symtable_init(&c.symbols);
     table_init(&c.functions);
@@ -3658,6 +3982,444 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     }
 
     /* Cleanup */
+    symtable_free(&c.symbols);
+    table_free(&c.functions);
+    table_free(&c.breeds);
+    ARRAY_FREE(c.errors);
+
+    return result;
+}
+
+/* ---------- Public API: REPL persistent type checking ---------- */
+
+/* --- CheckerState lifecycle --- */
+
+void checker_state_init(CheckerState* cs) {
+    table_init(&cs->symbols);
+    table_init(&cs->functions);
+    table_init(&cs->breeds);
+}
+
+void checker_state_free(CheckerState* cs) {
+    /* Free all PersistentSymbol entries */
+    for (int i = 0; i < cs->symbols.capacity; i++) {
+        Entry* e = &cs->symbols.entries[i];
+        if (!e->is_occupied || e->is_tombstone) continue;
+        PersistentSymbol* psym = (PersistentSymbol*)e->value;
+        free_type_malloc(&psym->type);
+        free(psym);
+        free((void*)e->key);
+    }
+    table_free(&cs->symbols);
+
+    /* Free all PersistentFnSig entries */
+    for (int i = 0; i < cs->functions.capacity; i++) {
+        Entry* e = &cs->functions.entries[i];
+        if (!e->is_occupied || e->is_tombstone) continue;
+        PersistentFnSig* psig = (PersistentFnSig*)e->value;
+        free(psig->name);
+        if (psig->param_types != NULL) {
+            for (int p = 0; p < psig->param_count; p++) {
+                free_type_malloc(&psig->param_types[p]);
+            }
+            free(psig->param_types);
+        }
+        if (psig->has_default != NULL) free(psig->has_default);
+        free_type_malloc(&psig->return_type);
+        free(psig);
+        free((void*)e->key);
+    }
+    table_free(&cs->functions);
+
+    /* Free all PersistentBreedInfo entries */
+    for (int i = 0; i < cs->breeds.capacity; i++) {
+        Entry* e = &cs->breeds.entries[i];
+        if (!e->is_occupied || e->is_tombstone) continue;
+        PersistentBreedInfo* pbi = (PersistentBreedInfo*)e->value;
+        free(pbi->name);
+        if (pbi->field_types != NULL) {
+            for (int f = 0; f < pbi->field_count; f++) {
+                free_type_malloc(&pbi->field_types[f]);
+            }
+            free(pbi->field_types);
+        }
+        if (pbi->field_names != NULL) {
+            for (int f = 0; f < pbi->field_count; f++) {
+                free(pbi->field_names[f]);
+            }
+            free(pbi->field_names);
+        }
+        if (pbi->field_name_lens != NULL) free(pbi->field_name_lens);
+        free(pbi);
+        free((void*)e->key);
+    }
+    table_free(&cs->breeds);
+}
+
+void checker_state_preregister_natives(CheckerState* cs) {
+    /* Register bark: fn(any) -> void */
+    {
+        PersistentFnSig* psig = malloc(sizeof(PersistentFnSig));
+        psig->name = checker_strdup("bark");
+        psig->name_len = 4;
+        psig->param_types = NULL;
+        psig->param_count = 1;
+        psig->required_param_count = 1;
+        psig->has_default = NULL;
+        psig->return_type = TYPE_VOID_VAL;
+        psig->accepts_any = true;
+        char* key = checker_strdup("bark");
+        table_set(&cs->functions, key, 4, psig);
+
+        /* Also register as a symbol with TYPE_FUNCTION */
+        PersistentSymbol* sym = malloc(sizeof(PersistentSymbol));
+        sym->type.kind = TYPE_FUNCTION;
+        sym->type.function.param_types = NULL;
+        sym->type.function.param_count = 1;
+        sym->type.function.return_type = NULL; /* void */
+        sym->is_mutable = false;
+        char* skey = checker_strdup("bark");
+        table_set(&cs->symbols, skey, 4, sym);
+    }
+
+    /* Register input: fn(str) -> str */
+    {
+        PersistentFnSig* psig = malloc(sizeof(PersistentFnSig));
+        psig->name = checker_strdup("input");
+        psig->name_len = 5;
+        psig->param_types = malloc(sizeof(PepperType));
+        psig->param_types[0] = TYPE_STR_VAL;
+        psig->param_count = 1;
+        psig->required_param_count = 1;
+        psig->has_default = NULL;
+        psig->return_type = TYPE_STR_VAL;
+        psig->accepts_any = false;
+        char* key = checker_strdup("input");
+        table_set(&cs->functions, key, 5, psig);
+
+        /* Also register as a symbol with TYPE_FUNCTION */
+        PersistentSymbol* sym = malloc(sizeof(PersistentSymbol));
+        sym->type.kind = TYPE_FUNCTION;
+        sym->type.function.param_types = malloc(sizeof(PepperType));
+        sym->type.function.param_types[0] = TYPE_STR_VAL;
+        sym->type.function.param_count = 1;
+        PepperType* ret = malloc(sizeof(PepperType));
+        *ret = TYPE_STR_VAL;
+        sym->type.function.return_type = ret;
+        sym->is_mutable = false;
+        char* skey = checker_strdup("input");
+        table_set(&cs->symbols, skey, 5, sym);
+    }
+}
+
+/* --- Seed persistent state into per-input Checker --- */
+
+static void seed_persistent_state(Checker* c, CheckerState* state) {
+    /* Seed symbols: copy PersistentSymbol -> arena-allocated Symbol */
+    if (state->symbols.entries != NULL) {
+        for (int i = 0; i < state->symbols.capacity; i++) {
+            Entry* e = &state->symbols.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            PersistentSymbol* psym = (PersistentSymbol*)e->value;
+            Symbol* sym = arena_new(c->arena, Symbol, 1);
+            /* Clone the type into the arena for compound types */
+            sym->type = psym->type;
+            if (psym->type.kind == TYPE_ARRAY || psym->type.kind == TYPE_DICT ||
+                psym->type.kind == TYPE_SET || psym->type.kind == TYPE_TUPLE ||
+                psym->type.kind == TYPE_FUNCTION) {
+                /* Deep-clone compound type onto arena */
+                PepperType* cloned = clone_type(&psym->type, c->arena);
+                sym->type = *cloned;
+            }
+            /* For TYPE_BREED, name pointer from persistent state is stable (malloc'd) */
+            sym->is_mutable = psym->is_mutable;
+            sym->decl_line = 0;
+            sym->decl_column = 0;
+            symtable_define(&c->symbols, e->key, e->key_length, sym);
+        }
+    }
+
+    /* Seed functions: copy PersistentFnSig -> arena-allocated FunctionSignature */
+    if (state->functions.entries != NULL) {
+        for (int i = 0; i < state->functions.capacity; i++) {
+            Entry* e = &state->functions.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            PersistentFnSig* psig = (PersistentFnSig*)e->value;
+            FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+            /* name pointer from persistent state is stable (malloc'd) */
+            sig->name = psig->name;
+            sig->name_len = psig->name_len;
+            sig->param_count = psig->param_count;
+            sig->required_param_count = psig->required_param_count;
+            sig->return_type = psig->return_type;
+            sig->accepts_any = psig->accepts_any;
+            sig->decl_line = 0;
+            sig->decl_column = 0;
+
+            if (psig->param_count > 0 && psig->param_types != NULL) {
+                sig->param_types = arena_new(c->arena, PepperType, psig->param_count);
+                for (int p = 0; p < psig->param_count; p++) {
+                    sig->param_types[p] = psig->param_types[p];
+                }
+            } else {
+                sig->param_types = NULL;
+            }
+
+            if (psig->has_default != NULL) {
+                sig->has_default = arena_new(c->arena, bool, psig->param_count);
+                memcpy(sig->has_default, psig->has_default,
+                       sizeof(bool) * (size_t)psig->param_count);
+            } else {
+                sig->has_default = NULL;
+            }
+
+            table_set(&c->functions, e->key, e->key_length, sig);
+        }
+    }
+
+    /* Seed breeds: copy PersistentBreedInfo -> arena-allocated BreedInfo */
+    /* First pass: create BreedInfo entries without parent pointers */
+    if (state->breeds.entries != NULL) {
+        for (int i = 0; i < state->breeds.capacity; i++) {
+            Entry* e = &state->breeds.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            PersistentBreedInfo* pbi = (PersistentBreedInfo*)e->value;
+            BreedInfo* bi = arena_new(c->arena, BreedInfo, 1);
+            /* name pointer from persistent state is stable (malloc'd) */
+            bi->name = pbi->name;
+            bi->name_len = pbi->name_len;
+            bi->field_count = pbi->field_count;
+            bi->own_field_count = pbi->own_field_count;
+            bi->parent = NULL; /* Fix up in second pass */
+
+            if (pbi->field_count > 0) {
+                bi->field_types = arena_new(c->arena, PepperType, pbi->field_count);
+                bi->field_names = arena_new(c->arena, const char*, pbi->field_count);
+                bi->field_name_lens = arena_new(c->arena, int, pbi->field_count);
+                for (int f = 0; f < pbi->field_count; f++) {
+                    bi->field_types[f] = pbi->field_types[f];
+                    /* field_names from persistent state are stable (malloc'd) */
+                    bi->field_names[f] = pbi->field_names[f];
+                    bi->field_name_lens[f] = pbi->field_name_lens[f];
+                }
+            } else {
+                bi->field_types = NULL;
+                bi->field_names = NULL;
+                bi->field_name_lens = NULL;
+            }
+
+            table_set(&c->breeds, e->key, e->key_length, bi);
+        }
+
+        /* Second pass: fix up parent pointers */
+        for (int i = 0; i < state->breeds.capacity; i++) {
+            Entry* e = &state->breeds.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            PersistentBreedInfo* pbi = (PersistentBreedInfo*)e->value;
+            if (pbi->parent != NULL) {
+                BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, e->key, e->key_length);
+                /* Look up the parent by name in the checker's breeds table */
+                bi->parent = (BreedInfo*)table_get(&c->breeds,
+                                                    pbi->parent->name,
+                                                    pbi->parent->name_len);
+            }
+        }
+    }
+}
+
+/* --- Harvest new definitions from Checker into CheckerState --- */
+
+static void harvest_new_definitions(Checker* c, CheckerState* state) {
+    /* Harvest symbols from scope 0 (global scope) */
+    if (c->symbols.scope_count > 0) {
+        Table* global_scope = &c->symbols.scopes[0];
+        if (global_scope->entries != NULL) {
+            for (int i = 0; i < global_scope->capacity; i++) {
+                Entry* e = &global_scope->entries[i];
+                if (!e->is_occupied || e->is_tombstone) continue;
+                /* Skip if already in persistent state */
+                if (table_get(&state->symbols, e->key, e->key_length) != NULL) continue;
+
+                Symbol* sym = (Symbol*)e->value;
+                PersistentSymbol* psym = malloc(sizeof(PersistentSymbol));
+                psym->type = clone_type_malloc(&sym->type);
+                psym->is_mutable = sym->is_mutable;
+
+                char* key = checker_strndup(e->key, e->key_length);
+                table_set(&state->symbols, key, e->key_length, psym);
+            }
+        }
+    }
+
+    /* Harvest functions */
+    if (c->functions.entries != NULL) {
+        for (int i = 0; i < c->functions.capacity; i++) {
+            Entry* e = &c->functions.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            if (table_get(&state->functions, e->key, e->key_length) != NULL) continue;
+
+            FunctionSignature* sig = (FunctionSignature*)e->value;
+            PersistentFnSig* psig = malloc(sizeof(PersistentFnSig));
+            psig->name = checker_strdup(sig->name);
+            psig->name_len = sig->name_len;
+            psig->param_count = sig->param_count;
+            psig->required_param_count = sig->required_param_count;
+            psig->return_type = clone_type_malloc(&sig->return_type);
+            psig->accepts_any = sig->accepts_any;
+
+            if (sig->param_count > 0 && sig->param_types != NULL) {
+                psig->param_types = malloc(sizeof(PepperType) * (size_t)sig->param_count);
+                for (int p = 0; p < sig->param_count; p++) {
+                    psig->param_types[p] = clone_type_malloc(&sig->param_types[p]);
+                }
+            } else {
+                psig->param_types = NULL;
+            }
+
+            if (sig->has_default != NULL) {
+                psig->has_default = malloc(sizeof(bool) * (size_t)sig->param_count);
+                memcpy(psig->has_default, sig->has_default,
+                       sizeof(bool) * (size_t)sig->param_count);
+            } else {
+                psig->has_default = NULL;
+            }
+
+            char* key = checker_strndup(e->key, e->key_length);
+            table_set(&state->functions, key, e->key_length, psig);
+        }
+    }
+
+    /* Harvest breeds */
+    if (c->breeds.entries != NULL) {
+        /* First pass: create PersistentBreedInfo without parent pointers */
+        for (int i = 0; i < c->breeds.capacity; i++) {
+            Entry* e = &c->breeds.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            if (table_get(&state->breeds, e->key, e->key_length) != NULL) continue;
+
+            BreedInfo* bi = (BreedInfo*)e->value;
+            PersistentBreedInfo* pbi = malloc(sizeof(PersistentBreedInfo));
+            pbi->name = checker_strdup(bi->name);
+            pbi->name_len = bi->name_len;
+            pbi->field_count = bi->field_count;
+            pbi->own_field_count = bi->own_field_count;
+            pbi->parent = NULL; /* Fix up in second pass */
+
+            if (bi->field_count > 0) {
+                pbi->field_types = malloc(sizeof(PepperType) * (size_t)bi->field_count);
+                pbi->field_names = malloc(sizeof(char*) * (size_t)bi->field_count);
+                pbi->field_name_lens = malloc(sizeof(int) * (size_t)bi->field_count);
+                for (int f = 0; f < bi->field_count; f++) {
+                    pbi->field_types[f] = clone_type_malloc(&bi->field_types[f]);
+                    pbi->field_names[f] = checker_strndup(bi->field_names[f], bi->field_name_lens[f]);
+                    pbi->field_name_lens[f] = bi->field_name_lens[f];
+                }
+            } else {
+                pbi->field_types = NULL;
+                pbi->field_names = NULL;
+                pbi->field_name_lens = NULL;
+            }
+
+            char* key = checker_strndup(e->key, e->key_length);
+            table_set(&state->breeds, key, e->key_length, pbi);
+        }
+
+        /* Second pass: fix up parent pointers for newly harvested breeds */
+        for (int i = 0; i < c->breeds.capacity; i++) {
+            Entry* e = &c->breeds.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            BreedInfo* bi = (BreedInfo*)e->value;
+            if (bi->parent == NULL) continue;
+
+            PersistentBreedInfo* pbi = (PersistentBreedInfo*)table_get(
+                &state->breeds, e->key, e->key_length);
+            if (pbi != NULL && pbi->parent == NULL) {
+                pbi->parent = (PersistentBreedInfo*)table_get(
+                    &state->breeds, bi->parent->name, bi->parent->name_len);
+            }
+        }
+    }
+}
+
+/* --- check_program_repl: REPL variant of check_program --- */
+
+static PepperType check_program_repl(Checker* c, CheckerState* state) {
+    symtable_push_scope(&c->symbols);
+
+    /* Seed persistent state BEFORE Pass 1 */
+    seed_persistent_state(c, state);
+
+    /* Pass 1: Register fn/breed signatures from CURRENT input */
+    for (int i = 0; i < c->program->program.stmt_count; i++) {
+        ASTNode* stmt = c->program->program.stmts[i];
+        if (stmt != NULL && stmt->type == NODE_FN_DEF)
+            register_function_signature(c, stmt);
+        if (stmt != NULL && stmt->type == NODE_BREED_DEF)
+            register_breed(c, stmt);
+    }
+    /* Skip register_builtin_bark/input -- already in persistent state */
+
+    /* Pass 2: Type-check all statements */
+    for (int i = 0; i < c->program->program.stmt_count; i++) {
+        check_node(c, c->program->program.stmts[i], NULL);
+    }
+
+    symtable_pop_scope(&c->symbols);
+    return TYPE_VOID_VAL;
+}
+
+/* --- check_repl: Public API for REPL type checking --- */
+
+CheckResult check_repl(ASTNode* program, const char* source,
+                       Arena* arena, CheckerState* state) {
+    Checker c;
+    c.program = program;
+    c.source = source;
+    c.arena = arena;
+    c.error_count = 0;
+    c.had_error = false;
+    c.current_fn_return = TYPE_VOID_VAL;
+    c.in_function = false;
+    c.in_method = false;
+    c.current_breed = NULL;
+    c.current_breed_len = 0;
+    c.in_override = false;
+    c.current_override_parent_breed = NULL;
+    c.current_override_parent_breed_len = 0;
+    c.loop_depth = 0;
+    c.repl_mode = true;
+    c.repl_state = state;
+
+    symtable_init(&c.symbols);
+    table_init(&c.functions);
+    table_init(&c.breeds);
+    ARRAY_INIT(c.errors, TypeErrorInfo);
+
+    if (program != NULL) {
+        check_program_repl(&c, state);
+    }
+
+    /* Atomic commit/discard */
+    if (!c.had_error && state != NULL) {
+        harvest_new_definitions(&c, state);
+    }
+    /* On error: do nothing -- CheckerState unchanged */
+
+    /* Build CheckResult */
+    CheckResult result;
+    result.had_error = c.had_error;
+    result.error_count = c.error_count;
+
+    if (c.error_count > 0) {
+        result.errors = arena_new(arena, TypeErrorInfo, c.error_count);
+        for (int i = 0; i < c.error_count; i++) {
+            result.errors[i] = ARRAY_GET(c.errors, TypeErrorInfo, i);
+        }
+    } else {
+        result.errors = NULL;
+    }
+
+    /* Cleanup per-input Checker */
     symtable_free(&c.symbols);
     table_free(&c.functions);
     table_free(&c.breeds);
