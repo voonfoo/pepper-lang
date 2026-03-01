@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: REPL Completeness
-status: unknown
-last_updated: "2026-02-27T03:53:52Z"
+status: in-progress
+last_updated: "2026-03-01T22:52:59Z"
 progress:
   total_phases: 2
   completed_phases: 2
-  total_plans: 5
-  completed_plans: 5
+  total_plans: 6
+  completed_plans: 6
 ---
 
 # Project State
@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 15 — Compiler REPL Globals Emission
+**Current focus:** Phase 16 — Persistent Type Checker
 
 ## Current Position
 
-Phase: 15 of 19 (Compiler REPL Globals Emission) — second of 6 phases in v1.2
-Plan: 3 of 3 in current phase (COMPLETE)
-Status: Phase 15 Complete
-Last activity: 2026-02-27 — Completed 15-03 (REPL integration tests)
+Phase: 16 of 19 (Persistent Type Checker) — third of 6 phases in v1.2
+Plan: 1 of 2 in current phase
+Status: Plan 16-01 Complete
+Last activity: 2026-03-01 — Completed 16-01 (CheckerState and check_repl API)
 
-Progress: [██████████] 100%
+Progress: [█████████░] 90%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 40 (across v1.0 + v1.1 + v1.2)
+- Total plans completed: 41 (across v1.0 + v1.1 + v1.2)
 - Average duration: ~5 min
-- Total execution time: ~3.5 hours
+- Total execution time: ~3.6 hours
 
 **By Phase (v1.2):**
 
@@ -42,7 +42,7 @@ Progress: [██████████] 100%
 |-------|-------|-------|----------|
 | 14. VM Globals Infrastructure | 2 | 6min | 3min |
 | 15. Compiler REPL Globals Emission | 3/3 | 9min | 3min |
-| 16. Persistent Type Checker | 0 | - | - |
+| 16. Persistent Type Checker | 1/2 | 6min | 6min |
 | 17. Error Recovery and Script Parity | 0 | - | - |
 | 18. Multi-line Input | 0 | - | - |
 | 19. Redefinition and Introspection | 0 | - | - |
@@ -67,6 +67,11 @@ Recent decisions affecting current work:
 - emit_retrieve uses reverse-order OP_DEFINE_GLOBAL to match LIFO stack pop order with name array (15-02)
 - Child compilers in emit_fn_def/emit_breed_def get repl_globals propagated for reading cross-input globals (15-02)
 - ReplSession test helper pattern: VM + CompilerGlobals lifecycle encapsulated for multi-input REPL test simulation (15-03)
+- CheckerState uses malloc/free for persistent types (arena is fixed-size, destroyed per-input) (16-01)
+- checker_strdup/checker_strndup helpers for C17 portability (POSIX strdup unavailable) (16-01)
+- Seed persistent state before Pass 1 for cross-input visibility during signature registration (16-01)
+- Harvest only scope-0 symbols to avoid persisting function-local variables (16-01)
+- Stdlib constants (PI, E) registered as typed symbols, functions as FunctionSignature + TYPE_FUNCTION symbol (16-01)
 
 ### Pending Todos
 
@@ -74,10 +79,10 @@ None.
 
 ### Blockers/Concerns
 
-- Phase 16 (Persistent Checker): Highest-risk integration point. The check_repl() integration with existing two-pass check_program() needs careful surgical changes. Research flagged this for deeper planning.
+None. Phase 16 Plan 01 (highest-risk integration point) completed cleanly.
 
 ## Session Continuity
 
-Last session: 2026-02-27
-Stopped at: Completed 15-03-PLAN.md (Phase 15 complete)
+Last session: 2026-03-01
+Stopped at: Completed 16-01-PLAN.md
 Resume file: None

@@ -89,7 +89,10 @@ Plans:
   2. User defines `fn greet(name: str): str` in one input, then `greet(42)` in the next input produces a type error citing the signature mismatch
   3. User defines a breed with typed fields in one input, then accesses a nonexistent field in the next input and gets a type error
   4. Type errors in the REPL display the same quality diagnostic messages as script mode (source line, caret, explanation)
-**Plans**: TBD
+**Plans**: 2 plans
+Plans:
+- [ ] 16-01-PLAN.md — CheckerState struct + check_repl() API with seed-and-harvest staging, stdlib signature tables, native pre-registration
+- [ ] 16-02-PLAN.md — Wire check_repl() into REPL pipeline (repl.c + test infrastructure) + 13 integration tests covering all TYPE requirements
 
 ### Phase 17: Error Recovery and Script Parity
 **Goal**: Failed REPL inputs leave all persistent state unchanged, and all language features work identically to script mode
@@ -148,8 +151,8 @@ Note: Phase 18 (Multi-line) is independent of Phases 16-17 and could be develope
 | 12. Breed Inheritance | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 13. Pattern Matching | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 14. VM Globals Infrastructure | 2/2 | Complete    | 2026-02-27 | - |
-| 15. Compiler REPL Globals Emission | 3/3 | Complete   | 2026-02-27 | - |
-| 16. Persistent Type Checker | v1.2 | 0/0 | Not started | - |
+| 15. Compiler REPL Globals Emission | 3/3 | Complete    | 2026-02-27 | - |
+| 16. Persistent Type Checker | v1.2 | 1/2 | In progress | - |
 | 17. Error Recovery and Script Parity | v1.2 | 0/0 | Not started | - |
 | 18. Multi-line Input | v1.2 | 0/0 | Not started | - |
 | 19. Redefinition and Introspection | v1.2 | 0/0 | Not started | - |
