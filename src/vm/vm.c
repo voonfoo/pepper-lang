@@ -1470,10 +1470,12 @@ static void* dispatch_table[] = {
                 ObjString* name = AS_STRING(name_val);
                 Value val = POP();
 
-                /* Strict: error if already defined (redefinition deferred to Phase 19) */
-                if (table_get(&vm->globals, name->chars, name->length) != NULL) {
-                    runtime_error(vm, "Ruh-roh! Global '%s' is already defined, pup!", name->chars);
-                    return INTERPRET_RUNTIME_ERROR;
+                /* Allow redefinition: overwrite existing entry (REPL iterative workflow) */
+                GlobalEntry* existing = (GlobalEntry*)table_get(&vm->globals, name->chars, name->length);
+                if (existing != NULL) {
+                    existing->value = val;
+                    existing->is_mutable = (is_mutable != 0);
+                    DISPATCH();
                 }
 
                 GlobalEntry* entry = (GlobalEntry*)malloc(sizeof(GlobalEntry));

@@ -1211,7 +1211,7 @@ void test_vm_define_set_get_global_mutable(void) {
     TEST_ASSERT_EQUAL_INT64(99, AS_INT(vm.last_result));
 }
 
-void test_vm_define_global_already_defined_error(void) {
+void test_vm_define_global_redefinition(void) {
     Chunk chunk;
     chunk_init(&chunk);
     ObjString* name = copy_string("x", 1);
@@ -1221,15 +1221,20 @@ void test_vm_define_global_already_defined_error(void) {
     chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
     chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
     chunk_write(&chunk, 1, 1, 0);
-    /* Try to define x = 2 (should error) */
+    /* Redefine x = 2 (should overwrite, not error) */
     emit_constant(&chunk, INT_VAL(2), 1);
     chunk_write(&chunk, OP_DEFINE_GLOBAL, 1, 0);
     chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
     chunk_write(&chunk, 1, 1, 0);
-    chunk_write(&chunk, OP_FALSE, 1, 0);
+    /* Read x back — should be 2 */
+    chunk_write(&chunk, OP_GET_GLOBAL, 1, 0);
+    chunk_write(&chunk, (uint8_t)name_idx, 1, 0);
     chunk_write(&chunk, OP_RETURN, 1, 0);
     InterpretResult result = run_chunk(&vm, &chunk, "let x = 1; let x = 2", "test.poodle");
-    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, result);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+    GlobalEntry* entry = (GlobalEntry*)table_get(&vm.globals, "x", 1);
+    TEST_ASSERT_NOT_NULL(entry);
+    TEST_ASSERT_EQUAL_INT(2, AS_INT(entry->value));
 }
 
 void test_vm_set_global_undefined_error(void) {
@@ -1457,7 +1462,7 @@ int main(void) {
     /* Phase 14 Plan 02: OP_DEFINE_GLOBAL and OP_SET_GLOBAL */
     RUN_TEST(test_vm_define_global_get_global_int);
     RUN_TEST(test_vm_define_set_get_global_mutable);
-    RUN_TEST(test_vm_define_global_already_defined_error);
+    RUN_TEST(test_vm_define_global_redefinition);
     RUN_TEST(test_vm_set_global_undefined_error);
     RUN_TEST(test_vm_set_global_immutable_error);
     RUN_TEST(test_vm_global_persists_across_interpret);

@@ -131,18 +131,6 @@ static CompilerGlobal* find_compiler_global(CompilerGlobals* cg, const char* nam
 
 /* ---- Pending globals (atomic commit) ---- */
 
-static void stage_pending_global(Compiler* c, const char* name, int name_len, bool is_mutable) {
-    if (c->pending_count >= c->pending_capacity) {
-        int new_cap = c->pending_capacity < 8 ? 8 : c->pending_capacity * 2;
-        c->pending_globals = realloc(c->pending_globals, sizeof(CompilerGlobal) * (size_t)new_cap);
-        c->pending_capacity = new_cap;
-    }
-    c->pending_globals[c->pending_count].name = name;
-    c->pending_globals[c->pending_count].name_len = name_len;
-    c->pending_globals[c->pending_count].is_mutable = is_mutable;
-    c->pending_count++;
-}
-
 /* Find a global in the pending list. Returns NULL if not found. */
 static CompilerGlobal* find_pending_global(Compiler* c, const char* name, int name_len) {
     for (int i = 0; i < c->pending_count; i++) {
@@ -152,6 +140,24 @@ static CompilerGlobal* find_pending_global(Compiler* c, const char* name, int na
         }
     }
     return NULL;
+}
+
+static void stage_pending_global(Compiler* c, const char* name, int name_len, bool is_mutable) {
+    /* If already pending (redefinition in same input), update mutability */
+    CompilerGlobal* existing = find_pending_global(c, name, name_len);
+    if (existing != NULL) {
+        existing->is_mutable = is_mutable;
+        return;
+    }
+    if (c->pending_count >= c->pending_capacity) {
+        int new_cap = c->pending_capacity < 8 ? 8 : c->pending_capacity * 2;
+        c->pending_globals = realloc(c->pending_globals, sizeof(CompilerGlobal) * (size_t)new_cap);
+        c->pending_capacity = new_cap;
+    }
+    c->pending_globals[c->pending_count].name = name;
+    c->pending_globals[c->pending_count].name_len = name_len;
+    c->pending_globals[c->pending_count].is_mutable = is_mutable;
+    c->pending_count++;
 }
 
 /* Find a global in either pending or committed lists. Pending checked first. */
@@ -168,6 +174,15 @@ static CompilerGlobal* find_global_any(Compiler* c, const char* name, int name_l
 static void commit_pending_globals(Compiler* c) {
     if (c->repl_globals == NULL) return;
     for (int i = 0; i < c->pending_count; i++) {
+        /* If already committed (redefinition across inputs), update mutability */
+        CompilerGlobal* existing = find_compiler_global(
+            c->repl_globals,
+            c->pending_globals[i].name,
+            c->pending_globals[i].name_len);
+        if (existing != NULL) {
+            existing->is_mutable = c->pending_globals[i].is_mutable;
+            continue;
+        }
         add_compiler_global(c->repl_globals,
                             c->pending_globals[i].name,
                             c->pending_globals[i].name_len,
