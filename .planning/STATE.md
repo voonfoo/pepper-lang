@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: REPL Completeness
 status: in-progress
-last_updated: "2026-03-01T22:52:59Z"
+last_updated: "2026-03-01T23:02:00Z"
 progress:
-  total_phases: 2
-  completed_phases: 2
-  total_plans: 6
-  completed_plans: 6
+  total_phases: 3
+  completed_phases: 3
+  total_plans: 7
+  completed_plans: 7
 ---
 
 # Project State
@@ -23,18 +23,18 @@ See: .planning/PROJECT.md (updated 2026-02-26)
 ## Current Position
 
 Phase: 16 of 19 (Persistent Type Checker) — third of 6 phases in v1.2
-Plan: 1 of 2 in current phase
-Status: Plan 16-01 Complete
-Last activity: 2026-03-01 — Completed 16-01 (CheckerState and check_repl API)
+Plan: 2 of 2 in current phase (PHASE COMPLETE)
+Status: Phase 16 Complete
+Last activity: 2026-03-01 — Completed 16-02 (REPL type-checker pipeline wiring + tests)
 
 Progress: [█████████░] 90%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 41 (across v1.0 + v1.1 + v1.2)
+- Total plans completed: 42 (across v1.0 + v1.1 + v1.2)
 - Average duration: ~5 min
-- Total execution time: ~3.6 hours
+- Total execution time: ~3.7 hours
 
 **By Phase (v1.2):**
 
@@ -42,7 +42,7 @@ Progress: [█████████░] 90%
 |-------|-------|-------|----------|
 | 14. VM Globals Infrastructure | 2 | 6min | 3min |
 | 15. Compiler REPL Globals Emission | 3/3 | 9min | 3min |
-| 16. Persistent Type Checker | 1/2 | 6min | 6min |
+| 16. Persistent Type Checker | 2/2 | 12min | 6min |
 | 17. Error Recovery and Script Parity | 0 | - | - |
 | 18. Multi-line Input | 0 | - | - |
 | 19. Redefinition and Introspection | 0 | - | - |
@@ -72,6 +72,9 @@ Recent decisions affecting current work:
 - Seed persistent state before Pass 1 for cross-input visibility during signature registration (16-01)
 - Harvest only scope-0 symbols to avoid persisting function-local variables (16-01)
 - Stdlib constants (PI, E) registered as typed symbols, functions as FunctionSignature + TYPE_FUNCTION symbol (16-01)
+- Skip symtable_pop_scope in check_program_repl so harvest_new_definitions can read scope-0 symbols (16-02)
+- Type errors in REPL use print_errors with `<repl>` filename for uniform diagnostic quality (16-02)
+- ReplSession extended with CheckerState for test infrastructure parity with real REPL (16-02)
 
 ### Pending Todos
 
@@ -79,10 +82,10 @@ None.
 
 ### Blockers/Concerns
 
-None. Phase 16 Plan 01 (highest-risk integration point) completed cleanly.
+None. Phase 16 complete -- REPL type checking fully operational.
 
 ## Session Continuity
 
 Last session: 2026-03-01
-Stopped at: Completed 16-01-PLAN.md
+Stopped at: Completed 16-02-PLAN.md (Phase 16 complete)
 Resume file: None

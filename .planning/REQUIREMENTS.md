@@ -16,10 +16,10 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 
 ### Type Checking
 
-- [ ] **TYPE-01**: User receives compile-time type errors in the REPL identical to script mode
-- [ ] **TYPE-02**: Type checker recognizes variables, functions, and breeds from previous inputs
-- [ ] **TYPE-03**: Type checker validates function call signatures against previously defined functions
-- [ ] **TYPE-04**: Type checker validates breed field access and trick calls against previously defined breeds
+- [x] **TYPE-01**: User receives compile-time type errors in the REPL identical to script mode
+- [x] **TYPE-02**: Type checker recognizes variables, functions, and breeds from previous inputs
+- [x] **TYPE-03**: Type checker validates function call signatures against previously defined functions
+- [x] **TYPE-04**: Type checker validates breed field access and trick calls against previously defined breeds
 
 ### Multi-line Input
 
@@ -74,10 +74,10 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 | STATE-02 | Phase 15 | Complete |
 | STATE-03 | Phase 15 | Complete |
 | STATE-04 | Phase 15 | Complete |
-| TYPE-01 | Phase 16 | Pending |
-| TYPE-02 | Phase 16 | Pending |
-| TYPE-03 | Phase 16 | Pending |
-| TYPE-04 | Phase 16 | Pending |
+| TYPE-01 | Phase 16 | Complete |
+| TYPE-02 | Phase 16 | Complete |
+| TYPE-03 | Phase 16 | Complete |
+| TYPE-04 | Phase 16 | Complete |
 | MULTI-01 | Phase 18 | Pending |
 | MULTI-02 | Phase 18 | Pending |
 | MULTI-03 | Phase 18 | Pending |
