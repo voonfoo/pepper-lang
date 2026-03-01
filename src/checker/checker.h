@@ -98,4 +98,38 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena);
 int format_type_error(const TypeErrorInfo* error, const char* source,
                       char* buf, int buf_size);
 
+/* ---------- REPL persistent type-checker state ---------- */
+
+#include "common/table.h"
+
+/* Persistent type-checker state for REPL mode.
+ * Owned by the REPL loop, passed to check_repl() on each input.
+ * Stores symbols, function signatures, and breed definitions that
+ * persist across REPL inputs. All data is malloc-allocated (NOT arena).
+ * Internal value types (PersistentSymbol, PersistentFnSig,
+ * PersistentBreedInfo) are private to checker.c -- callers treat
+ * CheckerState as opaque. */
+typedef struct {
+    Table symbols;    /* name -> PersistentSymbol* (malloc'd) */
+    Table functions;  /* name -> PersistentFnSig* (malloc'd) */
+    Table breeds;     /* name -> PersistentBreedInfo* (malloc'd) */
+} CheckerState;
+
+/* Initialize a CheckerState (empty tables). */
+void checker_state_init(CheckerState* cs);
+
+/* Free all persistent type data in a CheckerState. */
+void checker_state_free(CheckerState* cs);
+
+/* Pre-register native functions (bark, input) into CheckerState.
+ * Called once at REPL startup, before any user input. */
+void checker_state_preregister_natives(CheckerState* cs);
+
+/* Type-check a REPL input with persistent state.
+ * Seeds the Checker from CheckerState before checking, and on success,
+ * harvests new definitions back into CheckerState (atomic commit).
+ * On error, CheckerState is unchanged (atomic rejection). */
+CheckResult check_repl(ASTNode* program, const char* source,
+                       Arena* arena, CheckerState* state);
+
 #endif /* PEPPER_CHECKER_H */
