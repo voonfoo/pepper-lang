@@ -110,6 +110,86 @@ static InterpretResult run_program(const char* source) {
     return result;
 }
 
+/* ---- VM globals snapshot/restore for runtime error recovery ---- */
+
+typedef struct {
+    Entry*        saved_entries;
+    int           saved_capacity;
+    int           saved_count;
+    GlobalEntry** saved_global_copies;
+} GlobalsSnapshot;
+
+static GlobalsSnapshot globals_snapshot_take(Table* globals) {
+    GlobalsSnapshot snap;
+    snap.saved_capacity      = globals->capacity;
+    snap.saved_count         = globals->count;
+    snap.saved_entries       = NULL;
+    snap.saved_global_copies = NULL;
+
+    if (globals->capacity == 0) return snap;
+
+    snap.saved_entries = malloc(sizeof(Entry) * (size_t)globals->capacity);
+    memcpy(snap.saved_entries, globals->entries,
+           sizeof(Entry) * (size_t)globals->capacity);
+
+    snap.saved_global_copies = calloc((size_t)globals->capacity, sizeof(GlobalEntry*));
+    for (int i = 0; i < globals->capacity; i++) {
+        Entry* e = &globals->entries[i];
+        if (e->is_occupied && !e->is_tombstone && e->value != NULL) {
+            GlobalEntry* ge   = (GlobalEntry*)e->value;
+            GlobalEntry* copy = malloc(sizeof(GlobalEntry));
+            *copy = *ge;
+            snap.saved_global_copies[i] = copy;
+        }
+    }
+    return snap;
+}
+
+static void globals_snapshot_restore(Table* globals, GlobalsSnapshot* snap) {
+    for (int i = 0; i < globals->capacity; i++) {
+        Entry* e = &globals->entries[i];
+        if (!e->is_occupied || e->is_tombstone || e->value == NULL) continue;
+        bool was_in_snap = (i < snap->saved_capacity) &&
+                           snap->saved_entries[i].is_occupied &&
+                           !snap->saved_entries[i].is_tombstone;
+        if (!was_in_snap) {
+            free(e->value);
+        }
+    }
+
+    free(globals->entries);
+    globals->entries  = snap->saved_entries;
+    globals->capacity = snap->saved_capacity;
+    globals->count    = snap->saved_count;
+    snap->saved_entries = NULL;
+
+    for (int i = 0; i < globals->capacity; i++) {
+        Entry* e = &globals->entries[i];
+        if (e->is_occupied && !e->is_tombstone &&
+            snap->saved_global_copies != NULL &&
+            snap->saved_global_copies[i] != NULL) {
+            GlobalEntry* live = (GlobalEntry*)e->value;
+            *live = *snap->saved_global_copies[i];
+            free(snap->saved_global_copies[i]);
+            snap->saved_global_copies[i] = NULL;
+        }
+    }
+    free(snap->saved_global_copies);
+    snap->saved_global_copies = NULL;
+}
+
+static void globals_snapshot_discard(GlobalsSnapshot* snap) {
+    if (snap->saved_global_copies != NULL) {
+        for (int i = 0; i < snap->saved_capacity; i++) {
+            free(snap->saved_global_copies[i]);
+        }
+        free(snap->saved_global_copies);
+        snap->saved_global_copies = NULL;
+    }
+    free(snap->saved_entries);
+    snap->saved_entries = NULL;
+}
+
 /* ---- REPL multi-input test infrastructure ---- */
 
 /* State for a simulated REPL session (persists across inputs). */
@@ -140,7 +220,8 @@ static void repl_session_free(ReplSession* s) {
 
 /* Execute one REPL input in a session. Returns the InterpretResult.
  * Captures bark() output into captured_output.
- * On compile error, returns INTERPRET_COMPILE_ERROR without running the VM. */
+ * On compile error, returns INTERPRET_COMPILE_ERROR without running the VM.
+ * On runtime error, rolls back VM globals, CompilerGlobals, and CheckerState. */
 static InterpretResult repl_input(ReplSession* s, const char* source) {
     Arena arena = arena_create(64 * 1024);
 
@@ -151,12 +232,20 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
         return INTERPRET_COMPILE_ERROR;
     }
 
+    /* Snapshot CheckerState counts before type-checking */
+    int symbols_count_snap   = s->checker_state.symbols.count;
+    int functions_count_snap = s->checker_state.functions.count;
+    int breeds_count_snap    = s->checker_state.breeds.count;
+
     /* Type-check with persistent checker state */
     CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
     if (cr.had_error) {
         arena_destroy(&arena);
         return INTERPRET_COMPILE_ERROR;
     }
+
+    /* Snapshot CompilerGlobals count before compilation */
+    int compiler_globals_count_snap = s->globals.count;
 
     /* Compile with persistent globals */
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
@@ -166,25 +255,60 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
         return INTERPRET_COMPILE_ERROR;
     }
 
+    /* Snapshot VM globals before execution */
+    GlobalsSnapshot snap = globals_snapshot_take(&s->vm.globals);
+
     /* Execute */
     capture_start();
     InterpretResult result = vm_interpret(&s->vm, comp.function, source, "<repl>");
     capture_end();
 
+    if (result == INTERPRET_OK) {
+        globals_snapshot_discard(&snap);
+    } else {
+        globals_snapshot_restore(&s->vm.globals, &snap);
+        s->globals.count = compiler_globals_count_snap;
+        s->checker_state.symbols.count   = symbols_count_snap;
+        s->checker_state.functions.count = functions_count_snap;
+        s->checker_state.breeds.count    = breeds_count_snap;
+    }
+
     return result;
 }
 
-/* Execute one REPL input without capture (for setup steps where we don't care about output). */
+/* Execute one REPL input without capture (for setup steps where we don't care about output).
+ * On runtime error, rolls back VM globals, CompilerGlobals, and CheckerState. */
 static InterpretResult repl_input_silent(ReplSession* s, const char* source) {
     Arena arena = arena_create(64 * 1024);
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
+
+    int symbols_count_snap   = s->checker_state.symbols.count;
+    int functions_count_snap = s->checker_state.functions.count;
+    int breeds_count_snap    = s->checker_state.breeds.count;
+
     CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
     if (cr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
+
+    int compiler_globals_count_snap = s->globals.count;
+
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
     arena_destroy(&arena);
     if (comp.had_error) { return INTERPRET_COMPILE_ERROR; }
+
+    GlobalsSnapshot snap = globals_snapshot_take(&s->vm.globals);
     InterpretResult result = vm_interpret(&s->vm, comp.function, source, "<repl>");
+
+    if (result == INTERPRET_OK) {
+        globals_snapshot_discard(&snap);
+    } else {
+        globals_snapshot_restore(&s->vm.globals, &snap);
+        s->globals.count = compiler_globals_count_snap;
+        s->checker_state.symbols.count   = symbols_count_snap;
+        s->checker_state.functions.count = functions_count_snap;
+        s->checker_state.breeds.count    = breeds_count_snap;
+    }
+
     return result;
 }
 
