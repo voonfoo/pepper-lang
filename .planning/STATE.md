@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.2
 milestone_name: REPL Completeness
-status: unknown
-last_updated: "2026-03-01T23:07:44.337Z"
+status: in-progress
+last_updated: "2026-03-02T04:58:24Z"
 progress:
-  total_phases: 3
+  total_phases: 6
   completed_phases: 3
-  total_plans: 7
-  completed_plans: 7
+  total_plans: 9
+  completed_plans: 8
 ---
 
 # Project State
@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 16 — Persistent Type Checker
+**Current focus:** Phase 17 — Error Recovery and Script Parity
 
 ## Current Position
 
-Phase: 16 of 19 (Persistent Type Checker) — third of 6 phases in v1.2
-Plan: 2 of 2 in current phase (PHASE COMPLETE)
-Status: Phase 16 Complete
-Last activity: 2026-03-01 — Completed 16-02 (REPL type-checker pipeline wiring + tests)
+Phase: 17 of 19 (Error Recovery and Script Parity) — fourth of 6 phases in v1.2
+Plan: 1 of 2 in current phase
+Status: 17-01 Complete
+Last activity: 2026-03-02 — Completed 17-01 (Runtime error rollback)
 
-Progress: [█████████░] 90%
+Progress: [█████████░] 92%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 42 (across v1.0 + v1.1 + v1.2)
+- Total plans completed: 43 (across v1.0 + v1.1 + v1.2)
 - Average duration: ~5 min
-- Total execution time: ~3.7 hours
+- Total execution time: ~3.8 hours
 
 **By Phase (v1.2):**
 
@@ -43,7 +43,7 @@ Progress: [█████████░] 90%
 | 14. VM Globals Infrastructure | 2 | 6min | 3min |
 | 15. Compiler REPL Globals Emission | 3/3 | 9min | 3min |
 | 16. Persistent Type Checker | 2/2 | 12min | 6min |
-| 17. Error Recovery and Script Parity | 0 | - | - |
+| 17. Error Recovery and Script Parity | 1/2 | 4min | 4min |
 | 18. Multi-line Input | 0 | - | - |
 | 19. Redefinition and Introspection | 0 | - | - |
 
@@ -75,6 +75,10 @@ Recent decisions affecting current work:
 - Skip symtable_pop_scope in check_program_repl so harvest_new_definitions can read scope-0 symbols (16-02)
 - Type errors in REPL use print_errors with `<repl>` filename for uniform diagnostic quality (16-02)
 - ReplSession extended with CheckerState for test infrastructure parity with real REPL (16-02)
+- VM globals snapshot deep-copies Entry array + GlobalEntry structs by value for mutation rollback (17-01)
+- CheckerState rollback uses count-based truncation (safe for append-only interned-key tables) (17-01)
+- CompilerGlobals rollback uses count truncation (append-only growable array) (17-01)
+- Snapshot taken after successful compile, before vm_interpret() (narrowest possible window) (17-01)
 
 ### Pending Todos
 
@@ -82,10 +86,10 @@ None.
 
 ### Blockers/Concerns
 
-None. Phase 16 complete -- REPL type checking fully operational.
+None. Phase 17 plan 01 complete -- runtime error rollback operational.
 
 ## Session Continuity
 
-Last session: 2026-03-01
-Stopped at: Completed 16-02-PLAN.md (Phase 16 complete)
+Last session: 2026-03-02
+Stopped at: Completed 17-01-PLAN.md
 Resume file: None
