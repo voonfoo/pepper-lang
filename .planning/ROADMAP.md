@@ -44,7 +44,7 @@ Full details: `.planning/milestones/v1.1-ROADMAP.md`
 - [x] **Phase 14: VM Globals Infrastructure** - Add OP_DEFINE_GLOBAL/OP_SET_GLOBAL opcodes and VM handlers so values can persist across REPL inputs (completed 2026-02-27)
 - [x] **Phase 15: Compiler REPL Globals Emission** - Teach the compiler to emit global opcodes for top-level REPL declarations, delivering cross-input state persistence (completed 2026-02-27)
 - [x] **Phase 16: Persistent Type Checker** - Add CheckerState with long-lived arena so the type checker works across REPL inputs (completed 2026-03-01)
-- [ ] **Phase 17: Error Recovery and Script Parity** - Atomic input processing so failed inputs leave state unchanged, plus full script-mode parity
+- [x] **Phase 17: Error Recovery and Script Parity** - Atomic input processing so failed inputs leave state unchanged, plus full script-mode parity (completed 2026-03-02)
 - [ ] **Phase 18: Multi-line Input** - Reliable multi-line input for all block constructs via enhanced indent-depth heuristic
 - [ ] **Phase 19: Redefinition and Introspection** - Variable/function redefinition and REPL introspection commands
 
@@ -103,7 +103,10 @@ Plans:
   2. A sequence of good-input, bad-input, good-input works reliably without mysterious failures or "undefined variable" errors
   3. Error messages in the REPL match script-mode quality: source line display, caret positioning, dog-themed wording
   4. Every language feature (closures, arrays, dicts, sets, tuples, matrices, inheritance, pattern matching) works in the REPL identically to script mode
-**Plans**: TBD
+**Plans**: 2 plans
+Plans:
+- [x] 17-01-PLAN.md -- Runtime error rollback with GlobalsSnapshot for VM globals, CompilerGlobals, and CheckerState
+- [x] 17-02-PLAN.md -- 34 REPL parity and recovery tests covering all language features + compiler defaults fix
 
 ### Phase 18: Multi-line Input
 **Goal**: Users can enter any multi-line construct in the REPL and have it collected and executed as a single unit
@@ -153,6 +156,6 @@ Note: Phase 18 (Multi-line) is independent of Phases 16-17 and could be develope
 | 14. VM Globals Infrastructure | 2/2 | Complete    | 2026-02-27 | - |
 | 15. Compiler REPL Globals Emission | 3/3 | Complete    | 2026-02-27 | - |
 | 16. Persistent Type Checker | v1.2 | Complete    | 2026-03-01 | 2026-03-01 |
-| 17. Error Recovery and Script Parity | v1.2 | 1/2 | In progress | - |
+| 17. Error Recovery and Script Parity | v1.2 | 2/2 | Complete | 2026-03-02 |
 | 18. Multi-line Input | v1.2 | 0/0 | Not started | - |
 | 19. Redefinition and Introspection | v1.2 | 0/0 | Not started | - |

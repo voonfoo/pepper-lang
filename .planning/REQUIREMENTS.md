@@ -30,9 +30,9 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 
 ### Script Parity
 
-- [ ] **PARITY-01**: All language features work identically in REPL and script mode
+- [x] **PARITY-01**: All language features work identically in REPL and script mode
 - [x] **PARITY-02**: Module imports via `retrieve` work in the REPL
-- [ ] **PARITY-03**: Error messages in REPL match script mode quality and formatting
+- [x] **PARITY-03**: Error messages in REPL match script mode quality and formatting
 
 ### Redefinition
 
@@ -82,9 +82,9 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 | MULTI-02 | Phase 18 | Pending |
 | MULTI-03 | Phase 18 | Pending |
 | MULTI-04 | Phase 18 | Pending |
-| PARITY-01 | Phase 17 | Pending |
+| PARITY-01 | Phase 17 | Complete |
 | PARITY-02 | Phase 15 | Complete |
-| PARITY-03 | Phase 17 | Pending |
+| PARITY-03 | Phase 17 | Complete |
 | REDEF-01 | Phase 19 | Pending |
 | REDEF-02 | Phase 19 | Pending |
 | REDEF-03 | Phase 19 | Pending |
@@ -98,4 +98,4 @@ Requirements for REPL Completeness milestone. Each maps to roadmap phases.
 
 ---
 *Requirements defined: 2026-02-26*
-*Last updated: 2026-02-26 after roadmap creation*
+*Last updated: 2026-03-02 after Phase 17 completion*

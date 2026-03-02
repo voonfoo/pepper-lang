@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.2
 milestone_name: REPL Completeness
 status: in-progress
-last_updated: "2026-03-02T04:58:24Z"
+last_updated: "2026-03-02T05:06:00Z"
 progress:
   total_phases: 6
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 9
-  completed_plans: 8
+  completed_plans: 9
 ---
 
 # Project State
@@ -18,23 +18,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-26)
 
 **Core value:** A working compiled language with dog-themed personality that can compile and run real programs end-to-end.
-**Current focus:** Phase 17 — Error Recovery and Script Parity
+**Current focus:** Phase 18 — Multi-line Input
 
 ## Current Position
 
-Phase: 17 of 19 (Error Recovery and Script Parity) — fourth of 6 phases in v1.2
-Plan: 1 of 2 in current phase
-Status: 17-01 Complete
-Last activity: 2026-03-02 — Completed 17-01 (Runtime error rollback)
+Phase: 18 of 19 (Multi-line Input) — fifth of 6 phases in v1.2
+Plan: 0 of ? in current phase
+Status: Phase 17 Complete, Phase 18 Not Started
+Last activity: 2026-03-02 — Completed 17-02 (REPL parity test suite)
 
-Progress: [█████████░] 92%
+Progress: [██████████] 96%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 43 (across v1.0 + v1.1 + v1.2)
+- Total plans completed: 44 (across v1.0 + v1.1 + v1.2)
 - Average duration: ~5 min
-- Total execution time: ~3.8 hours
+- Total execution time: ~3.9 hours
 
 **By Phase (v1.2):**
 
@@ -43,7 +43,7 @@ Progress: [█████████░] 92%
 | 14. VM Globals Infrastructure | 2 | 6min | 3min |
 | 15. Compiler REPL Globals Emission | 3/3 | 9min | 3min |
 | 16. Persistent Type Checker | 2/2 | 12min | 6min |
-| 17. Error Recovery and Script Parity | 1/2 | 4min | 4min |
+| 17. Error Recovery and Script Parity | 2/2 | 10min | 5min |
 | 18. Multi-line Input | 0 | - | - |
 | 19. Redefinition and Introspection | 0 | - | - |
 
@@ -79,6 +79,8 @@ Recent decisions affecting current work:
 - CheckerState rollback uses count-based truncation (safe for append-only interned-key tables) (17-01)
 - CompilerGlobals rollback uses count truncation (append-only growable array) (17-01)
 - Snapshot taken after successful compile, before vm_interpret() (narrowest possible window) (17-01)
+- Deep-copy default param AST nodes in register_function_defaults() to survive arena destruction in REPL mode (17-02)
+- dig/bone requires mandatory else: arm (not bone _:); tuple uses type inference (not explicit annotation) (17-02)
 
 ### Pending Todos
 
@@ -86,10 +88,10 @@ None.
 
 ### Blockers/Concerns
 
-None. Phase 17 plan 01 complete -- runtime error rollback operational.
+None. Phase 17 complete -- runtime error rollback and parity test suite operational.
 
 ## Session Continuity
 
 Last session: 2026-03-02
-Stopped at: Completed 17-01-PLAN.md
+Stopped at: Completed 17-02-PLAN.md
 Resume file: None
