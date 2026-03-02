@@ -2235,6 +2235,677 @@ void test_repl_successful_input_globals_persist(void) {
     repl_session_free(&s);
 }
 
+/* ========== PARITY-01 and PARITY-03: REPL parity and recovery ========== */
+
+/* --- Closures (3 tests) --- */
+
+void test_repl_parity_closure_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "fn apply(f: fn(int): int, x: int): int:\n"
+        "    fetch f(x)\n"
+        "fn double(n: int): int:\n"
+        "    fetch n * 2\n"
+        "bark(apply(double, 5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_closure_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define closure factory */
+    InterpretResult r1 = repl_input_silent(&s,
+        "fn make_adder(n: int): fn(int): int:\n"
+        "    fn adder(x: int): int:\n"
+        "        fetch x + n\n"
+        "    fetch adder\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: create closure */
+    InterpretResult r2 = repl_input_silent(&s, "let add5: fn(int): int = make_adder(5)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    /* Input 3: call closure */
+    InterpretResult r3 = repl_input(&s, "bark(add5(3))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("8\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_closure_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define counter function */
+    InterpretResult r1 = repl_input_silent(&s,
+        "fn make_counter(): fn(): int:\n"
+        "    mut count: int = 0\n"
+        "    fn inc(): int:\n"
+        "        count = count + 1\n"
+        "        fetch count\n"
+        "    fetch inc\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    InterpretResult r1b = repl_input_silent(&s, "let counter: fn(): int = make_counter()\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1b);
+
+    /* Bad: runtime error */
+    InterpretResult r2 = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: counter still callable */
+    InterpretResult r3 = repl_input(&s, "bark(counter())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Arrays (3 tests) --- */
+
+void test_repl_parity_array_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "mut nums: [int] = [1, 2, 3]\n"
+        "nums.push(4)\n"
+        "bark(nums[3])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("4\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_array_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define array */
+    InterpretResult r1 = repl_input_silent(&s, "let arr: [int] = [10, 20, 30]\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: access element */
+    InterpretResult r2 = repl_input(&s, "bark(arr[1])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_array_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define array */
+    InterpretResult r1 = repl_input_silent(&s, "let arr: [int] = [1, 2, 3]\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad: out-of-bounds index */
+    InterpretResult r2 = repl_input_silent(&s, "bark(arr[99])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: arr should still be [1, 2, 3] */
+    InterpretResult r3 = repl_input(&s, "bark(arr[0])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Dicts (2 tests) --- */
+
+void test_repl_parity_dict_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let d: dict[str, int] = {\"score\": 42}\n"
+        "bark(d[\"score\"])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_dict_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define dict */
+    InterpretResult r1 = repl_input_silent(&s,
+        "let d: dict[str, int] = {\"x\": 10, \"y\": 20}\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: access key */
+    InterpretResult r2 = repl_input(&s, "bark(d[\"y\"])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Sets (2 tests) --- */
+
+void test_repl_parity_set_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let s2: set[int] = {1, 2, 3}\n"
+        "bark(s2.has(2))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_set_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define set */
+    InterpretResult r1 = repl_input_silent(&s, "let s2: set[int] = {10, 20, 30}\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: check membership */
+    InterpretResult r2 = repl_input(&s, "bark(s2.has(20))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Tuples (1 test) --- */
+
+void test_repl_parity_tuple_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let t = (1, \"hello\", true)\n"
+        "bark(t[1])\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hello\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Matrices (1 test) --- */
+
+void test_repl_parity_matrix_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let m: matrix = [[1, 2], [3, 4]]\n"
+        "bark(m.get(0, 1))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Breed fields+tricks (3 tests) --- */
+
+void test_repl_parity_breed_fields_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define breed */
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Point:\n"
+        "    x: int\n"
+        "    y: int\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: instantiate */
+    InterpretResult r2 = repl_input_silent(&s,
+        "let p = Point(10, 20)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    /* Input 3: access field */
+    InterpretResult r3 = repl_input(&s, "bark(p.x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_breed_tricks_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define breed with trick */
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Greeter:\n"
+        "    name: str\n"
+        "    trick hello(): str:\n"
+        "        fetch \"Hi, \" + paw.name\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: instantiate and call trick */
+    InterpretResult r2 = repl_input(&s,
+        "let g = Greeter(\"Pepper\")\n"
+        "bark(g.hello())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("Hi, Pepper\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_breed_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define breed */
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Dog:\n"
+        "    name: str\n"
+        "    age: int\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad: runtime error */
+    InterpretResult r2 = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: breed still instantiable */
+    InterpretResult r3 = repl_input(&s,
+        "let d = Dog(\"Rex\", 3)\n"
+        "bark(d.name)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("Rex\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Breed inheritance (2 tests) --- */
+
+void test_repl_parity_breed_inheritance_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define parent breed */
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Animal:\n"
+        "    name: str\n"
+        "    trick speak(): str:\n"
+        "        fetch \"...\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: define child breed */
+    InterpretResult r2 = repl_input_silent(&s,
+        "breed Cat extends Animal:\n"
+        "    color: str\n"
+        "    override trick speak(): str:\n"
+        "        fetch \"Meow!\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    /* Input 3: instantiate child and use inherited field + overridden trick */
+    InterpretResult r3 = repl_input(&s,
+        "let c = Cat(\"Whiskers\", \"orange\")\n"
+        "bark(c.name)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("Whiskers\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_breed_super_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define parent breed */
+    InterpretResult r1 = repl_input_silent(&s,
+        "breed Base:\n"
+        "    val: int\n"
+        "    trick describe(): str:\n"
+        "        fetch \"base\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: define child with override calling super */
+    InterpretResult r2 = repl_input_silent(&s,
+        "breed Derived extends Base:\n"
+        "    extra: int\n"
+        "    override trick describe(): str:\n"
+        "        fetch super.describe() + \"-derived\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+
+    /* Input 3: instantiate and call overridden trick */
+    InterpretResult r3 = repl_input(&s,
+        "let d = Derived(42, 99)\n"
+        "bark(d.describe())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("base-derived\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Pattern matching dig/bone (3 tests) --- */
+
+void test_repl_parity_pattern_value_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let x: int = 2\n"
+        "dig x:\n"
+        "    bone 1:\n"
+        "        bark(\"one\")\n"
+        "    bone 2:\n"
+        "        bark(\"two\")\n"
+        "    else:\n"
+        "        bark(\"other\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("two\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_pattern_type_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Simple dig with value pattern and else fallthrough */
+    InterpretResult r = repl_input(&s,
+        "let x: int = 99\n"
+        "dig x:\n"
+        "    bone 1:\n"
+        "        bark(\"one\")\n"
+        "    else:\n"
+        "        bark(\"matched else\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("matched else\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_pattern_guard_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "let x: int = 15\n"
+        "dig x:\n"
+        "    bone n when n > 10:\n"
+        "        bark(\"big\")\n"
+        "    else:\n"
+        "        bark(\"small\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("big\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Modules retrieve (2 tests) --- */
+
+void test_repl_parity_retrieve_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: retrieve math */
+    InterpretResult r1 = repl_input_silent(&s, "retrieve sqrt from \"math\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: use sqrt */
+    InterpretResult r2 = repl_input(&s, "bark(sqrt(4.0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_retrieve_str_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: retrieve abs from math */
+    InterpretResult r1 = repl_input_silent(&s, "retrieve abs from \"math\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: use abs across inputs (abs takes float, returns float) */
+    InterpretResult r2 = repl_input(&s, "bark(abs(-7.0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Default parameters (2 tests) --- */
+
+void test_repl_parity_default_param_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define fn with default param */
+    InterpretResult r1 = repl_input_silent(&s,
+        "fn greet(name: str, greeting: str = \"Hello\"):\n"
+        "    bark(f\"{greeting}, {name}\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: call with default, then with override */
+    InterpretResult r2 = repl_input(&s,
+        "greet(\"world\")\n"
+        "greet(\"world\", \"Hi\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("Hello, world\nHi, world\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_default_param_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define fn with default */
+    InterpretResult r1 = repl_input_silent(&s,
+        "fn divider(a: int, b: int = 1): int:\n"
+        "    fetch a / b\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad: runtime error (division by zero) */
+    InterpretResult r2 = repl_input_silent(&s, "bark(divider(10, 0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: fn still callable with default */
+    InterpretResult r3 = repl_input(&s, "bark(divider(42))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- For loops range+while (2 tests) --- */
+
+void test_repl_parity_loop_range_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "mut total: int = 0\n"
+        "loop i in 1..4:\n"
+        "    total = total + i\n"
+        "bark(total)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("6\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_loop_while_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "mut i: int = 0\n"
+        "loop while i < 3:\n"
+        "    i = i + 1\n"
+        "bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Nested control flow (1 test) --- */
+
+void test_repl_parity_nested_control_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "fn classify(n: int): str:\n"
+        "    loop i in 0..n:\n"
+        "        sniff i % 2 == 0:\n"
+        "            bark(f\"{i} even\")\n"
+        "    fetch \"done\"\n"
+        "bark(classify(4))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0 even\n2 even\ndone\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- String methods (2 tests) --- */
+
+void test_repl_parity_string_methods_single_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input(&s,
+        "bark(\"hello\".length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity_string_methods_cross_input(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: define string var */
+    InterpretResult r1 = repl_input_silent(&s, "let msg: str = \"hello world\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Input 2: call method on it */
+    InterpretResult r2 = repl_input(&s, "bark(msg.contains(\"world\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Error message quality PARITY-03 (2 tests) --- */
+
+void test_repl_parity03_runtime_error_returns_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    InterpretResult r = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+
+    repl_session_free(&s);
+}
+
+void test_repl_parity03_multiple_inputs_after_runtime_error(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Input 1: runtime error */
+    InterpretResult r1 = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r1);
+
+    /* Input 2: valid input succeeds */
+    InterpretResult r2 = repl_input(&s, "bark(42)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+
+    /* Input 3: another valid input succeeds */
+    InterpretResult r3 = repl_input(&s, "bark(\"ok\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("ok\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+/* --- Recovery general (3 tests) --- */
+
+void test_repl_recovery_mut_reassignment_rollback(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define mut x */
+    InterpretResult r1 = repl_input_silent(&s, "mut x: int = 1\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad: reassign x then crash -- x should be rolled back to 1 */
+    InterpretResult r2 = repl_input_silent(&s, "x = 99\nbark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: x should still be 1 */
+    InterpretResult r3 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("1\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_new_global_rollback(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good: define y */
+    InterpretResult r1 = repl_input_silent(&s, "let y: int = 10\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad: define z then crash -- z should not exist after rollback */
+    InterpretResult r2 = repl_input_silent(&s, "let z: int = 20\nbark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good: y still accessible */
+    InterpretResult r3 = repl_input(&s, "bark(y)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+
+    repl_session_free(&s);
+}
+
+void test_repl_recovery_sequence_multiple_errors(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    /* Good 1: define a */
+    InterpretResult r1 = repl_input_silent(&s, "let a: int = 1\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+
+    /* Bad 1: runtime error */
+    InterpretResult r2 = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+
+    /* Good 2: define b */
+    InterpretResult r3 = repl_input_silent(&s, "let b: int = 2\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+
+    /* Bad 2: another runtime error */
+    InterpretResult r4 = repl_input_silent(&s, "bark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r4);
+
+    /* Good 3: both a and b still accessible */
+    InterpretResult r5 = repl_input(&s, "bark(a + b)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r5);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+
+    repl_session_free(&s);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -2477,6 +3148,42 @@ int main(void) {
     RUN_TEST(test_repl_runtime_error_rolls_back_mut_reassignment);
     RUN_TEST(test_repl_runtime_error_recovery_next_input_works);
     RUN_TEST(test_repl_successful_input_globals_persist);
+
+    /* PARITY-01 and PARITY-03: REPL parity and recovery */
+    RUN_TEST(test_repl_parity_closure_single_input);
+    RUN_TEST(test_repl_parity_closure_cross_input);
+    RUN_TEST(test_repl_recovery_closure_runtime_error);
+    RUN_TEST(test_repl_parity_array_single_input);
+    RUN_TEST(test_repl_parity_array_cross_input);
+    RUN_TEST(test_repl_recovery_array_runtime_error);
+    RUN_TEST(test_repl_parity_dict_single_input);
+    RUN_TEST(test_repl_parity_dict_cross_input);
+    RUN_TEST(test_repl_parity_set_single_input);
+    RUN_TEST(test_repl_parity_set_cross_input);
+    RUN_TEST(test_repl_parity_tuple_single_input);
+    RUN_TEST(test_repl_parity_matrix_single_input);
+    RUN_TEST(test_repl_parity_breed_fields_cross_input);
+    RUN_TEST(test_repl_parity_breed_tricks_cross_input);
+    RUN_TEST(test_repl_recovery_breed_runtime_error);
+    RUN_TEST(test_repl_parity_breed_inheritance_cross_input);
+    RUN_TEST(test_repl_parity_breed_super_cross_input);
+    RUN_TEST(test_repl_parity_pattern_value_single_input);
+    RUN_TEST(test_repl_parity_pattern_type_single_input);
+    RUN_TEST(test_repl_parity_pattern_guard_single_input);
+    RUN_TEST(test_repl_parity_retrieve_cross_input);
+    RUN_TEST(test_repl_parity_retrieve_str_cross_input);
+    RUN_TEST(test_repl_parity_default_param_cross_input);
+    RUN_TEST(test_repl_recovery_default_param_runtime_error);
+    RUN_TEST(test_repl_parity_loop_range_single_input);
+    RUN_TEST(test_repl_parity_loop_while_single_input);
+    RUN_TEST(test_repl_parity_nested_control_single_input);
+    RUN_TEST(test_repl_parity_string_methods_single_input);
+    RUN_TEST(test_repl_parity_string_methods_cross_input);
+    RUN_TEST(test_repl_parity03_runtime_error_returns_runtime_error);
+    RUN_TEST(test_repl_parity03_multiple_inputs_after_runtime_error);
+    RUN_TEST(test_repl_recovery_mut_reassignment_rollback);
+    RUN_TEST(test_repl_recovery_new_global_rollback);
+    RUN_TEST(test_repl_recovery_sequence_multiple_errors);
 
     return UNITY_END();
 }

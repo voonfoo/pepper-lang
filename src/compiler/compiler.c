@@ -264,7 +264,25 @@ static void register_function_defaults(const char* name, int name_len,
     info->owns_name = owns_name;
     info->param_count = param_count;
     info->required_count = required_count;
-    info->defaults = defaults;
+
+    /* Deep-copy defaults array so nodes survive arena destruction in REPL mode.
+     * Default nodes are NODE_LITERAL whose data (Token value) is a plain struct,
+     * so a shallow copy of each ASTNode is sufficient. */
+    if (defaults != NULL && param_count > 0) {
+        ASTNode** heap_defaults = malloc(sizeof(ASTNode*) * (size_t)param_count);
+        for (int i = 0; i < param_count; i++) {
+            if (defaults[i] != NULL) {
+                heap_defaults[i] = malloc(sizeof(ASTNode));
+                *heap_defaults[i] = *defaults[i];
+            } else {
+                heap_defaults[i] = NULL;
+            }
+        }
+        info->defaults = heap_defaults;
+    } else {
+        info->defaults = NULL;
+    }
+
     info->param_names = param_names;
     info->next = fn_defaults_registry;
     fn_defaults_registry = info;
@@ -300,6 +318,13 @@ static void free_fn_defaults_registry(void) {
     while (info != NULL) {
         FunctionDefaultsInfo* next = info->next;
         if (info->owns_name) free((void*)info->name);
+        /* Free deep-copied default nodes */
+        if (info->defaults != NULL) {
+            for (int i = 0; i < info->param_count; i++) {
+                free(info->defaults[i]);
+            }
+            free(info->defaults);
+        }
         free(info->param_names);
         free(info);
         info = next;
