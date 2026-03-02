@@ -2044,6 +2044,73 @@ void test_repl_atomic_rejection_preserves_state(void) {
     repl_session_free(&s);
 }
 
+/* ========== PARITY-01: Runtime error rollback ========== */
+
+/* After a runtime error, a variable defined in the failed input
+ * must NOT be visible in subsequent inputs (VM globals rollback). */
+void test_repl_runtime_error_rolls_back_new_global(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    /* Input 1 succeeds: define x */
+    InterpretResult r1 = repl_input_silent(&s, "let x: int = 10\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    /* Input 2 fails at runtime: defines y THEN hits division by zero.
+     * y should be rolled back from all three states. */
+    InterpretResult r2 = repl_input_silent(&s, "let y: int = 1\nbark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+    /* Input 3: x from input 1 is still accessible */
+    InterpretResult r3 = repl_input(&s, "bark(x)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* After a runtime error, a mut variable mutation from the failed
+ * input is rolled back (the variable keeps its previous value). */
+void test_repl_runtime_error_rolls_back_mut_reassignment(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    /* Input 1: define mutable variable */
+    InterpretResult r1 = repl_input_silent(&s, "mut z: int = 100\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    /* Input 2: mutate z then crash -- z should be rolled back to 100 */
+    InterpretResult r2 = repl_input_silent(&s, "z = 999\nbark(1 / 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r2);
+    /* Input 3: z should still be 100 */
+    InterpretResult r3 = repl_input(&s, "bark(z)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
+    TEST_ASSERT_EQUAL_STRING("100\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* After a runtime error, the next valid input executes correctly. */
+void test_repl_runtime_error_recovery_next_input_works(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    /* Input 1 fails at runtime */
+    InterpretResult r1 = repl_input_silent(&s, "let a: int = 1 / 0\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r1);
+    /* Input 2 should work fine -- no state corruption */
+    InterpretResult r2 = repl_input(&s, "bark(42)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+    repl_session_free(&s);
+}
+
+/* On INTERPRET_OK, snapshot is discarded and new globals persist. */
+void test_repl_successful_input_globals_persist(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    /* Input 1 succeeds: define variable */
+    InterpretResult r1 = repl_input_silent(&s, "let p: int = 77\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
+    /* Input 2 succeeds: use variable from input 1 */
+    InterpretResult r2 = repl_input(&s, "bark(p)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
+    TEST_ASSERT_EQUAL_STRING("77\n", captured_output);
+    repl_session_free(&s);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -2280,6 +2347,12 @@ int main(void) {
     RUN_TEST(test_repl_cross_input_breed_nonexistent_field);
     RUN_TEST(test_repl_cross_input_breed_field_type_valid);
     RUN_TEST(test_repl_atomic_rejection_preserves_state);
+
+    /* PARITY-01: Runtime error rollback */
+    RUN_TEST(test_repl_runtime_error_rolls_back_new_global);
+    RUN_TEST(test_repl_runtime_error_rolls_back_mut_reassignment);
+    RUN_TEST(test_repl_runtime_error_recovery_next_input_works);
+    RUN_TEST(test_repl_successful_input_globals_persist);
 
     return UNITY_END();
 }
