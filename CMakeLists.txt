@@ -38,6 +38,12 @@ add_executable(pepper_exe src/main.c)
 set_target_properties(pepper_exe PROPERTIES OUTPUT_NAME pepper)
 target_link_libraries(pepper_exe PRIVATE pepper_lib)
 target_compile_options(pepper_exe PRIVATE ${PEPPER_WARNINGS})
+# Inject the project version so `pepper --version` stays in sync with CMake.
+target_compile_definitions(pepper_exe PRIVATE PEPPER_VERSION="${PROJECT_VERSION}")
+
+# Install rule: `cmake --install build` places the `pepper` binary in <prefix>/bin.
+include(GNUInstallDirs)
+install(TARGETS pepper_exe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Tests
 include(CTest)

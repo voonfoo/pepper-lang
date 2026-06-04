@@ -15,12 +15,19 @@
 #include <string.h>
 #include <stdbool.h>
 
+/* Version string, normally injected by CMake from the project version. */
+#ifndef PEPPER_VERSION
+#define PEPPER_VERSION "0.1.0"
+#endif
+
 /* Print usage information to stderr. */
 static void print_usage(void) {
     fprintf(stderr,
         "Usage: pepper [file.poodle] [--disassemble] [--debug]\n"
         "       pepper run <file> [--disassemble] [--debug]\n"
-        "       pepper             (interactive REPL)\n");
+        "       pepper check <file>   (type-check only, no execution)\n"
+        "       pepper                (interactive REPL)\n"
+        "       pepper --version | --help\n");
 }
 
 /* Check if a file path has the Pepper extension (.poodle). */
@@ -114,6 +121,43 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     return 0;
 }
 
+/* Parse and type-check a file without executing it. Returns 0 if the program
+ * is well-formed, 2 if there are parse or type errors. */
+static int check_file(const char* file_path) {
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", file_path);
+        return 2;
+    }
+
+    intern_table_init();
+    Arena arena = arena_create(1024 * 1024);
+
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    printf("Good pup! No problems found in '%s'.\n", file_path);
+    arena_destroy(&arena);
+    free(source);
+    intern_table_free();
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
     /* Initialize diagnostic system (color detection) */
     diagnostic_init();
@@ -122,6 +166,19 @@ int main(int argc, char* argv[]) {
     if (argc == 1) {
         run_repl();
         return 0;
+    }
+
+    if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0) {
+        printf("pepper %s\n", PEPPER_VERSION);
+        return 0;
+    }
+
+    if (strcmp(argv[1], "check") == 0) {
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        return check_file(argv[2]);
     }
 
     const char* file_path = NULL;
