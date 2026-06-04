@@ -308,16 +308,33 @@ static Token scan_number(Scanner* s) {
         advance(s);
     }
 
-    /* Check for float: '.' followed by a digit */
+    bool is_float = false;
+
+    /* Fractional part: '.' followed by a digit */
     if (peek(s) == '.' && is_digit(peek_next(s))) {
+        is_float = true;
         advance(s); /* consume '.' */
         while (is_digit(peek(s))) {
             advance(s);
         }
-        return make_token(s, TOKEN_FLOAT_LITERAL);
     }
 
-    return make_token(s, TOKEN_INT_LITERAL);
+    /* Exponent part: e/E [+/-] digits (e.g. 1e10, 1.5e-3, 2E+8) */
+    if (peek(s) == 'e' || peek(s) == 'E') {
+        char after = peek_next(s);
+        if (is_digit(after) || after == '+' || after == '-') {
+            is_float = true;
+            advance(s); /* consume 'e'/'E' */
+            if (peek(s) == '+' || peek(s) == '-') {
+                advance(s);
+            }
+            while (is_digit(peek(s))) {
+                advance(s);
+            }
+        }
+    }
+
+    return make_token(s, is_float ? TOKEN_FLOAT_LITERAL : TOKEN_INT_LITERAL);
 }
 
 /* ------------------------------------------------------------------ */
