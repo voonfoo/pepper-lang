@@ -1,0 +1,77 @@
+# Error handling - result[T] and maybe[T]
+#
+# Pepper makes fallibility explicit in the type system, with no exceptions.
+#   result[T] : a success good(value: T) or a failure bad(message: str)
+#   maybe[T]  : a present something(value: T) or an absent nothing
+# A postfix `snag` propagates a bad result like an early return, and `or else`
+# unwraps a maybe with a fallback.
+
+retrieve try_int from "str"
+
+# --- result[T]: dig out both outcomes ---------------------------------------
+
+fn classify(n: int): result[str]:
+    sniff n < 0:
+        fetch bad("negative numbers are not allowed")
+    fetch good(f"{n} is fine")
+
+dig classify(7):
+    bone good(msg):
+        bark(f"ok: {msg}")
+    bone bad(err):
+        bark(f"ruh-roh: {err}")
+    else:
+        bark("unreachable")
+
+dig classify(-1):
+    bone good(msg):
+        bark(f"ok: {msg}")
+    bone bad(err):
+        bark(f"ruh-roh: {err}")
+    else:
+        bark("unreachable")
+
+# --- snag: propagate a bad result up the call stack -------------------------
+
+fn sum_two(a: str, b: str): result[int]:
+    let x: int = try_int(a) snag      # if a isn't an int, return its bad(...)
+    let y: int = try_int(b) snag      # likewise for b
+    fetch good(x + y)
+
+dig sum_two("20", "22"):
+    bone good(total):
+        bark(f"sum is {total}")
+    bone bad(err):
+        bark(f"could not add: {err}")
+    else:
+        bark("unreachable")
+
+dig sum_two("20", "woof"):
+    bone good(total):
+        bark(f"sum is {total}")
+    bone bad(err):
+        bark("could not add the two strings")
+    else:
+        bark("unreachable")
+
+# --- maybe[T]: presence or absence, with `or else` --------------------------
+
+fn first_even(nums: [int]): maybe[int]:
+    loop n in nums:
+        sniff n % 2 == 0:
+            fetch something(n)
+    fetch nothing
+
+let evens: [int] = [1, 3, 4, 7]
+let odds: [int] = [1, 3, 5, 7]
+
+bark(f"first even of evens: {first_even(evens) or else -1}")
+bark(f"first even of odds:  {first_even(odds) or else -1}")
+
+dig first_even(odds):
+    bone something(v):
+        bark(f"found {v}")
+    bone nothing:
+        bark("no even number found")
+    else:
+        bark("unreachable")

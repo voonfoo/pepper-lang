@@ -9,6 +9,27 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Error Handling
+
+Value-based error handling with two first-class types and no exceptions:
+
+- **`result[T]`** — `good(value: T)` or `bad(message: str)`; **`maybe[T]`** —
+  `something(value: T)` or `nothing`. Both are parameterized types with full
+  type-checker support (inference from declaration hints, REPL persistence).
+- **`snag`** — a postfix operator that unwraps a `good` result or propagates a
+  `bad` one to the caller (reusing the return path), valid only inside a
+  `result[T]`-returning function.
+- **`or else`** — unwraps a `maybe` with a fallback value.
+- **`dig`/`bone`** gains exhaustive `bone good(n)`/`bone bad(m)` and
+  `bone something(v)`/`bone nothing` arms, each binding the payload at its
+  precise type.
+- The type names `result` and `maybe` are *contextual* (recognized only in
+  type position), so existing programs using them as identifiers are unaffected.
+- Safe standard-library variants that return a `result` instead of raising:
+  `str.try_int`, `str.try_float`, `io.read_file_result`, `io.write_file_result`.
+- New `good`, `bad`, `something`, `nothing`, `snag` keywords; example program
+  `examples/error_handling.poodle`.
+
 ### Fixed — Correctness Hardening
 
 A batch of correctness fixes landed after v1.2, tightening the compiler,

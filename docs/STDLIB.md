@@ -423,6 +423,37 @@ bark(x)  # 3.14
 
 ---
 
+### `try_int(s: str) -> result[int]`
+
+Like `to_int`, but returns a `result[int]` instead of raising on failure:
+`good(n)` when `s` parses as an integer, `bad(message)` otherwise. Compose with
+`snag` or `dig`.
+
+```poodle
+retrieve try_int from "str"
+dig try_int("42"):
+    bone good(n):
+        bark(n + 1)            # 43
+    bone bad(err):
+        bark(err)
+    else:
+        bark("unreachable")
+```
+
+---
+
+### `try_float(s: str) -> result[float]`
+
+Like `to_float`, but returns `good(x)` on success and `bad(message)` on failure
+instead of raising a runtime error.
+
+```poodle
+retrieve try_float from "str"
+let r: result[float] = try_float("3.14")
+```
+
+---
+
 ### `is_numeric(s: str) -> bool`
 
 Returns `true` if `s` can be parsed as a number (integer or float), `false` otherwise. Empty strings return `false`.
@@ -498,6 +529,36 @@ Creates or overwrites the file at `path` with `content`. Returns `true` on succe
 retrieve write_file from "io"
 let ok: bool = write_file("output.txt", "Hello from Pepper!\n")
 bark(ok)  # true
+```
+
+---
+
+### `read_file_result(path: str) -> result[str]`
+
+Like `read_file`, but returns `good(contents)` on success and `bad(message)` on
+failure instead of raising a runtime error.
+
+```poodle
+retrieve read_file_result from "io"
+dig read_file_result("config.txt"):
+    bone good(text):
+        bark(text)
+    bone bad(err):
+        bark(f"could not read: {err}")
+    else:
+        bark("unreachable")
+```
+
+---
+
+### `write_file_result(path: str, content: str) -> result[bool]`
+
+Like `write_file`, but returns `good(true)` on success and `bad(message)` on
+failure instead of raising a runtime error.
+
+```poodle
+retrieve write_file_result from "io"
+let r: result[bool] = write_file_result("out.txt", "woof\n")
 ```
 
 ---

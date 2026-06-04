@@ -27,6 +27,14 @@ Pepper uses dog-themed keywords for most control-flow and declaration constructs
 | `extends` | extends (inheritance) | `breed Cat extends Animal:` |
 | `override` | override | `override trick speak(): str:` |
 | `super` | super / parent | `fetch super.describe() + "-derived"` |
+| `good` | `result` ok ctor | `fetch good(42)` |
+| `bad` | `result` err ctor | `fetch bad("nope")` |
+| `something` | `maybe` present ctor | `fetch something(x)` |
+| `nothing` | `maybe` absent value | `fetch nothing` |
+| `snag` | propagate a bad result | `let v: int = parse(s) snag` |
+
+> `result` and `maybe` are **not** reserved — they name types only in
+> `result[T]` / `maybe[T]` position and remain valid identifiers elsewhere.
 
 ---
 
