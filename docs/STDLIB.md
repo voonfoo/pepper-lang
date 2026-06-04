@@ -572,6 +572,52 @@ close(fh)
 
 ---
 
+## OS Module
+
+Import from the `"os"` module to access the environment and the command line:
+
+```poodle
+retrieve args, getenv, exit, clock from "os"
+```
+
+### `args() -> [str]`
+
+Returns the program's command-line arguments (those after the script path; Pepper's own flags are excluded).
+
+```poodle
+retrieve args from "os"
+let argv: [str] = args()
+bark(f"got {argv.length()} argument(s)")
+```
+
+Run with `pepper run script.poodle alpha beta` to pass `["alpha", "beta"]`.
+
+### `getenv(name: str) -> str`
+
+Returns the value of the environment variable `name`, or `""` if it is not set.
+
+```poodle
+retrieve getenv from "os"
+bark(getenv("HOME"))
+```
+
+### `exit(code: int)`
+
+Terminates the process immediately with the given status code.
+
+### `clock() -> float`
+
+Returns the wall-clock time in seconds (with a sub-second fraction). Difference two readings to measure elapsed time.
+
+```poodle
+retrieve clock from "os"
+let t0: float = clock()
+# ... work ...
+bark(f"elapsed: {clock() - t0} s")
+```
+
+---
+
 ## String Methods
 
 These methods are called with dot notation on any `str` value. No import is required.
@@ -1116,6 +1162,8 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 | `[T]` | `pop` | `arr.pop()` | `T` |
 | `[T]` | `sort` | `arr.sort()` | `[T]` (in place, ascending) |
 | `[T]` | `reverse` | `arr.reverse()` | `[T]` (in place) |
+| `[int]`/`[float]` | `sum` | `arr.sum()` | `int` / `float` |
+| `[int]`/`[float]`/`[str]` | `min` / `max` | `arr.min()` | `T` |
 | `[T]` | `join` | `arr.join(delim)` | `str` |
 | `[T]` | `elements` | `arr.elements()` | `[T]` |
 | `dict[K,V]` | `has` | `d.has(key)` | `bool` |
