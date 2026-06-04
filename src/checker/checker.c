@@ -1678,6 +1678,25 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             if (recv_type.dict.value_type != NULL) return *recv_type.dict.value_type;
             return TYPE_ERROR_VAL;
         }
+        /* find(key) -> maybe[V] : safe lookup without a default */
+        if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "find() takes exactly 1 argument (key), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType key_arg = check_node(c, node->call.args[0], NULL);
+            if (key_arg.kind != TYPE_ERROR && recv_type.dict.key_type != NULL &&
+                !types_equal(&key_arg, recv_type.dict.key_type)) {
+                type_error(c, node->call.args[0],
+                           "find() key must be %s, got %s",
+                           type_name_full(recv_type.dict.key_type),
+                           type_name_full(&key_arg));
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.dict.value_type != NULL)
+                return make_maybe_type(c, recv_type.dict.value_type);
+            return TYPE_ERROR_VAL;
+        }
         /* remove(key) -> void */
         if (method_name.length == 6 && memcmp(method_name.start, "remove", 6) == 0) {
             if (node->call.arg_count != 1) {

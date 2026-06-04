@@ -3062,6 +3062,22 @@ void test_eh_nested_result(void) {
     TEST_ASSERT_EQUAL_STRING("n 5\n", captured_output);
 }
 
+void test_eh_dict_find_maybe(void) {
+    InterpretResult r = run_program(
+        "let scores: dict[str, int] = {\"ada\": 10}\n"
+        "bark(scores.find(\"ada\") or else -1)\n"
+        "bark(scores.find(\"carol\") or else -1)\n"
+        "dig scores.find(\"carol\"):\n"
+        "    bone something(v):\n"
+        "        bark(f\"got {v}\")\n"
+        "    bone nothing:\n"
+        "        bark(\"absent\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n-1\nabsent\n", captured_output);
+}
+
 /* Backward-compat: 'result' and 'maybe' still work as ordinary identifiers. */
 void test_eh_result_identifier_compat(void) {
     InterpretResult r = run_program(
@@ -3388,6 +3404,7 @@ int main(void) {
     RUN_TEST(test_eh_try_int_snag_chain);
     RUN_TEST(test_eh_try_int_invalid_propagates);
     RUN_TEST(test_eh_nested_result);
+    RUN_TEST(test_eh_dict_find_maybe);
     RUN_TEST(test_eh_result_identifier_compat);
     RUN_TEST(test_eh_good_wrong_type_rejected);
     RUN_TEST(test_eh_dig_result_missing_arm_rejected);

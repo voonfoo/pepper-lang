@@ -590,6 +590,18 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
         return INTERPRET_OK;
     }
 
+    /* find(key) -> maybe[V] : safe lookup without a default */
+    if (method_name == vm->str_find) {
+        CHECK_ARGS(vm, "find", arg_count, 1);
+        Value key = peek(vm, 0);
+        Value found_val;
+        bool found = value_table_get(&dict->table, key, &found_val);
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(found ? new_maybe_something(found_val)
+                               : new_maybe_nothing()));
+        return INTERPRET_OK;
+    }
+
     /* remove(key) -> void (silent no-op on missing key) */
     if (method_name == vm->str_remove) {
         CHECK_ARGS(vm, "remove", arg_count, 1);
@@ -1224,6 +1236,7 @@ static InterpretResult run(VM* vm) {
         vm->str_has      = copy_string("has", 3);
         vm->str_get      = copy_string("get", 3);
         vm->str_remove   = copy_string("remove", 6);
+        vm->str_find     = copy_string("find", 4);
         vm->str_keys     = copy_string("keys", 4);
         vm->str_values   = copy_string("values", 6);
         vm->str_add      = copy_string("add", 3);
@@ -3260,6 +3273,7 @@ void vm_init(VM* vm) {
     vm->str_has = NULL;
     vm->str_get = NULL;
     vm->str_remove = NULL;
+    vm->str_find = NULL;
     vm->str_keys = NULL;
     vm->str_values = NULL;
     vm->str_add = NULL;

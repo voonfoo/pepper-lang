@@ -840,6 +840,19 @@ bark(d.get("z", 0))  # 0
 
 ---
 
+### `d.find(key: K) -> maybe[V]`
+
+Safe lookup with no default: returns `something(value)` when `key` is present
+and `nothing` when absent. Pair with `or else` or `dig`.
+
+```poodle
+mut d: dict[str, int] = {"a": 10}
+bark(d.find("a") or else -1)  # 10
+bark(d.find("z") or else -1)  # -1
+```
+
+---
+
 ### `d.remove(key: K)`
 
 Removes `key` (and its associated value) from `d`. If `key` is not present, the call is a silent no-op.
