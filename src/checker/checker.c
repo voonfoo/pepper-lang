@@ -3968,11 +3968,12 @@ static const char* math_names[] = {
 };
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
-    "replace", "repeat", "to_int", "to_float", "is_numeric",
-    "pad_left", "pad_right", NULL
+    "replace", "repeat", "to_int", "to_float", "try_int", "try_float",
+    "is_numeric", "pad_left", "pad_right", NULL
 };
 static const char* io_names[] = {
-    "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
+    "read_file", "write_file", "open", "read", "write", "close", "read_line",
+    "read_file_result", "write_file_result", NULL
 };
 static const char* os_names[] = {
     "args", "getenv", "exit", "clock", NULL
@@ -3986,75 +3987,84 @@ typedef struct {
     PepperTypeKind param_types[4]; /* max 4 params for any stdlib fn */
     PepperTypeKind return_type;
     bool is_constant;              /* true for PI, E (not a function) */
+    /* Inner type for result[T] / maybe[T] returns. Only consulted when
+     * return_type is TYPE_RESULT or TYPE_MAYBE; left 0 (zero-initialized) for
+     * every plain return, where it is ignored. Note TYPE_INT == 0, so 0 here
+     * means result[int]/maybe[int] for variant returns -- which is fine. */
+    PepperTypeKind return_inner_type;
 } StdlibTypeSig;
 
 /* Note: math functions are registered with accepts_any so they take int OR
  * float arguments (the natives convert via to_double). Return types below match
  * the runtime: abs/min/max/clamp/floor/ceil yield int, the rest yield float. */
 static const StdlibTypeSig math_sigs[] = {
-    {"abs",    1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
-    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
-    {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
-    {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"floor",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"ceil",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false},
-    {"random", 0, {0},                                 TYPE_FLOAT, false},
-    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
-    {"PI",     0, {0},                                 TYPE_FLOAT, true},
-    {"E",      0, {0},                                 TYPE_FLOAT, true},
-    {NULL,     0, {0},                                 0,          false}
+    {"abs",    1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false, 0},
+    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false, 0},
+    {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false, 0},
+    {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"floor",  1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"ceil",   1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false, 0},
+    {"random", 0, {0},                                 TYPE_FLOAT, false, 0},
+    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false, 0},
+    {"PI",     0, {0},                                 TYPE_FLOAT, true,  0},
+    {"E",      0, {0},                                 TYPE_FLOAT, true,  0},
+    {NULL,     0, {0},                                 0,          false, 0}
 };
 
 static const StdlibTypeSig str_sigs[] = {
-    {"trim",       1, {TYPE_STR},                    TYPE_STR,   false},
-    {"upper",      1, {TYPE_STR},                    TYPE_STR,   false},
-    {"lower",      1, {TYPE_STR},                    TYPE_STR,   false},
-    {"contains",   2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"starts_with",2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"ends_with",  2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"replace",    3, {TYPE_STR, TYPE_STR, TYPE_STR},TYPE_STR,   false},
-    {"repeat",     2, {TYPE_STR, TYPE_INT},          TYPE_STR,   false},
-    {"to_int",     1, {TYPE_STR},                    TYPE_INT,   false},
-    {"to_float",   1, {TYPE_STR},                    TYPE_FLOAT, false},
-    {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false},
-    {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
-    {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
-    {NULL,         0, {0},                           0,          false}
+    {"trim",       1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"upper",      1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"lower",      1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"contains",   2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"starts_with",2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"ends_with",  2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"replace",    3, {TYPE_STR, TYPE_STR, TYPE_STR},TYPE_STR,   false, 0},
+    {"repeat",     2, {TYPE_STR, TYPE_INT},          TYPE_STR,   false, 0},
+    {"to_int",     1, {TYPE_STR},                    TYPE_INT,   false, 0},
+    {"to_float",   1, {TYPE_STR},                    TYPE_FLOAT, false, 0},
+    {"try_int",    1, {TYPE_STR},                    TYPE_RESULT, false, TYPE_INT},
+    {"try_float",  1, {TYPE_STR},                    TYPE_RESULT, false, TYPE_FLOAT},
+    {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false, 0},
+    {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
+    {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
+    {NULL,         0, {0},                           0,          false, 0}
 };
 
 static const StdlibTypeSig io_sigs[] = {
-    {"read_file",  1, {TYPE_STR},            TYPE_STR,  false},
-    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_BOOL, false},
-    {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false},
-    {"read",       1, {TYPE_INT},            TYPE_STR,  false},
-    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_BOOL, false},
-    {"close",      1, {TYPE_INT},            TYPE_BOOL, false},
-    {"read_line",  1, {TYPE_INT},            TYPE_STR,  false},
-    {NULL,         0, {0},                   0,         false}
+    {"read_file",  1, {TYPE_STR},            TYPE_STR,  false, 0},
+    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_BOOL, false, 0},
+    {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false, 0},
+    {"read",       1, {TYPE_INT},            TYPE_STR,  false, 0},
+    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_BOOL, false, 0},
+    {"close",      1, {TYPE_INT},            TYPE_BOOL, false, 0},
+    {"read_line",  1, {TYPE_INT},            TYPE_STR,  false, 0},
+    {"read_file_result",  1, {TYPE_STR},           TYPE_RESULT, false, TYPE_STR},
+    {"write_file_result", 2, {TYPE_STR, TYPE_STR}, TYPE_RESULT, false, TYPE_BOOL},
+    {NULL,         0, {0},                   0,         false, 0}
 };
 
 /* os.args() returns [str], which the simple kind-only signature table cannot
  * express, so it is intentionally omitted here and left poison-typed (it still
  * runs and its member name is validated via os_names). */
 static const StdlibTypeSig os_sigs[] = {
-    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false},
-    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false},
-    {"clock",  0, {0},        TYPE_FLOAT, false},
-    {NULL,     0, {0},        0,          false}
+    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false, 0},
+    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false, 0},
+    {"clock",  0, {0},        TYPE_FLOAT, false, 0},
+    {NULL,     0, {0},        0,          false, 0}
 };
 
 /* Look up the stdlib signature table for a module. Returns NULL if unknown. */
@@ -4162,8 +4172,19 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                     fsig->decl_column = name.column;
 
                     PepperType ret_type;
-                    ret_type.kind = sig->return_type;
-                    memset(&ret_type.array, 0, sizeof(ret_type.array));
+                    if (sig->return_type == TYPE_RESULT || sig->return_type == TYPE_MAYBE) {
+                        /* result[T] / maybe[T]: build the inner type from the
+                         * flat return_inner_type tag. */
+                        PepperType inner;
+                        inner.kind = sig->return_inner_type;
+                        memset(&inner.array, 0, sizeof(inner.array));
+                        ret_type = (sig->return_type == TYPE_RESULT)
+                                 ? make_result_type(c, &inner)
+                                 : make_maybe_type(c, &inner);
+                    } else {
+                        ret_type.kind = sig->return_type;
+                        memset(&ret_type.array, 0, sizeof(ret_type.array));
+                    }
                     fsig->return_type = ret_type;
 
                     if (sig->param_count > 0) {

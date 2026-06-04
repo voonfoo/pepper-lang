@@ -10,6 +10,11 @@
  * against int overflow producing an undersized malloc and a NULL dereference. */
 #define STR_MAX_LEN (256 * 1024 * 1024)
 
+/* Build a bad(msg) result[T] from a C-string message. */
+static Value result_err_cstr(const char* msg) {
+    return OBJ_VAL(new_result_err(copy_string(msg, (int)strlen(msg))));
+}
+
 /* --- String module native functions --- */
 
 static Value native_trim(VM* vm, int arg_count, Value* args) {
@@ -208,6 +213,40 @@ static Value native_to_float(VM* vm, int arg_count, Value* args) {
     return FLOAT_VAL(val);
 }
 
+/* try_int(s) -> result[int] : like to_int, but returns bad(msg) on failure
+ * instead of raising a runtime error. */
+static Value native_try_int(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0])) {
+        return result_err_cstr("try_int expects a string, pup!");
+    }
+    ObjString* s = AS_STRING(args[0]);
+    char* endptr = NULL;
+    errno = 0;
+    long long val = strtoll(s->chars, &endptr, 10);
+    if (errno != 0 || endptr == s->chars || *endptr != '\0') {
+        return result_err_cstr("could not parse string as integer, pup!");
+    }
+    return OBJ_VAL(new_result_ok(INT_VAL((int64_t)val)));
+}
+
+/* try_float(s) -> result[float] : like to_float, but returns bad(msg) on
+ * failure instead of raising a runtime error. */
+static Value native_try_float(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0])) {
+        return result_err_cstr("try_float expects a string, pup!");
+    }
+    ObjString* s = AS_STRING(args[0]);
+    char* endptr = NULL;
+    errno = 0;
+    double val = strtod(s->chars, &endptr);
+    if (errno != 0 || endptr == s->chars || *endptr != '\0') {
+        return result_err_cstr("could not parse string as float, pup!");
+    }
+    return OBJ_VAL(new_result_ok(FLOAT_VAL(val)));
+}
+
 static Value native_is_numeric(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
@@ -296,6 +335,8 @@ static NativeEntry str_entries[] = {
     { "repeat",      native_repeat,      2, false, {0} },
     { "to_int",      native_to_int,      1, false, {0} },
     { "to_float",    native_to_float,    1, false, {0} },
+    { "try_int",     native_try_int,     1, false, {0} },
+    { "try_float",   native_try_float,   1, false, {0} },
     { "is_numeric",  native_is_numeric,  1, false, {0} },
     { "pad_left",    native_pad_left,    3, false, {0} },
     { "pad_right",   native_pad_right,   3, false, {0} },
