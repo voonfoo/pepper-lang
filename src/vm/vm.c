@@ -500,6 +500,22 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_RUNTIME_ERROR;
     }
 
+    /* index_of(val) -> int: index of the first element equal to val, or -1 */
+    if (method_name->length == 8 && memcmp(method_name->chars, "index_of", 8) == 0) {
+        CHECK_ARGS(vm, "index_of", arg_count, 1);
+        Value target = peek(vm, 0);
+        int64_t result = -1;
+        for (int i = 0; i < arr->elements.count; i++) {
+            if (values_equal(ARRAY_GET(arr->elements, Value, i), target)) {
+                result = i;
+                break;
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(result));
+        return INTERPRET_OK;
+    }
+
     /* min() / max() -> element: smallest/largest of a non-empty comparable array */
     if (method_name->length == 3 &&
         (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {

@@ -1475,6 +1475,22 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_ERROR_VAL;
         }
+        if (method_name.length == 8 && memcmp(method_name.start, "index_of", 8) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "index_of() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.array.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.array.element_type)) {
+                type_error(c, node->call.args[0],
+                           "index_of() argument must be %s, got %s",
+                           type_name_full(recv_type.array.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
         if (method_name.length == 3 &&
             (memcmp(method_name.start, "min", 3) == 0 || memcmp(method_name.start, "max", 3) == 0)) {
             if (node->call.arg_count != 0) {

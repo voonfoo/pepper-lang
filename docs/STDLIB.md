@@ -1164,6 +1164,7 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 | `[T]` | `reverse` | `arr.reverse()` | `[T]` (in place) |
 | `[int]`/`[float]` | `sum` | `arr.sum()` | `int` / `float` |
 | `[int]`/`[float]`/`[str]` | `min` / `max` | `arr.min()` | `T` |
+| `[T]` | `index_of` | `arr.index_of(val)` | `int` (or -1) |
 | `[T]` | `join` | `arr.join(delim)` | `str` |
 | `[T]` | `elements` | `arr.elements()` | `[T]` |
 | `dict[K,V]` | `has` | `d.has(key)` | `bool` |

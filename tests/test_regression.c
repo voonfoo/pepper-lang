@@ -388,6 +388,15 @@ void test_array_min_max(void) {
     TEST_ASSERT_EQUAL_STRING("1\n8\n", captured_output);
 }
 
+void test_array_index_of(void) {
+    InterpretResult r = run_program(
+        "let a: [int] = [10, 20, 30, 20]\n"
+        "bark(a.index_of(20))\n"
+        "bark(a.index_of(99))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n-1\n", captured_output);
+}
+
 /* ========== Edge cases ========== */
 
 /* Bitwise grouping with explicit parens overrides the default precedence. */
@@ -584,6 +593,7 @@ int main(void) {
     RUN_TEST(test_string_find);
     RUN_TEST(test_array_sum);
     RUN_TEST(test_array_min_max);
+    RUN_TEST(test_array_index_of);
 
     /* Edge cases */
     RUN_TEST(test_bitwise_paren_precedence);
