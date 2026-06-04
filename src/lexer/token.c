@@ -78,6 +78,13 @@ static const char* token_names[] = {
     [TOKEN_DIG]             = "dig",
     [TOKEN_BONE]            = "bone",
 
+    /* Error-handling keywords */
+    [TOKEN_GOOD]            = "good",
+    [TOKEN_BAD]             = "bad",
+    [TOKEN_SOMETHING]       = "something",
+    [TOKEN_NOTHING]         = "nothing",
+    [TOKEN_SNAG]            = "snag",
+
     /* Conventional keywords */
     [TOKEN_FN]              = "fn",
     [TOKEN_LET]             = "let",

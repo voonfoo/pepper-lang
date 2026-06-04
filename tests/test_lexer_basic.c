@@ -187,6 +187,89 @@ void test_in_vs_int(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
+/* ---------- Error-handling keyword tests ---------- */
+
+void test_keyword_good(void) {
+    Lexer l; init_lexer(&l, "good");
+    expect_token(&l, TOKEN_GOOD);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_keyword_bad(void) {
+    Lexer l; init_lexer(&l, "bad");
+    expect_token(&l, TOKEN_BAD);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_keyword_something(void) {
+    Lexer l; init_lexer(&l, "something");
+    expect_token(&l, TOKEN_SOMETHING);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_keyword_nothing(void) {
+    Lexer l; init_lexer(&l, "nothing");
+    expect_token(&l, TOKEN_NOTHING);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_keyword_snag(void) {
+    Lexer l; init_lexer(&l, "snag");
+    expect_token(&l, TOKEN_SNAG);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+/* Disambiguation: new keywords must not shadow existing ones sharing a prefix. */
+void test_bad_vs_bark(void) {
+    Lexer l; init_lexer(&l, "bad bark");
+    expect_token(&l, TOKEN_BAD);
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_snag_vs_sniff(void) {
+    Lexer l; init_lexer(&l, "snag sniff");
+    expect_token(&l, TOKEN_SNAG);
+    expect_token(&l, TOKEN_SNIFF);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_not_vs_nothing(void) {
+    Lexer l; init_lexer(&l, "not nothing");
+    expect_token(&l, TOKEN_NOT);
+    expect_token(&l, TOKEN_NOTHING);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+/* result and maybe are NOT reserved — they stay identifiers (recognized as type
+ * constructors only contextually by the parser), so existing code using `result`
+ * as a variable name keeps working. */
+void test_result_maybe_are_identifiers(void) {
+    Lexer l; init_lexer(&l, "result maybe");
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+/* Keyword prefixes are still identifiers (e.g. "goodness", "badge"). */
+void test_keyword_prefix_goodness(void) {
+    Lexer l; init_lexer(&l, "goodness badge nothings");
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
 /* ---------- Identifier tests ---------- */
 
 void test_identifier_simple(void) {
@@ -502,6 +585,18 @@ int main(void) {
 
     /* in vs int disambiguation */
     RUN_TEST(test_in_vs_int);
+
+    /* Error-handling keywords */
+    RUN_TEST(test_keyword_good);
+    RUN_TEST(test_keyword_bad);
+    RUN_TEST(test_keyword_something);
+    RUN_TEST(test_keyword_nothing);
+    RUN_TEST(test_keyword_snag);
+    RUN_TEST(test_bad_vs_bark);
+    RUN_TEST(test_snag_vs_sniff);
+    RUN_TEST(test_not_vs_nothing);
+    RUN_TEST(test_result_maybe_are_identifiers);
+    RUN_TEST(test_keyword_prefix_goodness);
 
     /* Identifiers */
     RUN_TEST(test_identifier_simple);

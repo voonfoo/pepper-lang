@@ -155,7 +155,15 @@ static TokenType identifier_type(Scanner* s) {
         case 'b':
             if (word_len > 1) {
                 switch (s->start[1]) {
-                    case 'a': return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
+                    case 'a':
+                        /* Disambiguate 'bad' (3) from 'bark' (4). */
+                        if (word_len > 2) {
+                            switch (s->start[2]) {
+                                case 'd': return check_keyword(s, 1, 2, "ad", TOKEN_BAD);
+                                case 'r': return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
+                            }
+                        }
+                        break;
                     case 'o':
                         if (word_len > 2) {
                             switch (s->start[2]) {
@@ -188,6 +196,7 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
+        case 'g': return check_keyword(s, 1, 3, "ood", TOKEN_GOOD);
         case 'i':
             if (word_len > 1) {
                 switch (s->start[1]) {
@@ -215,7 +224,11 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
-        case 'n': return check_keyword(s, 1, 2, "ot", TOKEN_NOT);
+        case 'n':
+            /* Disambiguate 'not' (3) from 'nothing' (7). */
+            if (word_len == 3) return check_keyword(s, 1, 2, "ot", TOKEN_NOT);
+            if (word_len == 7) return check_keyword(s, 1, 6, "othing", TOKEN_NOTHING);
+            return TOKEN_IDENTIFIER;
         case 'o':
             if (word_len > 1) {
                 switch (s->start[1]) {
@@ -231,7 +244,16 @@ static TokenType identifier_type(Scanner* s) {
                 switch (s->start[1]) {
                     case 'e': return check_keyword(s, 1, 2, "et", TOKEN_SET_TYPE);
                     case 'i': return check_keyword(s, 1, 2, "it", TOKEN_SIT);
-                    case 'n': return check_keyword(s, 1, 4, "niff", TOKEN_SNIFF);
+                    case 'n':
+                        /* Disambiguate 'sniff' (5) from 'snag' (4). */
+                        if (word_len > 2) {
+                            switch (s->start[2]) {
+                                case 'i': return check_keyword(s, 1, 4, "niff", TOKEN_SNIFF);
+                                case 'a': return check_keyword(s, 1, 3, "nag", TOKEN_SNAG);
+                            }
+                        }
+                        break;
+                    case 'o': return check_keyword(s, 1, 8, "omething", TOKEN_SOMETHING);
                     case 'u': return check_keyword(s, 1, 4, "uper", TOKEN_SUPER);
                     case 't':
                         if (word_len > 2) {

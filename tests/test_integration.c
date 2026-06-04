@@ -1816,18 +1816,18 @@ void test_default_param_named(void) {
 
 void test_default_param_type_error(void) {
     InterpretResult r = run_program(
-        "fn bad(x: int = \"wrong\"):\n"
+        "fn oops(x: int = \"wrong\"):\n"
         "    bark(x)\n"
-        "bad()\n"
+        "oops()\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
 void test_default_param_ordering_error(void) {
     InterpretResult r = run_program(
-        "fn bad(a: int = 5, b: int):\n"
+        "fn oops(a: int = 5, b: int):\n"
         "    bark(a + b)\n"
-        "bad(1, 2)\n"
+        "oops(1, 2)\n"
     );
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
@@ -2160,7 +2160,7 @@ void test_repl_atomic_rejection_preserves_state(void) {
     InterpretResult r1 = repl_input_silent(&s, "let x: int = 42\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r1);
     /* Bad input: type error (should NOT corrupt state) */
-    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "let bad: int = \"oops\"\n"));
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "let nope: int = \"oops\"\n"));
     /* Good input: use x from first input */
     InterpretResult r3 = repl_input(&s, "bark(x)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r3);
