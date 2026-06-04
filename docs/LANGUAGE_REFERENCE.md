@@ -256,10 +256,14 @@ let (a, b) = (10, "hello")
 | Level         | Operators                     | Associativity |
 |---------------|-------------------------------|---------------|
 | Call / Index  | `()`, `[]`, `.`               | left          |
-| Unary         | `-` (negate), `not`           | right         |
+| Unary         | `-` (negate), `not`, `~`      | right         |
 | Factor        | `*`, `/`, `%`                 | left          |
 | Term          | `+`, `-`                      | left          |
 | Range         | `..`                          | left          |
+| Shift         | `<<`, `>>`                    | left          |
+| Bitwise AND   | `&`                           | left          |
+| Bitwise XOR   | `^`                           | left          |
+| Bitwise OR    | `\|`                          | left          |
 | Comparison    | `<`, `>`, `<=`, `>=`          | left          |
 | Equality      | `==`, `!=`                    | left          |
 | Logical AND   | `and`                         | left          |
@@ -326,7 +330,24 @@ loop i in 1..n + 1:
     bark(i)           # 1 through 10
 ```
 
-### 4.7 Indexing
+### 4.7 Bitwise Operators
+
+Bitwise operators work on `int` values only and produce an `int`:
+
+```poodle
+bark(12 & 10)   # 8   (AND)
+bark(12 | 10)   # 14  (OR)
+bark(12 ^ 10)   # 6   (XOR)
+bark(~0)        # -1  (NOT, unary)
+bark(1 << 4)    # 16  (shift left)
+bark(256 >> 2)  # 64  (shift right, arithmetic/sign-preserving)
+```
+
+Shift amounts must be in the range `0..63`; an out-of-range shift is a runtime
+error. Bitwise operators bind tighter than the comparison operators, so
+`a & b == c` parses as `(a & b) == c`.
+
+### 4.8 Indexing
 
 Arrays, dicts, tuples, and strings support indexing with `[expr]`:
 
