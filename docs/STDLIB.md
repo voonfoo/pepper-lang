@@ -223,6 +223,77 @@ bark(f"random: {r}")
 
 ---
 
+### `round(x: int | float) -> int`
+
+Returns `x` rounded to the nearest integer (ties round away from zero).
+
+```poodle
+retrieve round from "math"
+bark(round(3.7))   # 4
+bark(round(2.4))   # 2
+```
+
+---
+
+### `sign(x: int | float) -> int`
+
+Returns `-1`, `0`, or `1` according to the sign of `x`.
+
+```poodle
+retrieve sign from "math"
+bark(sign(-8.0))   # -1
+bark(sign(0))      # 0
+```
+
+---
+
+### `exp(x: int | float) -> float`
+
+Returns `e` raised to the power `x`.
+
+### `log(x: int | float) -> float`
+
+Natural logarithm (base `e`). Requires `x > 0`.
+
+### `log2(x: int | float) -> float`
+
+Base-2 logarithm. Requires `x > 0`.
+
+### `log10(x: int | float) -> float`
+
+Base-10 logarithm. Requires `x > 0`.
+
+```poodle
+retrieve exp, log, log2 from "math"
+bark(log2(8.0))    # 3.0
+bark(exp(0.0))     # 1.0
+```
+
+---
+
+### `asin(x: int | float) -> float`
+
+Arc sine, in radians. Requires `-1 <= x <= 1`.
+
+### `acos(x: int | float) -> float`
+
+Arc cosine, in radians. Requires `-1 <= x <= 1`.
+
+### `atan(x: int | float) -> float`
+
+Arc tangent, in radians.
+
+### `atan2(y: int | float, x: int | float) -> float`
+
+Arc tangent of `y / x`, in radians, using the signs of both arguments to choose the correct quadrant.
+
+```poodle
+retrieve atan2, PI from "math"
+bark(atan2(1.0, 1.0))   # ~0.785 (PI / 4)
+```
+
+---
+
 ## Str Module
 
 Import individual functions from the `"str"` module:
