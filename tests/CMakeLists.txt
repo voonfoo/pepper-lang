@@ -42,3 +42,11 @@ pepper_add_test(test_vm test_vm.c)
 pepper_add_test(test_diagnostic test_diagnostic.c)
 pepper_add_test(test_integration test_integration.c)
 pepper_add_test(test_regression test_regression.c)
+
+# Golden-output regression test for deterministic example programs.
+# Not available with the MSVC generator's per-config layout in the same way;
+# guarded to Unix shells where the helper script runs.
+if(NOT WIN32)
+    add_test(NAME golden_examples
+             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/golden_test.sh $<TARGET_FILE:pepper_exe>)
+endif()

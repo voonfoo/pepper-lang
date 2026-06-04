@@ -1,0 +1,9 @@
+a = (3, 4)
+b = (1, 2)
+a + b = (4, 6)
+a * 3 = (9, 12)
+|a|^2 = 25
+Counter: 1
+Counter: 2
+Counter: 3
+Counter: 2

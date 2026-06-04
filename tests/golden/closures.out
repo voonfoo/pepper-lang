@@ -1,0 +1,8 @@
+count: 1
+count: 2
+count: 3
+final count: 3
+x = 10
+after +5: x = 15
+after +20: x = 35
+deep capture: 42

@@ -1,0 +1,15 @@
+=== Edit Distance (Levenshtein) ===
+
+'kitten' -> 'sitting'
+Distance: 3
+Operations:
+  Substitute 'k' -> 's' at position 0
+  Substitute 'e' -> 'i' at position 4
+  Insert 'g' at position 6
+
+'saturday' -> 'sunday'
+Distance: 3
+Operations:
+  Delete 'a' at position 1
+  Delete 't' at position 2
+  Substitute 'r' -> 'n' at position 4

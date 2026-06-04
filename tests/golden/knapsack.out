@@ -1,0 +1,14 @@
+=== 0/1 Knapsack Problem ===
+Items: 5
+Weights: 
+[2, 3, 4, 5, 9]
+Values:  
+[3, 4, 8, 8, 10]
+Capacity: 20
+
+Maximum value: 29
+Selected items (0-indexed):
+  Item 4: weight=9, value=10
+  Item 3: weight=5, value=8
+  Item 2: weight=4, value=8
+  Item 0: weight=2, value=3

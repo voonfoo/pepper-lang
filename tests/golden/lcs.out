@@ -1,0 +1,11 @@
+=== Longest Common Subsequence ===
+
+String A: ABCBDAB
+String B: BDCABA
+LCS length: 4
+LCS string: BDAB
+
+String A: AGGTAB
+String B: GXTXAYB
+LCS length: 4
+LCS string: GTAB
