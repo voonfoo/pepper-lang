@@ -30,6 +30,11 @@ static Value native_read_file(VM* vm, int arg_count, Value* args) {
         return OBJ_VAL(copy_string("", 0));
     }
     char* buf = (char*)malloc((size_t)size + 1);
+    if (buf == NULL) {
+        fclose(f);
+        native_error("read_file", "file too large to read into memory, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
     size_t n = fread(buf, 1, (size_t)size, f);
     buf[n] = '\0';
     fclose(f);
@@ -61,11 +66,24 @@ static Value native_write_file(VM* vm, int arg_count, Value* args) {
 static FILE* file_handles[MAX_FILE_HANDLES];
 static bool handles_initialized = false;
 
+/* Close any still-open file handles at process exit so pending writes are
+ * flushed and OS file descriptors are released (the handle table is static and
+ * outlives individual REPL inputs). */
+static void close_all_handles(void) {
+    for (int i = 0; i < MAX_FILE_HANDLES; i++) {
+        if (file_handles[i] != NULL) {
+            fclose(file_handles[i]);
+            file_handles[i] = NULL;
+        }
+    }
+}
+
 static void init_handles(void) {
     if (!handles_initialized) {
         for (int i = 0; i < MAX_FILE_HANDLES; i++) {
             file_handles[i] = NULL;
         }
+        atexit(close_all_handles);
         handles_initialized = true;
     }
 }
@@ -124,6 +142,10 @@ static Value native_file_read(VM* vm, int arg_count, Value* args) {
     fseek(f, start, SEEK_SET);
     if (size <= 0) return OBJ_VAL(copy_string("", 0));
     char* buf = (char*)malloc((size_t)size + 1);
+    if (buf == NULL) {
+        native_error("read", "file too large to read into memory, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
     size_t n = fread(buf, 1, (size_t)size, f);
     buf[n] = '\0';
     return OBJ_VAL(take_string(buf, (int)n));
