@@ -2906,6 +2906,198 @@ void test_repl_recovery_sequence_multiple_errors(void) {
     repl_session_free(&s);
 }
 
+/* ========== Error handling: result[T] / maybe[T] ========== */
+
+void test_eh_result_good_dig(void) {
+    InterpretResult r = run_program(
+        "let res: result[int] = good(42)\n"
+        "dig res:\n"
+        "    bone good(n):\n"
+        "        bark(f\"ok {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("ok 42\n", captured_output);
+}
+
+void test_eh_result_bad_dig(void) {
+    InterpretResult r = run_program(
+        "let res: result[int] = bad(\"boom\")\n"
+        "dig res:\n"
+        "    bone good(n):\n"
+        "        bark(f\"ok {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("err boom\n", captured_output);
+}
+
+void test_eh_snag_propagates_bad(void) {
+    InterpretResult r = run_program(
+        "fn parse_pos(x: int): result[int]:\n"
+        "    sniff x < 0:\n"
+        "        fetch bad(\"negative\")\n"
+        "    fetch good(x)\n"
+        "fn dbl(x: int): result[int]:\n"
+        "    let v: int = parse_pos(x) snag\n"
+        "    fetch good(v * 2)\n"
+        "dig dbl(-3):\n"
+        "    bone good(n):\n"
+        "        bark(f\"ok {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("err negative\n", captured_output);
+}
+
+void test_eh_snag_passes_good(void) {
+    InterpretResult r = run_program(
+        "fn parse_pos(x: int): result[int]:\n"
+        "    sniff x < 0:\n"
+        "        fetch bad(\"negative\")\n"
+        "    fetch good(x)\n"
+        "fn dbl(x: int): result[int]:\n"
+        "    let v: int = parse_pos(x) snag\n"
+        "    fetch good(v * 2)\n"
+        "dig dbl(10):\n"
+        "    bone good(n):\n"
+        "        bark(f\"ok {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("ok 20\n", captured_output);
+}
+
+void test_eh_maybe_or_else_present(void) {
+    InterpretResult r = run_program(
+        "let m: maybe[int] = something(7)\n"
+        "bark(m or else 0)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+}
+
+void test_eh_maybe_or_else_absent(void) {
+    InterpretResult r = run_program(
+        "let m: maybe[int] = nothing\n"
+        "bark(m or else -1)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("-1\n", captured_output);
+}
+
+void test_eh_maybe_dig_nothing(void) {
+    InterpretResult r = run_program(
+        "let m: maybe[int] = nothing\n"
+        "dig m:\n"
+        "    bone something(v):\n"
+        "        bark(f\"some {v}\")\n"
+        "    bone nothing:\n"
+        "        bark(\"none\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("none\n", captured_output);
+}
+
+void test_eh_try_int_snag_chain(void) {
+    InterpretResult r = run_program(
+        "retrieve try_int from \"str\"\n"
+        "fn add_strs(a: str, b: str): result[int]:\n"
+        "    let x: int = try_int(a) snag\n"
+        "    let y: int = try_int(b) snag\n"
+        "    fetch good(x + y)\n"
+        "dig add_strs(\"10\", \"32\"):\n"
+        "    bone good(n):\n"
+        "        bark(f\"sum {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("sum 42\n", captured_output);
+}
+
+void test_eh_try_int_invalid_propagates(void) {
+    InterpretResult r = run_program(
+        "retrieve try_int from \"str\"\n"
+        "fn add_strs(a: str, b: str): result[int]:\n"
+        "    let x: int = try_int(a) snag\n"
+        "    let y: int = try_int(b) snag\n"
+        "    fetch good(x + y)\n"
+        "dig add_strs(\"10\", \"oops\"):\n"
+        "    bone good(n):\n"
+        "        bark(f\"sum {n}\")\n"
+        "    bone bad(m):\n"
+        "        bark(\"got error\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("got error\n", captured_output);
+}
+
+void test_eh_nested_result(void) {
+    InterpretResult r = run_program(
+        "let rr: result[result[int]] = good(good(5))\n"
+        "dig rr:\n"
+        "    bone good(inner):\n"
+        "        dig inner:\n"
+        "            bone good(n):\n"
+        "                bark(f\"n {n}\")\n"
+        "            bone bad(m):\n"
+        "                bark(m)\n"
+        "            else:\n"
+        "                bark(\"x\")\n"
+        "    bone bad(m):\n"
+        "        bark(m)\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("n 5\n", captured_output);
+}
+
+/* Backward-compat: 'result' and 'maybe' still work as ordinary identifiers. */
+void test_eh_result_identifier_compat(void) {
+    InterpretResult r = run_program(
+        "mut result: [int] = [10, 20]\n"
+        "result.push(30)\n"
+        "let maybe: int = result[2]\n"
+        "bark(maybe)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n", captured_output);
+}
+
+/* Type errors are caught at compile time. */
+void test_eh_good_wrong_type_rejected(void) {
+    InterpretResult r = run_program("let res: result[int] = good(\"str\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_eh_dig_result_missing_arm_rejected(void) {
+    InterpretResult r = run_program(
+        "let res: result[int] = good(1)\n"
+        "dig res:\n"
+        "    bone good(n):\n"
+        "        bark(n)\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_eh_snag_outside_result_fn_rejected(void) {
+    InterpretResult r = run_program(
+        "fn f(): int:\n"
+        "    let res: result[int] = good(1)\n"
+        "    fetch res snag\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3184,6 +3376,22 @@ int main(void) {
     RUN_TEST(test_repl_recovery_mut_reassignment_rollback);
     RUN_TEST(test_repl_recovery_new_global_rollback);
     RUN_TEST(test_repl_recovery_sequence_multiple_errors);
+
+    /* Error handling: result[T] / maybe[T] */
+    RUN_TEST(test_eh_result_good_dig);
+    RUN_TEST(test_eh_result_bad_dig);
+    RUN_TEST(test_eh_snag_propagates_bad);
+    RUN_TEST(test_eh_snag_passes_good);
+    RUN_TEST(test_eh_maybe_or_else_present);
+    RUN_TEST(test_eh_maybe_or_else_absent);
+    RUN_TEST(test_eh_maybe_dig_nothing);
+    RUN_TEST(test_eh_try_int_snag_chain);
+    RUN_TEST(test_eh_try_int_invalid_propagates);
+    RUN_TEST(test_eh_nested_result);
+    RUN_TEST(test_eh_result_identifier_compat);
+    RUN_TEST(test_eh_good_wrong_type_rejected);
+    RUN_TEST(test_eh_dig_result_missing_arm_rejected);
+    RUN_TEST(test_eh_snag_outside_result_fn_rejected);
 
     return UNITY_END();
 }
