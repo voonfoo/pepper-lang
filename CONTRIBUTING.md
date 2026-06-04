@@ -80,13 +80,22 @@ cmake --build build
 >
 > On macOS 15 (Darwin 25.x) with the AppleClang 17 toolchain, Debug builds that include `-fsanitize=address` deadlock at process startup inside ASan's own initializer (`AsanInitInternal`) before `main()` is reached. This is a known incompatibility between the ASan runtime and the macOS 15 dyld shared cache — it is **not a Pepper bug**.
 >
-> **Workaround:** Use the Release build for local development on macOS:
+> **Build workaround:** build a sanitizer-free Debug build (assertions stay on) with the `debug-nosan` preset, or pass `-DPEPPER_ENABLE_SANITIZERS=OFF`:
 > ```bash
-> cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
-> cmake --build build-rel
+> cmake --preset debug-nosan && cmake --build --preset debug-nosan
 > ```
 >
-> For sanitizer coverage, use a Linux toolchain (GCC or clang on Ubuntu), where ASan and UBSan work correctly.
+> **Memory-safety checking on macOS — Guard Malloc.** You do not need ASan (or Linux) to catch memory bugs on a Mac. Apple's Guard Malloc (`/usr/lib/libgmalloc.dylib`) places every allocation on its own page and makes freed pages inaccessible, so use-after-free, double-free, and buffer overruns fault immediately. Run the bundled checker against any build:
+> ```bash
+> scripts/memcheck-macos.sh build-debug-nosan
+> ```
+> It runs every test binary and example program under Guard Malloc and fails if any memory error is detected. To check a single program manually:
+> ```bash
+> DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib MallocScribble=1 build-debug-nosan/pepper yourfile.poodle
+> ```
+> Apple's `leaks` tool (`leaks --atExit -- build-debug-nosan/pepper yourfile.poodle`) complements this for leak detection.
+>
+> For full ASan/UBSan coverage you can still use a Linux toolchain (the CI Linux jobs do this), or install a non-Apple LLVM (`brew install llvm`) whose ASan runtime does not hit the startup deadlock.
 
 ---
 

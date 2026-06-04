@@ -109,3 +109,19 @@ jobs:
             echo "== $f =="
             ./build-release/pepper "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }
           done
+
+  # macOS memory-safety check via Guard Malloc (ASan deadlocks under AppleClang
+  # on macOS 15, so Guard Malloc provides the use-after-free / overrun coverage).
+  memcheck-macos:
+    runs-on: macos-latest
+    name: memcheck (macOS Guard Malloc)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure (Debug, no sanitizers)
+        run: cmake -B build-debug-nosan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DPEPPER_ENABLE_SANITIZERS=OFF
+      - name: Build
+        run: cmake --build build-debug-nosan
+      - name: Guard Malloc memory check
+        run: scripts/memcheck-macos.sh build-debug-nosan
