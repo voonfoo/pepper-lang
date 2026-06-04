@@ -3360,6 +3360,13 @@ static void register_breed(Checker* c, ASTNode* node) {
     /* Copy parent method signatures for inherited (non-overridden) methods.
      * Walk the full ancestor chain to get ALL inherited methods. */
     if (parent_bi != NULL) {
+        /* Collect all inherited (child_key, parent_sig) pairs while ONLY reading
+         * c->functions, then insert them afterwards. Calling table_set inside the
+         * scan can rehash the table and skip as-yet-unvisited ancestor methods. */
+        typedef struct { char* key; int key_len; FunctionSignature* sig; } InheritedMethod;
+        DynArray pending;
+        ARRAY_INIT(pending, InheritedMethod);
+
         BreedInfo* ancestor = parent_bi;
         while (ancestor != NULL) {
             /* Iterate the functions table looking for "AncestorName.methodName" keys */
@@ -3384,21 +3391,27 @@ static void register_breed(Checker* c, ASTNode* node) {
                     memcpy(child_key + name.length + 1, method_part, (size_t)method_part_len);
                     child_key[child_key_len] = '\0';
 
-                    /* Only copy if child doesn't already have this method */
-                    if (table_get(&c->functions, child_key, child_key_len) == NULL) {
-                        FunctionSignature* parent_sig = (FunctionSignature*)entry->value;
-                        /* Create a copy with the child's key */
-                        FunctionSignature* child_sig = arena_new(c->arena, FunctionSignature, 1);
-                        *child_sig = *parent_sig; /* shallow copy */
-                        child_sig->name = child_key;
-                        child_sig->name_len = child_key_len;
-                        table_set(&c->functions, child_key, child_key_len, child_sig);
-                    }
+                    InheritedMethod im = { child_key, child_key_len, (FunctionSignature*)entry->value };
+                    ARRAY_PUSH(pending, InheritedMethod, im);
                 }
             }
 
             ancestor = ancestor->parent;
         }
+
+        /* Insert collected methods. Ancestors are walked closest-first, so the
+         * first occurrence of a method name wins; skip if already present. */
+        for (int i = 0; i < pending.count; i++) {
+            InheritedMethod im = ARRAY_GET(pending, InheritedMethod, i);
+            if (table_get(&c->functions, im.key, im.key_len) == NULL) {
+                FunctionSignature* child_sig = arena_new(c->arena, FunctionSignature, 1);
+                *child_sig = *im.sig; /* shallow copy */
+                child_sig->name = im.key;
+                child_sig->name_len = im.key_len;
+                table_set(&c->functions, im.key, im.key_len, child_sig);
+            }
+        }
+        ARRAY_FREE(pending);
     }
 }
 
