@@ -208,18 +208,20 @@ int main(int argc, char* argv[]) {
         flags_start = 2;
     }
 
-    /* Parse optional flags */
+    /* Parse optional pepper flags, then treat the rest as program arguments
+     * (exposed to the script via os.args()). Pepper flags must precede them. */
+    int prog_args_start = argc;
     for (int i = flags_start; i < argc; i++) {
         if (strcmp(argv[i], "--disassemble") == 0) {
             flag_disassemble = true;
         } else if (strcmp(argv[i], "--debug") == 0) {
             flag_debug = true;
         } else {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            print_usage();
-            return 2;
+            prog_args_start = i;
+            break;
         }
     }
+    os_set_args(argc - prog_args_start, &argv[prog_args_start]);
 
     return run_file(file_path, flag_disassemble, flag_debug);
 }

@@ -33,6 +33,7 @@ add_library(pepper_lib STATIC
     stdlib/math_mod.c
     stdlib/str_mod.c
     stdlib/io_mod.c
+    stdlib/os_mod.c
     repl/repl.c
 )
 

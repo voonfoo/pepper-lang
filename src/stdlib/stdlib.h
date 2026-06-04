@@ -42,6 +42,10 @@ void stdlib_register_module(NativeModule module);
 void register_math_module(void);
 void register_str_module(void);
 void register_io_module(void);
+void register_os_module(void);
+
+/* Set the command-line arguments returned by os.args(). Called from main(). */
+void os_set_args(int argc, char** argv);
 
 /* --- Native error helper (shared by all stdlib modules) --- */
 

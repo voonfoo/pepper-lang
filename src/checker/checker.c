@@ -3728,6 +3728,9 @@ static const char* str_names[] = {
 static const char* io_names[] = {
     "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
 };
+static const char* os_names[] = {
+    "args", "getenv", "exit", NULL
+};
 
 /* ---------- Stdlib type signature tables (for REPL mode) ---------- */
 
@@ -3798,6 +3801,15 @@ static const StdlibTypeSig io_sigs[] = {
     {NULL,         0, {0},                   0,         false}
 };
 
+/* os.args() returns [str], which the simple kind-only signature table cannot
+ * express, so it is intentionally omitted here and left poison-typed (it still
+ * runs and its member name is validated via os_names). */
+static const StdlibTypeSig os_sigs[] = {
+    {"getenv", 1, {TYPE_STR}, TYPE_STR,  false},
+    {"exit",   1, {TYPE_INT}, TYPE_VOID, false},
+    {NULL,     0, {0},        0,         false}
+};
+
 /* Look up the stdlib signature table for a module. Returns NULL if unknown. */
 static const StdlibTypeSig* get_stdlib_type_sigs(const char* module,
                                                   int module_len, int* count) {
@@ -3805,6 +3817,7 @@ static const StdlibTypeSig* get_stdlib_type_sigs(const char* module,
     if (module_len == 4 && memcmp(module, "math", 4) == 0) sigs = math_sigs;
     else if (module_len == 3 && memcmp(module, "str", 3) == 0) sigs = str_sigs;
     else if (module_len == 2 && memcmp(module, "io", 2) == 0) sigs = io_sigs;
+    else if (module_len == 2 && memcmp(module, "os", 2) == 0) sigs = os_sigs;
     if (sigs == NULL) { *count = 0; return NULL; }
     int n = 0;
     while (sigs[n].name != NULL) n++;
@@ -3832,6 +3845,7 @@ static bool is_known_stdlib_member(const char* module, int module_len,
     if (module_len == 4 && memcmp(module, "math", 4) == 0) names = math_names;
     else if (module_len == 3 && memcmp(module, "str", 3) == 0) names = str_names;
     else if (module_len == 2 && memcmp(module, "io", 2) == 0) names = io_names;
+    else if (module_len == 2 && memcmp(module, "os", 2) == 0) names = os_names;
     if (names == NULL) return false;
     for (int i = 0; names[i] != NULL; i++) {
         if ((int)strlen(names[i]) == member_len &&
