@@ -1345,6 +1345,20 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_BOOL_VAL;
         }
+        if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "find() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "find() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
         if (method_name.length == 5 && memcmp(method_name.start, "slice", 5) == 0) {
             if (node->call.arg_count != 2) {
                 type_error(c, node, "slice() takes exactly 2 arguments, pup!");
@@ -1412,6 +1426,20 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 return TYPE_ERROR_VAL;
             }
             return recv_type;  /* Return array type for method chaining */
+        }
+        if (method_name.length == 4 && memcmp(method_name.start, "sort", 4) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "sort() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* sorts in place ascending, returns the array */
+        }
+        if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "reverse() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* reverses in place, returns the array */
         }
         if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
             if (node->call.arg_count != 0) {

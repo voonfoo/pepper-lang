@@ -281,9 +281,60 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
+    /* find(sub) -> int: codepoint index of the first occurrence, or -1 */
+    if (method_name->length == 4 && memcmp(method_name->chars, "find", 4) == 0) {
+        CHECK_ARGS(vm, "find", arg_count, 1);
+        Value sub_val = peek(vm, 0);
+        if (!IS_STRING(sub_val)) {
+            runtime_error(vm, "find() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* sub = AS_STRING(sub_val);
+        int64_t result = -1;
+        if (sub->length == 0) {
+            result = 0;  /* empty needle matches at the start */
+        } else {
+            const char* found = strstr(str->chars, sub->chars);
+            if (found != NULL) {
+                int byte_off = (int)(found - str->chars);
+                result = utf8_codepoint_count(str->chars, byte_off);
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(result));
+        return INTERPRET_OK;
+    }
+
     runtime_error(vm, "String has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
+}
+
+/* Ascending comparator for array sort(). Elements of a typed array are
+ * homogeneous; handles int, float, bool, and str (lexicographic by bytes). */
+static int compare_values_asc(const void* pa, const void* pb) {
+    Value a = *(const Value*)pa;
+    Value b = *(const Value*)pb;
+    if (IS_INT(a) && IS_INT(b)) {
+        int64_t x = AS_INT(a), y = AS_INT(b);
+        return (x > y) - (x < y);
+    }
+    if (IS_FLOAT(a) && IS_FLOAT(b)) {
+        double x = AS_FLOAT(a), y = AS_FLOAT(b);
+        return (x > y) - (x < y);
+    }
+    if (IS_BOOL(a) && IS_BOOL(b)) {
+        return (int)AS_BOOL(a) - (int)AS_BOOL(b);
+    }
+    if (IS_STRING(a) && IS_STRING(b)) {
+        ObjString* sa = AS_STRING(a);
+        ObjString* sb = AS_STRING(b);
+        int n = sa->length < sb->length ? sa->length : sb->length;
+        int cmp = memcmp(sa->chars, sb->chars, (size_t)n);
+        if (cmp != 0) return cmp;
+        return (sa->length > sb->length) - (sa->length < sb->length);
+    }
+    return 0;
 }
 
 /* --- Array method dispatch --- */
@@ -366,6 +417,42 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         }
         /* Return the array itself — receiver is already on the stack */
         vm->stack_top[-1] = OBJ_VAL(arr);
+        return INTERPRET_OK;
+    }
+
+    /* sort() -> sorts the array in place (ascending), returns the array */
+    if (method_name->length == 4 && memcmp(method_name->chars, "sort", 4) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "sort() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n > 1) {
+            Value first = ARRAY_GET(arr->elements, Value, 0);
+            if (!IS_INT(first) && !IS_FLOAT(first) && !IS_BOOL(first) && !IS_STRING(first)) {
+                runtime_error(vm, "Ruh-roh! sort() only works on arrays of int, float, str, or bool, pup!");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            qsort(arr->elements.data, (size_t)n, sizeof(Value), compare_values_asc);
+        }
+        /* receiver (the array) stays on top of the stack */
+        return INTERPRET_OK;
+    }
+
+    /* reverse() -> reverses the array in place, returns the array */
+    if (method_name->length == 7 && memcmp(method_name->chars, "reverse", 7) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "reverse() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        for (int i = 0; i < n / 2; i++) {
+            Value* lo = (Value*)dynarray_get(&arr->elements, i);
+            Value* hi = (Value*)dynarray_get(&arr->elements, n - 1 - i);
+            Value tmp = *lo;
+            *lo = *hi;
+            *hi = tmp;
+        }
         return INTERPRET_OK;
     }
 

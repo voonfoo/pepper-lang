@@ -350,6 +350,32 @@ void test_math_round_and_log2(void) {
     TEST_ASSERT_EQUAL_STRING("4\n3.0\n", captured_output);
 }
 
+/* ========== Collection / string methods ========== */
+
+void test_array_sort_int(void) {
+    InterpretResult r = run_program("mut a: [int] = [5, 2, 8, 1]\na.sort()\nbark(a.join(\",\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1,2,5,8\n", captured_output);
+}
+
+void test_array_sort_str(void) {
+    InterpretResult r = run_program("mut a: [str] = [\"pear\", \"apple\", \"kiwi\"]\na.sort()\nbark(a.join(\",\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("apple,kiwi,pear\n", captured_output);
+}
+
+void test_array_reverse(void) {
+    InterpretResult r = run_program("mut a: [int] = [1, 2, 3, 4]\na.reverse()\nbark(a.join(\",\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("4,3,2,1\n", captured_output);
+}
+
+void test_string_find(void) {
+    InterpretResult r = run_program("bark(\"hello world\".find(\"world\"))\nbark(\"abc\".find(\"z\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("6\n-1\n", captured_output);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -392,6 +418,12 @@ int main(void) {
 
     /* Math module additions */
     RUN_TEST(test_math_round_and_log2);
+
+    /* Collection / string methods */
+    RUN_TEST(test_array_sort_int);
+    RUN_TEST(test_array_sort_str);
+    RUN_TEST(test_array_reverse);
+    RUN_TEST(test_string_find);
 
     return UNITY_END();
 }
