@@ -417,7 +417,7 @@ void test_modulo_int(void) {
 void test_add_float(void) {
     InterpretResult r = run_program("bark(1.5 + 2.5)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("4\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("4.0\n", captured_output);
 }
 
 void test_string_concat(void) {
@@ -1939,7 +1939,7 @@ void test_repl_retrieve_persistence(void) {
 
     InterpretResult r2 = repl_input(&s, "bark(sqrt(4.0))\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
-    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("2.0\n", captured_output);
 
     repl_session_free(&s);
 }
@@ -2448,7 +2448,7 @@ void test_repl_parity_matrix_single_input(void) {
         "let m: matrix = [[1, 2], [3, 4]]\n"
         "bark(m.get(0, 1))\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
-    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("2.0\n", captured_output);
 
     repl_session_free(&s);
 }
@@ -2657,7 +2657,7 @@ void test_repl_parity_retrieve_cross_input(void) {
     /* Input 2: use sqrt */
     InterpretResult r2 = repl_input(&s, "bark(sqrt(4.0))\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
-    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("2.0\n", captured_output);
 
     repl_session_free(&s);
 }
@@ -2673,7 +2673,7 @@ void test_repl_parity_retrieve_str_cross_input(void) {
     /* Input 2: use abs across inputs (abs takes float, returns float) */
     InterpretResult r2 = repl_input(&s, "bark(abs(-7.0))\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r2);
-    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+    TEST_ASSERT_EQUAL_STRING("7.0\n", captured_output);
 
     repl_session_free(&s);
 }

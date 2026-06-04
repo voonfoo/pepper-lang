@@ -7,6 +7,29 @@
 #include <string.h>
 #include <inttypes.h>
 
+/* Format a float for display. Appends ".0" to whole numbers so they stay
+ * visually distinct from ints (3.0 -> "3.0", not "3"); leaves values with a
+ * decimal point or exponent (3.14, 1e10) and inf/nan untouched. */
+static int format_float(char* buf, size_t size, double val) {
+    int len = snprintf(buf, size, "%g", val);
+    if (len < 0 || (size_t)len + 3 >= size) return len;
+    bool has_marker = false;
+    for (int i = 0; i < len; i++) {
+        char ch = buf[i];
+        if (ch == '.' || ch == 'e' || ch == 'E' ||
+            (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+            has_marker = true;
+            break;
+        }
+    }
+    if (!has_marker) {
+        buf[len++] = '.';
+        buf[len++] = '0';
+        buf[len] = '\0';
+    }
+    return len;
+}
+
 /* Format a matrix value as int (if exact) or float with 2 decimals. */
 static int format_matrix_value(char* buf, size_t size, double val) {
     if (val == (double)(int64_t)val && val >= -1e15 && val <= 1e15) {
@@ -68,9 +91,12 @@ void value_print(Value value, FILE* stream) {
         case VAL_INT:
             fprintf(stream, "%" PRId64, AS_INT(value));
             break;
-        case VAL_FLOAT:
-            fprintf(stream, "%g", AS_FLOAT(value));
+        case VAL_FLOAT: {
+            char fbuf[40];
+            format_float(fbuf, sizeof(fbuf), AS_FLOAT(value));
+            fprintf(stream, "%s", fbuf);
             break;
+        }
         case VAL_OBJ:
             print_object(value, stream);
             break;
@@ -167,7 +193,7 @@ void value_to_string(Value value, StringBuffer* buf) {
             string_buffer_append(buf, tmp, len);
             break;
         case VAL_FLOAT:
-            len = snprintf(tmp, sizeof(tmp), "%g", AS_FLOAT(value));
+            len = format_float(tmp, sizeof(tmp), AS_FLOAT(value));
             string_buffer_append(buf, tmp, len);
             break;
         case VAL_OBJ:

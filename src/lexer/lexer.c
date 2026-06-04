@@ -523,6 +523,7 @@ static Token scan_fstring(Scanner* s) {
 static Token scan_token(Lexer* lexer) {
     Scanner* s = &lexer->scanner;
 
+scan_restart:
     skip_whitespace(s);
     s->start = s->current;
 
@@ -550,7 +551,7 @@ static Token scan_token(Lexer* lexer) {
         /* Inside parens/brackets/braces: suppress newlines */
         if (lexer->paren_depth > 0) {
             /* Recurse to get the next real token, skipping this newline */
-            return scan_token(lexer);
+            goto scan_restart;
         }
         return make_token(s, TOKEN_NEWLINE);
     }
@@ -562,7 +563,7 @@ static Token scan_token(Lexer* lexer) {
         s->column = 1;
         s->line_start = s->current;
         if (lexer->paren_depth > 0) {
-            return scan_token(lexer);
+            goto scan_restart;
         }
         return make_token(s, TOKEN_NEWLINE);
     }
