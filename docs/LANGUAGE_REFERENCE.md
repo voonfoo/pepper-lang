@@ -87,11 +87,11 @@ let e: float = 2.71828
 ### 1.6 Boolean Literals
 
 ```poodle
-let yes: bool = good   # true
-let no:  bool = bad    # false
+let yes: bool = true   # true
+let no:  bool = false    # false
 ```
 
-`good` and `bad` are the Pepper keywords for `true` and `false`.
+`true` and `false` are the boolean literals.
 
 ### 1.7 String Literals
 
@@ -162,7 +162,7 @@ initializer. There is **no implicit conversion** between `int` and `float`.
 | `int`  | 64-bit signed integer                    |
 | `float`| 64-bit IEEE 754 double                   |
 | `str`  | Immutable UTF-8 string                   |
-| `bool` | Boolean — `good` (true) or `bad` (false) |
+| `bool` | Boolean — `true` or `false` |
 
 ### 2.2 Collection Types
 
@@ -292,10 +292,10 @@ let full: str = "Hello, " + "world!"
 All comparison operators return `bool`:
 
 ```poodle
-let lt:  bool = 3 < 5        # good
-let ge:  bool = 5 >= 5       # good
-let eq:  bool = "hi" == "hi" # good
-let ne:  bool = 1 != 2       # good
+let lt:  bool = 3 < 5        # true
+let ge:  bool = 5 >= 5       # true
+let eq:  bool = "hi" == "hi" # true
+let ne:  bool = 1 != 2       # true
 ```
 
 Strings support `==` and `!=`. Ordered comparisons (`<`, `>`, etc.) are
@@ -304,9 +304,9 @@ defined for `int` and `float` only.
 ### 4.5 Logical Operators
 
 ```poodle
-let both:   bool = good and bad   # bad
-let either: bool = good or bad    # good
-let inv:    bool = not good       # bad
+let both:   bool = true and false   # false
+let either: bool = true or false    # true
+let inv:    bool = not true       # false
 ```
 
 `and` and `or` are short-circuit operators.
@@ -335,7 +335,7 @@ let arr: [int] = [10, 20, 30]
 bark(arr[0])          # 10
 bark(arr[2])          # 30
 
-let t = (1, "two", good)
+let t = (1, "two", true)
 bark(t[1])            # two
 ```
 
@@ -371,7 +371,7 @@ string representation followed by a newline to standard output.
 ```poodle
 bark("Hello, world!")
 bark(42)
-bark(good)
+bark(true)
 bark(f"x = {x}")
 ```
 
@@ -524,11 +524,11 @@ loop (name, score) in scores:
 loop, use a flag variable:
 
 ```poodle
-mut done: bool = bad
+mut done: bool = false
 loop i in 0..10:
     loop j in 0..10:
         sniff i * 10 + j == 37:
-            done = good
+            done = true
             sit          # breaks inner loop
     sniff done:
         sit              # breaks outer loop
@@ -568,7 +568,7 @@ bark(power(3))      # 9  (exp defaults to 2)
 bark(power(3, 3))   # 27
 ```
 
-Allowed default literal types: `int`, `float`, `str`, `bool` (`good`/`bad`).
+Allowed default literal types: `int`, `float`, `str`, `bool` (`true`/`false`).
 
 ### 7.3 Named Arguments
 
@@ -896,7 +896,7 @@ numbers[0] = 99    # only allowed if numbers is declared with mut
 mut nums: [int] = [3, 1, 2]
 nums.push(4)
 bark(nums.length())          # 4
-bark(nums.contains(2))       # good
+bark(nums.contains(2))       # true
 
 let words: [str] = ["the", "quick", "fox"]
 bark(words.join(", "))       # the, quick, fox
@@ -966,10 +966,10 @@ mut members: set[int]  = {1, 2, 3}    # set literal
 mut closed: set[int] = set[int]()
 closed.add(5)
 closed.add(10)
-bark(closed.has(5))       # good
-bark(closed.has(3))       # bad
+bark(closed.has(5))       # true
+bark(closed.has(3))       # false
 closed.remove(5)
-bark(closed.has(5))       # bad
+bark(closed.has(5))       # false
 ```
 
 ### 10.4 Tuples
@@ -979,7 +979,7 @@ created with parentheses:
 
 ```poodle
 let point = (3, 4)
-let record = (1, "hello", good)
+let record = (1, "hello", true)
 bark(record[1])    # hello
 ```
 
@@ -1048,7 +1048,7 @@ Strings have built-in methods callable with `.`:
 ```poodle
 let s: str = "hello world"
 bark(s.length())              # 11
-bark(s.contains("world"))     # good
+bark(s.contains("world"))     # true
 bark(s.slice(0, 5))           # hello
 let parts: [str] = s.split(" ")
 bark(parts[0])                # hello
@@ -1201,7 +1201,7 @@ retrieve open, read, write, close, read_line from "io"
 | Function                              | Description                              |
 |---------------------------------------|------------------------------------------|
 | `read_file(path: str): str`           | Read entire file as a string             |
-| `write_file(path: str, content: str): bool` | Write string to file; returns `good` on success |
+| `write_file(path: str, content: str): bool` | Write string to file; returns `true` on success |
 
 **Handle-based I/O:**
 
@@ -1349,8 +1349,8 @@ pepper --help
 | `bone`         | pattern match arm        |
 | `let`          | immutable binding        |
 | `mut`          | mutable binding          |
-| `good`         | true                     |
-| `bad`          | false                    |
+| `true`         | boolean true             |
+| `false`        | boolean false            |
 | `in`           | loop iteration (`loop x in ...`) |
 | `and`          | logical and              |
 | `or`           | logical or               |
