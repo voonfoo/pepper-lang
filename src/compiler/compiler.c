@@ -1165,6 +1165,18 @@ static void emit_dig(Compiler* c, ASTNode* node) {
                 end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
                 break;
             }
+
+            case BONE_RESULT_GOOD:
+            case BONE_RESULT_BAD:
+            case BONE_MAYBE_SOMETHING:
+            case BONE_MAYBE_NOTHING: {
+                /* Codegen for result[T]/maybe[T] dig arms lands with the
+                 * variant compiler work. The parser does not yet produce these,
+                 * so this path is unreachable for now. */
+                c->had_error = true;
+                fprintf(stderr, "error: variant dig arms not yet supported in codegen\n");
+                break;
+            }
         }
     }
 

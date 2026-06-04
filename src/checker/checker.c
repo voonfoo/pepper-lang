@@ -2809,6 +2809,30 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                 symtable_pop_scope(&c->symbols);
                 break;
             }
+
+            case BONE_RESULT_GOOD:
+            case BONE_RESULT_BAD:
+            case BONE_MAYBE_SOMETHING:
+            case BONE_MAYBE_NOTHING: {
+                /* Variant arms: bind the payload (if any) and check the body.
+                 * The precise binding type is refined once result[T]/maybe[T]
+                 * land in the checker; until then the subject type is used. */
+                symtable_push_scope(&c->symbols);
+                if (kind != BONE_MAYBE_NOTHING) {
+                    Token binding = node->dig_stmt.bone_binding_names[i];
+                    if (binding.length > 0) {
+                        Symbol* sym = arena_new(c->arena, Symbol, 1);
+                        sym->type = subject_type;
+                        sym->is_mutable = false;
+                        sym->decl_line = binding.line;
+                        sym->decl_column = binding.column;
+                        symtable_define(&c->symbols, binding.start, binding.length, sym);
+                    }
+                }
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
         }
     }
 

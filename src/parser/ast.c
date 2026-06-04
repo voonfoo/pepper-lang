@@ -257,6 +257,24 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
                 case BONE_WILDCARD:
                     string_buffer_append(buf, "_", 1);
                     break;
+                case BONE_RESULT_GOOD:
+                    string_buffer_append(buf, "good(", 5);
+                    append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
+                    string_buffer_append_char(buf, ')');
+                    break;
+                case BONE_RESULT_BAD:
+                    string_buffer_append(buf, "bad(", 4);
+                    append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
+                    string_buffer_append_char(buf, ')');
+                    break;
+                case BONE_MAYBE_SOMETHING:
+                    string_buffer_append(buf, "something(", 10);
+                    append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
+                    string_buffer_append_char(buf, ')');
+                    break;
+                case BONE_MAYBE_NOTHING:
+                    string_buffer_append(buf, "nothing", 7);
+                    break;
             }
             string_buffer_append(buf, " ", 1);
             ast_print(node->dig_stmt.bone_bodies[i], buf);
@@ -403,6 +421,32 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         string_buffer_append_char(buf, ')');
         break;
     }
+
+    case NODE_CONSTRUCTOR_EXPR: {
+        const char* kw = token_type_name(node->constructor_expr.variant_token);
+        string_buffer_append_char(buf, '(');
+        string_buffer_append(buf, kw, (int)strlen(kw));
+        if (node->constructor_expr.payload != NULL) {
+            string_buffer_append_char(buf, ' ');
+            ast_print(node->constructor_expr.payload, buf);
+        }
+        string_buffer_append_char(buf, ')');
+        break;
+    }
+
+    case NODE_SNAG_EXPR:
+        string_buffer_append(buf, "(snag ", 6);
+        ast_print(node->snag_expr.operand, buf);
+        string_buffer_append_char(buf, ')');
+        break;
+
+    case NODE_OR_ELSE:
+        string_buffer_append(buf, "(or-else ", 9);
+        ast_print(node->or_else.maybe_expr, buf);
+        string_buffer_append_char(buf, ' ');
+        ast_print(node->or_else.default_expr, buf);
+        string_buffer_append_char(buf, ')');
+        break;
 
     } /* end switch */
 }
