@@ -1,0 +1,25 @@
+{
+  "name": "pepper-lang",
+  "displayName": "Pepper",
+  "description": "Syntax highlighting for the Pepper programming language (.poodle)",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.60.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "poodle",
+        "aliases": ["Pepper", "poodle"],
+        "extensions": [".poodle"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "poodle",
+        "scopeName": "source.poodle",
+        "path": "./pepper.tmLanguage.json"
+      }
+    ]
+  }
+}
