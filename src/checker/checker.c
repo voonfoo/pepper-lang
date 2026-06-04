@@ -48,6 +48,8 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_MATRIX:   return "matrix";
         case TYPE_BREED:    return "<breed>";
         case TYPE_FUNCTION: return "fn(?)";
+        case TYPE_RESULT:   return "result[?]";
+        case TYPE_MAYBE:    return "maybe[?]";
     }
     return "<unknown>";
 }
@@ -122,6 +124,24 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
                 type_name_to_buffer(type->function.return_type, buf);
             }
             break;
+        case TYPE_RESULT:
+            string_buffer_append(buf, "result[", 7);
+            if (type->result.ok_type != NULL) {
+                type_name_to_buffer(type->result.ok_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
+        case TYPE_MAYBE:
+            string_buffer_append(buf, "maybe[", 6);
+            if (type->maybe.element_type != NULL) {
+                type_name_to_buffer(type->maybe.element_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
         default:
             string_buffer_append(buf, "<unknown>", 9);
             break;
@@ -134,7 +154,8 @@ const char* type_name_full(const PepperType* type) {
      * because the pointers are independent static strings. */
     if (type->kind != TYPE_ARRAY && type->kind != TYPE_DICT &&
         type->kind != TYPE_SET && type->kind != TYPE_TUPLE &&
-        type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION) {
+        type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION &&
+        type->kind != TYPE_RESULT && type->kind != TYPE_MAYBE) {
         return type_name(type->kind);
     }
     /* Rotate a small ring of buffers so multiple calls in a single printf
@@ -189,6 +210,18 @@ bool types_equal(const PepperType* a, const PepperType* b) {
         if (a->function.return_type == NULL && b->function.return_type == NULL) return true;
         if (a->function.return_type == NULL || b->function.return_type == NULL) return false;
         return types_equal(a->function.return_type, b->function.return_type);
+    }
+    if (a->kind == TYPE_RESULT) {
+        if (a->result.ok_type == NULL || b->result.ok_type == NULL) {
+            return a->result.ok_type == b->result.ok_type;
+        }
+        return types_equal(a->result.ok_type, b->result.ok_type);
+    }
+    if (a->kind == TYPE_MAYBE) {
+        if (a->maybe.element_type == NULL || b->maybe.element_type == NULL) {
+            return a->maybe.element_type == b->maybe.element_type;
+        }
+        return types_equal(a->maybe.element_type, b->maybe.element_type);
     }
     return true;  /* Simple types: equal if kind matches */
 }
@@ -400,6 +433,18 @@ static PepperType clone_type_malloc(const PepperType* src) {
                 *result.function.return_type = clone_type_malloc(src->function.return_type);
             }
             break;
+        case TYPE_RESULT:
+            if (src->result.ok_type != NULL) {
+                result.result.ok_type = malloc(sizeof(PepperType));
+                *result.result.ok_type = clone_type_malloc(src->result.ok_type);
+            }
+            break;
+        case TYPE_MAYBE:
+            if (src->maybe.element_type != NULL) {
+                result.maybe.element_type = malloc(sizeof(PepperType));
+                *result.maybe.element_type = clone_type_malloc(src->maybe.element_type);
+            }
+            break;
         default:
             /* Simple types: INT, FLOAT, BOOL, STR, VOID, ERROR, MATRIX */
             break;
@@ -456,6 +501,18 @@ static void free_type_malloc(PepperType* type) {
             if (type->function.return_type != NULL) {
                 free_type_malloc(type->function.return_type);
                 free(type->function.return_type);
+            }
+            break;
+        case TYPE_RESULT:
+            if (type->result.ok_type != NULL) {
+                free_type_malloc(type->result.ok_type);
+                free(type->result.ok_type);
+            }
+            break;
+        case TYPE_MAYBE:
+            if (type->maybe.element_type != NULL) {
+                free_type_malloc(type->maybe.element_type);
+                free(type->maybe.element_type);
             }
             break;
         default:
@@ -564,10 +621,40 @@ static bool is_hashable_type_full(const PepperType* type) {
 
 /* ---------- Type resolution from annotation ---------- */
 
+/* True if a token's lexeme equals the given C string. */
+static bool token_text_eq(Token t, const char* s) {
+    size_t len = strlen(s);
+    return (size_t)t.length == len && memcmp(t.start, s, len) == 0;
+}
+
+/* Build a result[T] / maybe[T] PepperType with an arena-cloned inner pointer. */
+static PepperType make_result_type(Checker* c, const PepperType* ok) {
+    PepperType t;
+    t.kind = TYPE_RESULT;
+    t.result.ok_type = clone_type(ok, c->arena);
+    return t;
+}
+static PepperType make_maybe_type(Checker* c, const PepperType* elem) {
+    PepperType t;
+    t.kind = TYPE_MAYBE;
+    t.maybe.element_type = clone_type(elem, c->arena);
+    return t;
+}
+
 static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
     if (type_ann == NULL) return TYPE_VOID_VAL;
 
     Token name = type_ann->type_ann.name;
+
+    /* Contextual result[T] / maybe[T] type: an identifier with lexeme
+     * 'result' or 'maybe' carrying an inner type. */
+    if (name.type == TOKEN_IDENTIFIER && type_ann->type_ann.inner_type != NULL &&
+        (token_text_eq(name, "result") || token_text_eq(name, "maybe"))) {
+        PepperType inner = resolve_type(c, type_ann->type_ann.inner_type);
+        if (inner.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        return token_text_eq(name, "result") ? make_result_type(c, &inner)
+                                              : make_maybe_type(c, &inner);
+    }
 
     /* Tuple type: (T1, T2, ..., TN) -- parser stores TOKEN_LEFT_PAREN as name type */
     if (name.type == TOKEN_LEFT_PAREN) {
@@ -1131,7 +1218,10 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
             !types_assignable(&var_type, &init_type, &c->breeds)) {
             type_error(c, node, "type error: expected %s, got %s",
                        type_name_full(&var_type), type_name_full(&init_type));
-            return TYPE_ERROR_VAL;
+            /* Recover: fall through and still define the variable with its
+             * annotated type, so later uses don't cascade into spurious
+             * 'undefined variable' errors. The reported mismatch already fails
+             * the compile. */
         }
     } else {
         /* No annotation -- check initializer without expected type */
@@ -1589,6 +1679,25 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 return TYPE_ERROR_VAL;
             }
             if (recv_type.dict.value_type != NULL) return *recv_type.dict.value_type;
+            return TYPE_ERROR_VAL;
+        }
+        /* find(key) -> maybe[V] : safe lookup without a default */
+        if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "find() takes exactly 1 argument (key), pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType key_arg = check_node(c, node->call.args[0], NULL);
+            if (key_arg.kind != TYPE_ERROR && recv_type.dict.key_type != NULL &&
+                !types_equal(&key_arg, recv_type.dict.key_type)) {
+                type_error(c, node->call.args[0],
+                           "find() key must be %s, got %s",
+                           type_name_full(recv_type.dict.key_type),
+                           type_name_full(&key_arg));
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.dict.value_type != NULL)
+                return make_maybe_type(c, recv_type.dict.value_type);
             return TYPE_ERROR_VAL;
         }
         /* remove(key) -> void */
@@ -2582,8 +2691,49 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
 
     int bone_count = node->dig_stmt.bone_count;
 
-    /* 2. Enforce one pattern kind per dig (wildcards are compatible with any kind) */
-    if (bone_count > 0) {
+    bool subj_is_result = (subject_type.kind == TYPE_RESULT);
+    bool subj_is_maybe  = (subject_type.kind == TYPE_MAYBE);
+    bool subj_is_variant = subj_is_result || subj_is_maybe;
+
+    if (subj_is_variant) {
+        /* 2a. result[T]/maybe[T] digs use variant arms. The arms form their own
+         * dominant-kind group (good + bad coexist, something + nothing coexist),
+         * so they bypass the standard one-kind-per-dig rule. Verify the required
+         * arms are present and no foreign arm kinds appear. */
+        bool has_good = false, has_bad = false, has_some = false, has_nothing = false;
+        for (int i = 0; i < bone_count; i++) {
+            switch (node->dig_stmt.bone_kinds[i]) {
+                case BONE_RESULT_GOOD:
+                    if (has_good) type_error(c, node, "duplicate bone good arm -- already handled in an earlier arm, pup!");
+                    has_good = true; break;
+                case BONE_RESULT_BAD:
+                    if (has_bad) type_error(c, node, "duplicate bone bad arm -- already handled in an earlier arm, pup!");
+                    has_bad = true; break;
+                case BONE_MAYBE_SOMETHING:
+                    if (has_some) type_error(c, node, "duplicate bone something arm -- already handled in an earlier arm, pup!");
+                    has_some = true; break;
+                case BONE_MAYBE_NOTHING:
+                    if (has_nothing) type_error(c, node, "duplicate bone nothing arm -- already handled in an earlier arm, pup!");
+                    has_nothing = true; break;
+                case BONE_WILDCARD:        break;  /* always allowed */
+                default:
+                    type_error(c, node,
+                        "dig on %s expects variant arms (%s), pup!",
+                        type_name_full(&subject_type),
+                        subj_is_result ? "bone good(...) / bone bad(...)"
+                                       : "bone something(...) / bone nothing");
+                    break;
+            }
+        }
+        if (subj_is_result && (!has_good || !has_bad)) {
+            type_error(c, node, "dig on result[T] requires both bone good(binding) and bone bad(binding) arms, pup!");
+        }
+        if (subj_is_maybe && (!has_some || !has_nothing)) {
+            type_error(c, node, "dig on maybe[T] requires both bone something(binding) and bone nothing arms, pup!");
+        }
+    } else if (bone_count > 0) {
+        /* 2b. Non-variant subject: enforce one pattern kind per dig (wildcards
+         * are compatible with any kind). Variant arms are invalid here. */
         BonePatternKind dominant_kind = node->dig_stmt.bone_kinds[0];
         /* Find first non-wildcard to determine dominant kind */
         if (dominant_kind == BONE_WILDCARD) {
@@ -2598,6 +2748,13 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
         for (int i = 0; i < bone_count; i++) {
             BonePatternKind kind = node->dig_stmt.bone_kinds[i];
             if (kind == BONE_WILDCARD) continue;  /* Wildcards always OK */
+            if (kind == BONE_RESULT_GOOD || kind == BONE_RESULT_BAD ||
+                kind == BONE_MAYBE_SOMETHING || kind == BONE_MAYBE_NOTHING) {
+                type_error(c, node,
+                    "variant bone arms (good/bad/something/nothing) only apply to a result[T] or maybe[T] subject, got %s, pup!",
+                    type_name_full(&subject_type));
+                break;
+            }
             if (kind != dominant_kind) {
                 type_error(c, node, "all bone arms in a dig must use the same pattern kind -- cannot mix %s with %s, pup!",
                     kind == BONE_VALUE ? "value patterns" :
@@ -2805,6 +2962,44 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
             case BONE_WILDCARD: {
                 /* Wildcard always matches -- just check the body */
                 symtable_push_scope(&c->symbols);
+                check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
+                symtable_pop_scope(&c->symbols);
+                break;
+            }
+
+            case BONE_RESULT_GOOD:
+            case BONE_RESULT_BAD:
+            case BONE_MAYBE_SOMETHING:
+            case BONE_MAYBE_NOTHING: {
+                /* Variant arms: bind the payload with its precise type.
+                 *   good(n)       -> n : ok_type T
+                 *   bad(msg)      -> msg : str
+                 *   something(v)  -> v : element_type T
+                 *   nothing       -> no binding */
+                symtable_push_scope(&c->symbols);
+                if (kind != BONE_MAYBE_NOTHING) {
+                    Token binding = node->dig_stmt.bone_binding_names[i];
+                    if (binding.length > 0) {
+                        PepperType bind_type = TYPE_ERROR_VAL;
+                        if (kind == BONE_RESULT_GOOD &&
+                            subject_type.kind == TYPE_RESULT &&
+                            subject_type.result.ok_type != NULL) {
+                            bind_type = *subject_type.result.ok_type;
+                        } else if (kind == BONE_RESULT_BAD) {
+                            bind_type = TYPE_STR_VAL;
+                        } else if (kind == BONE_MAYBE_SOMETHING &&
+                                   subject_type.kind == TYPE_MAYBE &&
+                                   subject_type.maybe.element_type != NULL) {
+                            bind_type = *subject_type.maybe.element_type;
+                        }
+                        Symbol* sym = arena_new(c->arena, Symbol, 1);
+                        sym->type = bind_type;
+                        sym->is_mutable = false;
+                        sym->decl_line = binding.line;
+                        sym->decl_column = binding.column;
+                        symtable_define(&c->symbols, binding.start, binding.length, sym);
+                    }
+                }
                 check_block_stmts(c, node->dig_stmt.bone_bodies[i]);
                 symtable_pop_scope(&c->symbols);
                 break;
@@ -3787,11 +3982,18 @@ static PepperType check_grouping(Checker* c, ASTNode* node) {
 
 /* Check if a non-null-terminated name refers to a stdlib module. */
 static bool is_stdlib_module(const char* name, int len) {
-    char buf[64];
-    if (len >= (int)sizeof(buf)) return false;
-    memcpy(buf, name, (size_t)len);
-    buf[len] = '\0';
-    return is_stdlib_module_name(buf);
+    /* Recognize stdlib modules from the checker's OWN static module set, not the
+     * runtime VM registry. The registry is populated by register_all_stdlib(),
+     * which in file mode runs only just before vm_interpret() -- after check().
+     * Delegating to it (is_stdlib_module_name) left the registry empty during
+     * checking, so every stdlib import was poison-typed (TYPE_ERROR) and any
+     * mis-typed `let n: T = stdlib_call(...)` was silently accepted in both
+     * `pepper run` and `pepper check`. These four names are exactly the modules
+     * for which get_stdlib_type_sigs / *_names provide signatures. */
+    return (len == 4 && memcmp(name, "math", 4) == 0) ||
+           (len == 3 && memcmp(name, "str", 3) == 0) ||
+           (len == 2 && memcmp(name, "io", 2) == 0) ||
+           (len == 2 && memcmp(name, "os", 2) == 0);
 }
 
 /* Known names for each stdlib module. Used for compile-time validation. */
@@ -3803,11 +4005,12 @@ static const char* math_names[] = {
 };
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
-    "replace", "repeat", "to_int", "to_float", "is_numeric",
-    "pad_left", "pad_right", NULL
+    "replace", "repeat", "to_int", "to_float", "try_int", "try_float",
+    "is_numeric", "pad_left", "pad_right", NULL
 };
 static const char* io_names[] = {
-    "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
+    "read_file", "write_file", "open", "read", "write", "close", "read_line",
+    "read_file_result", "write_file_result", NULL
 };
 static const char* os_names[] = {
     "args", "getenv", "exit", "clock", NULL
@@ -3821,75 +4024,84 @@ typedef struct {
     PepperTypeKind param_types[4]; /* max 4 params for any stdlib fn */
     PepperTypeKind return_type;
     bool is_constant;              /* true for PI, E (not a function) */
+    /* Inner type for result[T] / maybe[T] returns. Only consulted when
+     * return_type is TYPE_RESULT or TYPE_MAYBE; left 0 (zero-initialized) for
+     * every plain return, where it is ignored. Note TYPE_INT == 0, so 0 here
+     * means result[int]/maybe[int] for variant returns -- which is fine. */
+    PepperTypeKind return_inner_type;
 } StdlibTypeSig;
 
 /* Note: math functions are registered with accepts_any so they take int OR
  * float arguments (the natives convert via to_double). Return types below match
  * the runtime: abs/min/max/clamp/floor/ceil yield int, the rest yield float. */
 static const StdlibTypeSig math_sigs[] = {
-    {"abs",    1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
-    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
-    {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
-    {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"floor",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"ceil",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false},
-    {"random", 0, {0},                                 TYPE_FLOAT, false},
-    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
-    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
-    {"PI",     0, {0},                                 TYPE_FLOAT, true},
-    {"E",      0, {0},                                 TYPE_FLOAT, true},
-    {NULL,     0, {0},                                 0,          false}
+    {"abs",    1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false, 0},
+    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false, 0},
+    {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false, 0},
+    {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"floor",  1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"ceil",   1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false, 0},
+    {"random", 0, {0},                                 TYPE_FLOAT, false, 0},
+    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false, 0},
+    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
+    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false, 0},
+    {"PI",     0, {0},                                 TYPE_FLOAT, true,  0},
+    {"E",      0, {0},                                 TYPE_FLOAT, true,  0},
+    {NULL,     0, {0},                                 0,          false, 0}
 };
 
 static const StdlibTypeSig str_sigs[] = {
-    {"trim",       1, {TYPE_STR},                    TYPE_STR,   false},
-    {"upper",      1, {TYPE_STR},                    TYPE_STR,   false},
-    {"lower",      1, {TYPE_STR},                    TYPE_STR,   false},
-    {"contains",   2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"starts_with",2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"ends_with",  2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false},
-    {"replace",    3, {TYPE_STR, TYPE_STR, TYPE_STR},TYPE_STR,   false},
-    {"repeat",     2, {TYPE_STR, TYPE_INT},          TYPE_STR,   false},
-    {"to_int",     1, {TYPE_STR},                    TYPE_INT,   false},
-    {"to_float",   1, {TYPE_STR},                    TYPE_FLOAT, false},
-    {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false},
-    {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
-    {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false},
-    {NULL,         0, {0},                           0,          false}
+    {"trim",       1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"upper",      1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"lower",      1, {TYPE_STR},                    TYPE_STR,   false, 0},
+    {"contains",   2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"starts_with",2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"ends_with",  2, {TYPE_STR, TYPE_STR},          TYPE_BOOL,  false, 0},
+    {"replace",    3, {TYPE_STR, TYPE_STR, TYPE_STR},TYPE_STR,   false, 0},
+    {"repeat",     2, {TYPE_STR, TYPE_INT},          TYPE_STR,   false, 0},
+    {"to_int",     1, {TYPE_STR},                    TYPE_INT,   false, 0},
+    {"to_float",   1, {TYPE_STR},                    TYPE_FLOAT, false, 0},
+    {"try_int",    1, {TYPE_STR},                    TYPE_RESULT, false, TYPE_INT},
+    {"try_float",  1, {TYPE_STR},                    TYPE_RESULT, false, TYPE_FLOAT},
+    {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false, 0},
+    {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
+    {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
+    {NULL,         0, {0},                           0,          false, 0}
 };
 
 static const StdlibTypeSig io_sigs[] = {
-    {"read_file",  1, {TYPE_STR},            TYPE_STR,  false},
-    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_BOOL, false},
-    {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false},
-    {"read",       1, {TYPE_INT},            TYPE_STR,  false},
-    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_BOOL, false},
-    {"close",      1, {TYPE_INT},            TYPE_BOOL, false},
-    {"read_line",  1, {TYPE_INT},            TYPE_STR,  false},
-    {NULL,         0, {0},                   0,         false}
+    {"read_file",  1, {TYPE_STR},            TYPE_STR,  false, 0},
+    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_BOOL, false, 0},
+    {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false, 0},
+    {"read",       1, {TYPE_INT},            TYPE_STR,  false, 0},
+    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_BOOL, false, 0},
+    {"close",      1, {TYPE_INT},            TYPE_BOOL, false, 0},
+    {"read_line",  1, {TYPE_INT},            TYPE_STR,  false, 0},
+    {"read_file_result",  1, {TYPE_STR},           TYPE_RESULT, false, TYPE_STR},
+    {"write_file_result", 2, {TYPE_STR, TYPE_STR}, TYPE_RESULT, false, TYPE_BOOL},
+    {NULL,         0, {0},                   0,         false, 0}
 };
 
 /* os.args() returns [str], which the simple kind-only signature table cannot
  * express, so it is intentionally omitted here and left poison-typed (it still
  * runs and its member name is validated via os_names). */
 static const StdlibTypeSig os_sigs[] = {
-    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false},
-    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false},
-    {"clock",  0, {0},        TYPE_FLOAT, false},
-    {NULL,     0, {0},        0,          false}
+    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false, 0},
+    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false, 0},
+    {"clock",  0, {0},        TYPE_FLOAT, false, 0},
+    {NULL,     0, {0},        0,          false, 0}
 };
 
 /* Look up the stdlib signature table for a module. Returns NULL if unknown. */
@@ -3997,8 +4209,19 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                     fsig->decl_column = name.column;
 
                     PepperType ret_type;
-                    ret_type.kind = sig->return_type;
-                    memset(&ret_type.array, 0, sizeof(ret_type.array));
+                    if (sig->return_type == TYPE_RESULT || sig->return_type == TYPE_MAYBE) {
+                        /* result[T] / maybe[T]: build the inner type from the
+                         * flat return_inner_type tag. */
+                        PepperType inner;
+                        inner.kind = sig->return_inner_type;
+                        memset(&inner.array, 0, sizeof(inner.array));
+                        ret_type = (sig->return_type == TYPE_RESULT)
+                                 ? make_result_type(c, &inner)
+                                 : make_maybe_type(c, &inner);
+                    } else {
+                        ret_type.kind = sig->return_type;
+                        memset(&ret_type.array, 0, sizeof(ret_type.array));
+                    }
                     fsig->return_type = ret_type;
 
                     if (sig->param_count > 0) {
@@ -4042,6 +4265,101 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
     }
 
     return TYPE_VOID_VAL;
+}
+
+/* ---------- Error-handling expressions ---------- */
+
+/* good(v) / bad(msg) / something(v) / nothing. The success/element type T is
+ * taken from the surrounding hint (`expected`) when available, otherwise
+ * inferred from the payload (good/something) or reported as ambiguous
+ * (bad/nothing, whose payload does not determine T). */
+static PepperType check_constructor(Checker* c, ASTNode* node, const PepperType* expected) {
+    TokenType vt = node->constructor_expr.variant_token;
+
+    if (vt == TOKEN_NOTHING) {
+        if (expected != NULL && expected->kind == TYPE_MAYBE) return *expected;
+        type_error(c, node, "nothing requires a surrounding maybe[T] context, pup!");
+        return TYPE_ERROR_VAL;
+    }
+
+    if (vt == TOKEN_GOOD || vt == TOKEN_SOMETHING) {
+        const PepperType* inner_hint = NULL;
+        if (expected != NULL) {
+            if (vt == TOKEN_GOOD && expected->kind == TYPE_RESULT)
+                inner_hint = expected->result.ok_type;
+            else if (vt == TOKEN_SOMETHING && expected->kind == TYPE_MAYBE)
+                inner_hint = expected->maybe.element_type;
+        }
+        PepperType payload = check_node(c, node->constructor_expr.payload, inner_hint);
+        if (payload.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        if (payload.kind == TYPE_VOID) {
+            type_error(c, node, "%s(...) needs a value, not void, pup!",
+                       vt == TOKEN_GOOD ? "good" : "something");
+            return TYPE_ERROR_VAL;
+        }
+        if (inner_hint != NULL) {
+            if (!types_assignable(inner_hint, &payload, &c->breeds)) {
+                type_error(c, node, "type error: %s expects %s, got %s, pup!",
+                           vt == TOKEN_GOOD ? "good" : "something",
+                           type_name_full(inner_hint), type_name_full(&payload));
+                return TYPE_ERROR_VAL;
+            }
+            return *expected;
+        }
+        return vt == TOKEN_GOOD ? make_result_type(c, &payload)
+                                : make_maybe_type(c, &payload);
+    }
+
+    /* vt == TOKEN_BAD: the str message never determines T, so a result[T] hint
+     * is required. */
+    PepperType msg = check_node(c, node->constructor_expr.payload, NULL);
+    if (msg.kind != TYPE_ERROR && msg.kind != TYPE_STR) {
+        type_error(c, node, "bad(...) requires a str message, got %s, pup!",
+                   type_name_full(&msg));
+        return TYPE_ERROR_VAL;
+    }
+    if (expected != NULL && expected->kind == TYPE_RESULT) return *expected;
+    type_error(c, node, "bad(...) requires a surrounding result[T] context, pup!");
+    return TYPE_ERROR_VAL;
+}
+
+/* expr snag -- unwrap a good result or propagate a bad one. Valid only inside a
+ * result[T]-returning function; yields the operand's ok type. */
+static PepperType check_snag(Checker* c, ASTNode* node) {
+    PepperType operand = check_node(c, node->snag_expr.operand, NULL);
+    if (operand.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (operand.kind != TYPE_RESULT) {
+        type_error(c, node, "snag can only be applied to result[T], got %s, pup!",
+                   type_name_full(&operand));
+        return TYPE_ERROR_VAL;
+    }
+    if (c->current_fn_return.kind != TYPE_RESULT) {
+        type_error(c, node, "snag can only be used inside a result[T]-returning function, pup!");
+        return TYPE_ERROR_VAL;
+    }
+    if (operand.result.ok_type == NULL) return TYPE_ERROR_VAL;
+    return *operand.result.ok_type;
+}
+
+/* maybe_expr or else default -- yields T; default must be a T. */
+static PepperType check_or_else(Checker* c, ASTNode* node) {
+    PepperType lhs = check_node(c, node->or_else.maybe_expr, NULL);
+    if (lhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (lhs.kind != TYPE_MAYBE) {
+        type_error(c, node, "'or else' left side must be maybe[T], got %s, pup!",
+                   type_name_full(&lhs));
+        return TYPE_ERROR_VAL;
+    }
+    if (lhs.maybe.element_type == NULL) return TYPE_ERROR_VAL;
+    PepperType elem = *lhs.maybe.element_type;
+    PepperType rhs = check_node(c, node->or_else.default_expr, &elem);
+    if (rhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (!types_assignable(&elem, &rhs, &c->breeds)) {
+        type_error(c, node, "'or else' default must be %s, got %s, pup!",
+                   type_name_full(&elem), type_name_full(&rhs));
+        return TYPE_ERROR_VAL;
+    }
+    return elem;
 }
 
 /* ---------- Main dispatch ---------- */
@@ -4128,6 +4446,14 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
             return check_tuple_literal(c, node, expected);
         case NODE_TUPLE_DESTRUCTURE:
             return check_tuple_destructure(c, node);
+
+        /* Error handling: result[T] / maybe[T] */
+        case NODE_CONSTRUCTOR_EXPR:
+            return check_constructor(c, node, expected);
+        case NODE_SNAG_EXPR:
+            return check_snag(c, node);
+        case NODE_OR_ELSE:
+            return check_or_else(c, node);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:

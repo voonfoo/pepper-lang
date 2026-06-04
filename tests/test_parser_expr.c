@@ -344,6 +344,57 @@ void test_source_location(void) {
     TEST_ASSERT_EQUAL_INT(1, n->column);
 }
 
+/* ---------- Error-handling expressions ---------- */
+
+void test_constructor_good(void) {
+    ASTNode* n = parse_expr("good(42)");
+    TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_GOOD, n->constructor_expr.variant_token);
+    TEST_ASSERT_NOT_NULL(n->constructor_expr.payload);
+    TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->constructor_expr.payload->type);
+}
+
+void test_constructor_bad(void) {
+    ASTNode* n = parse_expr("bad(\"oops\")");
+    TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_BAD, n->constructor_expr.variant_token);
+    TEST_ASSERT_NOT_NULL(n->constructor_expr.payload);
+}
+
+void test_constructor_something(void) {
+    ASTNode* n = parse_expr("something(x)");
+    TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_SOMETHING, n->constructor_expr.variant_token);
+}
+
+void test_literal_nothing(void) {
+    ASTNode* n = parse_expr("nothing");
+    TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_NOTHING, n->constructor_expr.variant_token);
+    TEST_ASSERT_NULL(n->constructor_expr.payload);
+}
+
+void test_snag_postfix(void) {
+    /* `f() snag` -- snag binds the whole call chain as its operand. */
+    ASTNode* n = parse_expr("f() snag");
+    TEST_ASSERT_EQUAL_INT(NODE_SNAG_EXPR, n->type);
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->snag_expr.operand->type);
+}
+
+void test_or_else(void) {
+    ASTNode* n = parse_expr("m or else 0");
+    TEST_ASSERT_EQUAL_INT(NODE_OR_ELSE, n->type);
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->or_else.maybe_expr->type);
+    TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->or_else.default_expr->type);
+}
+
+void test_plain_or_still_binary(void) {
+    /* `a or b` (no else) must remain a plain logical-or, not or-else. */
+    ASTNode* n = parse_expr("a or b");
+    TEST_ASSERT_EQUAL_INT(NODE_BINARY, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_OR, n->binary.op);
+}
+
 /* ---------- Main ---------- */
 
 int main(void) {
@@ -403,6 +454,15 @@ int main(void) {
 
     /* Source location */
     RUN_TEST(test_source_location);
+
+    /* Error-handling expressions */
+    RUN_TEST(test_constructor_good);
+    RUN_TEST(test_constructor_bad);
+    RUN_TEST(test_constructor_something);
+    RUN_TEST(test_literal_nothing);
+    RUN_TEST(test_snag_postfix);
+    RUN_TEST(test_or_else);
+    RUN_TEST(test_plain_or_still_binary);
 
     return UNITY_END();
 }

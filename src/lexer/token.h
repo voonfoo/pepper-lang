@@ -84,6 +84,16 @@ typedef enum {
     TOKEN_DIG,              /* pattern match subject: dig x: */
     TOKEN_BONE,             /* pattern match arm: bone 1: / bone is Dog: / bone n when ...: */
 
+    /* Error-handling keywords (result[T] / maybe[T]).
+     * Note: the type names `result` and `maybe` are NOT reserved here — they are
+     * recognized contextually in type-annotation position by the parser, since
+     * `result` is already widely used as an ordinary identifier. */
+    TOKEN_GOOD,             /* result success constructor: good(v) */
+    TOKEN_BAD,              /* result failure constructor: bad(msg) */
+    TOKEN_SOMETHING,        /* maybe present constructor: something(v) */
+    TOKEN_NOTHING,          /* maybe absent literal: nothing */
+    TOKEN_SNAG,             /* postfix propagation operator: expr snag */
+
     /* Conventional keywords */
     TOKEN_FN,               /* function definition */
     TOKEN_LET,              /* immutable variable */

@@ -104,6 +104,41 @@ ObjNative* new_native(NativeFn function, int arity, const char* name) {
     return native;
 }
 
+/* Allocate a tagged variant (shared by result[T] and maybe[T]). */
+static ObjVariant* new_variant(ObjType type, bool flag, Value payload) {
+    ObjVariant* v = ALLOC(ObjVariant, 1);
+    if (v == NULL) return NULL;
+
+    INIT_OBJ(v, type);
+
+    v->flag = flag;
+    v->payload = payload;
+
+    return v;
+}
+
+ObjVariant* new_result_ok(Value value) {
+    value_retain(value);
+    return new_variant(OBJ_RESULT, true, value);
+}
+
+ObjVariant* new_result_err(ObjString* msg) {
+    /* Ownership of the caller's reference to msg transfers to the variant
+     * (copy_string/take_string already set ref_count = 1), so no extra retain. */
+    return new_variant(OBJ_RESULT, false, OBJ_VAL(msg));
+}
+
+ObjVariant* new_maybe_something(Value value) {
+    value_retain(value);
+    return new_variant(OBJ_MAYBE, true, value);
+}
+
+ObjVariant* new_maybe_nothing(void) {
+    /* nothing carries no payload; use a non-object sentinel so obj_release's
+     * value_release(payload) is a harmless no-op. */
+    return new_variant(OBJ_MAYBE, false, BOOL_VAL(false));
+}
+
 ObjArray* new_array(ElemTypeKind elem_type) {
     ObjArray* arr = ALLOC(ObjArray, 1);
     if (arr == NULL) return NULL;
@@ -313,6 +348,11 @@ void obj_release(Obj* obj) {
             }
         }
 
+        if (obj->type == OBJ_RESULT || obj->type == OBJ_MAYBE) {
+            ObjVariant* variant = (ObjVariant*)obj;
+            value_release(variant->payload);
+        }
+
         /* Remove from objects linked list. */
         if (objects == obj) {
             objects = obj->next;
@@ -475,6 +515,13 @@ void obj_free(Obj* obj) {
         }
         case OBJ_NATIVE: {
             /* Name is a static string, not owned. Just free the struct. */
+            FREE(obj);
+            break;
+        }
+        case OBJ_RESULT:
+        case OBJ_MAYBE: {
+            /* Payload release is handled in obj_release (not here) to avoid
+             * cascading frees during bulk intern_table_free cleanup. */
             FREE(obj);
             break;
         }

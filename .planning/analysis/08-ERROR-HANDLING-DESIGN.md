@@ -4,6 +4,38 @@ Pepper gains value-based error handling through two first-class built-in types �
 
 ---
 
+## ⚠️ Design correction: do not make these hard keywords (collision audit)
+
+A pre-implementation audit of `examples/` and `tests/` found that several names this
+design originally proposed as **hard keywords** are already used as **identifiers**,
+so reserving them would break existing programs:
+
+- **`result`** — used as an ordinary variable name in **15+ places** (`mut result: [int] = []`, `result.push(...)`, `result:` annotations). This is the critical one.
+- `bad`, `some`, `none`, `something`, `woof` appear only inside **string literals and comments** (e.g. `bark("Woof!")`, `# some walls`), which the lexer never tokenizes as keywords — so they do **not** collide. `maybe`, `nothing`, `good`, `snag`, `heel` have zero uses and are free.
+
+**Revised strategy — type names are contextual keywords (not reserved):**
+`result` and `maybe` must be recognized as type constructors **only in type-annotation
+position** (an identifier immediately followed by `[` while parsing a type), exactly
+like the existing contextual keywords `is` / `as` / `when`. Keep them as
+`TOKEN_IDENTIFIER`; do **not** add `TOKEN_RESULT_TYPE` / `TOKEN_MAYBE_TYPE` to the
+lexer. In `parse_type_annotation_inner`, match `current.type == TOKEN_IDENTIFIER`
+with lexeme `"result"`/`"maybe"` followed by `[`. Everywhere else `result` stays a
+valid variable name. Add a regression test that `mut result: int = 1` still compiles.
+
+The variant constructors (`good`/`bad`/`something`/`nothing` or `ok`/`err`/`some`/`none`)
+should likewise avoid colliding names: prefer registering them as **built-in functions/
+values** (like `bark`/`input`, which are shadowable and reserve nothing) or use the
+collision-free set `good`/`bad`/`nothing` plus a non-colliding "some" constructor.
+`snag` and `heel` are safe as real keywords. Reconsider `woof` as the block keyword —
+while it doesn't collide (string-only usage), it is the canonical bark sound and may
+read oddly; an alternative block keyword is worth weighing.
+
+Steps 1–4 below should be read with this correction applied: the lexer step adds far
+fewer hard tokens than originally written, and the contextual recognition moves into
+the parser step.
+
+---
+
 ## Design decisions
 
 ### D1. Type representation: `TYPE_RESULT` and `TYPE_MAYBE` are dedicated `PepperTypeKind` values

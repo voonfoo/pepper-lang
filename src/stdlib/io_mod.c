@@ -59,6 +59,59 @@ static Value native_write_file(VM* vm, int arg_count, Value* args) {
     return BOOL_VAL(true);
 }
 
+/* Build a bad(msg) result[T] from a C-string message. */
+static Value result_err_cstr(const char* msg) {
+    return OBJ_VAL(new_result_err(copy_string(msg, (int)strlen(msg))));
+}
+
+/* read_file_result(path) -> result[str] : like read_file, but returns bad(msg)
+ * on failure instead of raising a runtime error. */
+static Value native_read_file_result(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0])) {
+        return result_err_cstr("read_file_result expects a string path, pup!");
+    }
+    ObjString* path = AS_STRING(args[0]);
+    FILE* f = fopen(path->chars, "rb");
+    if (f == NULL) {
+        return result_err_cstr("could not open file, pup!");
+    }
+    fseek(f, 0L, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0L, SEEK_SET);
+    if (size < 0) {
+        fclose(f);
+        return result_err_cstr("could not determine file size, pup!");
+    }
+    char* buf = (char*)malloc((size_t)size + 1);
+    if (buf == NULL) {
+        fclose(f);
+        return result_err_cstr("file too large to read into memory, pup!");
+    }
+    size_t n = fread(buf, 1, (size_t)size, f);
+    buf[n] = '\0';
+    fclose(f);
+    return OBJ_VAL(new_result_ok(OBJ_VAL(take_string(buf, (int)n))));
+}
+
+/* write_file_result(path, content) -> result[bool] : like write_file, but
+ * returns bad(msg) on failure instead of raising a runtime error. */
+static Value native_write_file_result(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
+        return result_err_cstr("write_file_result expects (path: str, content: str), pup!");
+    }
+    ObjString* path = AS_STRING(args[0]);
+    ObjString* content = AS_STRING(args[1]);
+    FILE* f = fopen(path->chars, "wb");
+    if (f == NULL) {
+        return result_err_cstr("could not open file for writing, pup!");
+    }
+    fwrite(content->chars, 1, (size_t)content->length, f);
+    fclose(f);
+    return OBJ_VAL(new_result_ok(BOOL_VAL(true)));
+}
+
 /* --- File handle table for open/read/write/close --- */
 
 #define MAX_FILE_HANDLES 64
@@ -219,6 +272,8 @@ static NativeEntry io_entries[] = {
     { "write",      native_file_write,      2, false, {0} },
     { "close",      native_file_close,      1, false, {0} },
     { "read_line",  native_file_read_line,  1, false, {0} },
+    { "read_file_result",  native_read_file_result,  1, false, {0} },
+    { "write_file_result", native_write_file_result, 2, false, {0} },
 };
 
 void register_io_module(void) {

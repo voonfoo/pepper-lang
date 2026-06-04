@@ -1165,6 +1165,44 @@ static void emit_dig(Compiler* c, ASTNode* node) {
                 end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
                 break;
             }
+
+            case BONE_RESULT_GOOD:
+            case BONE_RESULT_BAD:
+            case BONE_MAYBE_SOMETHING:
+            case BONE_MAYBE_NOTHING: {
+                /* Variant arm: check the discriminant, then (for binding arms)
+                 * unwrap the payload into an immutable local for the body.
+                 * Mirrors the BONE_TYPE shape. */
+                BonePatternKind bk = node->dig_stmt.bone_kinds[i];
+                bool is_result = (bk == BONE_RESULT_GOOD || bk == BONE_RESULT_BAD);
+                uint8_t check_op = is_result ? OP_RESULT_CHECK : OP_MAYBE_CHECK;
+                /* tag 0 = good/something, tag 1 = bad/nothing */
+                uint8_t tag = (bk == BONE_RESULT_BAD || bk == BONE_MAYBE_NOTHING) ? 1 : 0;
+                bool has_binding = (bk != BONE_MAYBE_NOTHING);
+
+                emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                emit_bytes(c, check_op, tag, line, col);
+
+                int false_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+                emit_byte(c, OP_POP, line, col);  /* pop true */
+
+                if (has_binding) {
+                    begin_scope(c);
+                    emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
+                    emit_byte(c, OP_UNWRAP_VARIANT, line, col);  /* push payload */
+                    add_local(c, node->dig_stmt.bone_binding_names[i], false);
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                    end_scope(c, line, col);  /* pops the binding */
+                } else {
+                    emit_block(c, node->dig_stmt.bone_bodies[i]);
+                }
+
+                end_jumps[end_jump_count++] = emit_jump(c, OP_JUMP, line, col);
+
+                patch_jump(c, false_jump);
+                emit_byte(c, OP_POP, line, col);  /* pop false */
+                break;
+            }
         }
     }
 
@@ -2516,6 +2554,47 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
 
 /* ---------- Main dispatch ---------- */
 
+/* good(v)/bad(msg)/something(v)/nothing -> construct the variant on the stack. */
+static void emit_constructor(Compiler* c, ASTNode* node) {
+    int line = node->line, col = node->column;
+    switch (node->constructor_expr.variant_token) {
+        case TOKEN_GOOD:
+            emit_node(c, node->constructor_expr.payload);
+            emit_bytes(c, OP_RESULT_NEW, 0, line, col);  /* good */
+            break;
+        case TOKEN_BAD:
+            emit_node(c, node->constructor_expr.payload);
+            emit_bytes(c, OP_RESULT_NEW, 1, line, col);  /* bad */
+            break;
+        case TOKEN_SOMETHING:
+            emit_node(c, node->constructor_expr.payload);
+            emit_bytes(c, OP_MAYBE_NEW, 0, line, col);   /* something */
+            break;
+        case TOKEN_NOTHING:
+            emit_bytes(c, OP_MAYBE_NEW, 1, line, col);   /* nothing (no payload) */
+            break;
+        default:
+            c->had_error = true;
+            break;
+    }
+}
+
+/* expr snag -> evaluate operand, then OP_SNAG (unwrap good / propagate bad). */
+static void emit_snag(Compiler* c, ASTNode* node) {
+    emit_node(c, node->snag_expr.operand);
+    emit_byte(c, OP_SNAG, node->line, node->column);
+}
+
+/* maybe or else default -> OP_OR_ELSE skips the default when the maybe has a
+ * value (unwrapping it in place); otherwise the default expression runs. */
+static void emit_or_else(Compiler* c, ASTNode* node) {
+    int line = node->line, col = node->column;
+    emit_node(c, node->or_else.maybe_expr);
+    int skip = emit_jump(c, OP_OR_ELSE, line, col);
+    emit_node(c, node->or_else.default_expr);
+    patch_jump(c, skip);
+}
+
 static void emit_node(Compiler* c, ASTNode* node) {
     if (node == NULL || c->had_error) return;
 
@@ -2559,6 +2638,17 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_TUPLE_DESTRUCTURE:
             emit_tuple_destructure(c, node);
+            break;
+
+        /* Error handling: result[T] / maybe[T] */
+        case NODE_CONSTRUCTOR_EXPR:
+            emit_constructor(c, node);
+            break;
+        case NODE_SNAG_EXPR:
+            emit_snag(c, node);
+            break;
+        case NODE_OR_ELSE:
+            emit_or_else(c, node);
             break;
 
         /* Statements */

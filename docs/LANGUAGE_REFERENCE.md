@@ -25,6 +25,7 @@ compiler produces custom bytecode executed by a stack-based virtual machine.
 13. [Standard Library](#13-standard-library)
 14. [The REPL](#14-the-repl)
 15. [CLI Reference](#15-cli-reference)
+16. [Error Handling](#16-error-handling)
 
 ---
 
@@ -1367,6 +1368,93 @@ pepper --help
 
 ---
 
+## 16. Error Handling
+
+Pepper makes fallibility explicit in the type system. There are no exceptions
+and no `null`; a function that can fail returns a value that *encodes* the
+failure, and the type checker forces the caller to handle it.
+
+### 16.1 `result[T]` and `maybe[T]`
+
+| Type | Success / present | Failure / absent |
+|---|---|---|
+| `result[T]` | `good(value: T)` | `bad(message: str)` |
+| `maybe[T]`  | `something(value: T)` | `nothing` |
+
+The error payload of a `result[T]` is always a `str`. `result` and `maybe` are
+**contextual** type names — they are recognized only in `result[T]` / `maybe[T]`
+annotation position, so they stay usable as ordinary identifiers everywhere else
+(`mut result: [int] = []` is still valid).
+
+```poodle
+let r: result[int] = good(42)
+let e: result[int] = bad("number expected")
+let s: maybe[str]  = something("hi")
+let n: maybe[str]  = nothing          # the surrounding maybe[T] supplies T
+```
+
+`good`/`something` infer `T` from the declared type or from their argument;
+`bad`/`nothing` need a surrounding `result[T]`/`maybe[T]` (a `let` annotation, a
+function return type, or a `fetch`) because their payload alone cannot determine
+`T`.
+
+### 16.2 Destructuring with `dig`
+
+A `dig` over a `result[T]` must provide both a `bone good(binding)` and a
+`bone bad(binding)` arm; over a `maybe[T]`, both `bone something(binding)` and
+`bone nothing`. The binding takes the precise payload type (`T`, or `str` for
+`bad`). The `else` arm is still required.
+
+```poodle
+dig divide(10, 2):
+    bone good(q):
+        bark(f"quotient: {q}")
+    bone bad(err):
+        bark(f"ruh-roh: {err}")
+    else:
+        bark("unreachable")
+```
+
+### 16.3 `snag` — propagate a failure
+
+`expr snag` unwraps a `good` result to its value, or — if the result is `bad` —
+returns it from the enclosing function immediately, exactly like an early
+`fetch`. It is a postfix operator at call precedence, and may appear **only**
+inside a function whose return type is `result[T]`.
+
+```poodle
+fn read_temp(path: str): result[float]:
+    let raw: str = io.read_file_result(path) snag   # propagate read failure
+    fetch str.try_float(str.trim(raw)) snag         # propagate parse failure
+```
+
+### 16.4 `or else` — unwrap a `maybe` with a fallback
+
+`maybe_expr or else default` evaluates to the contained value when present, or to
+`default` (which must be a `T`) when `nothing`.
+
+```poodle
+let scores: dict[str, int] = {"ada": 10}
+let n: int = find(scores, "carol") or else 0       # 0 when absent
+```
+
+### 16.5 Safe standard-library variants
+
+The fallible parsing and IO functions have companions that return a `result`
+instead of raising a runtime error (the originals are unchanged):
+
+| Original (raises) | Safe variant | Returns |
+|---|---|---|
+| `str.to_int` | `str.try_int` | `result[int]` |
+| `str.to_float` | `str.try_float` | `result[float]` |
+| `io.read_file` | `io.read_file_result` | `result[str]` |
+| `io.write_file` | `io.write_file_result` | `result[bool]` |
+
+See [`examples/error_handling.poodle`](../examples/error_handling.poodle) for a
+complete, runnable walkthrough.
+
+---
+
 ## Appendix A: Keyword Quick Reference
 
 | Pepper keyword | Meaning                  |
@@ -1396,8 +1484,16 @@ pepper --help
 | `false`        | boolean false            |
 | `in`           | loop iteration (`loop x in ...`) |
 | `and`          | logical and              |
-| `or`           | logical or               |
+| `or`           | logical or (`or else` unwraps a `maybe`) |
 | `not`          | logical not              |
+| `good`         | `result` success constructor |
+| `bad`          | `result` failure constructor |
+| `something`    | `maybe` present constructor |
+| `nothing`      | `maybe` absent value     |
+| `snag`         | propagate a `bad` result |
+
+Contextual (not reserved — usable as identifiers): `result`, `maybe` (type
+names), `is`, `as`, `when` (in `dig`/`bone`).
 
 ---
 
@@ -1410,6 +1506,8 @@ type ::= "int" | "float" | "str" | "bool" | "matrix"
        | "set" "[" type "]"                    # set
        | "(" type ("," type)+ ")"              # tuple (>= 2 elements)
        | "fn" "(" [type ("," type)*] ")" ":" type  # function type
+       | "result" "[" type "]"                 # result (success T, failure str)
+       | "maybe" "[" type "]"                  # maybe (present T, or nothing)
        | IDENTIFIER                             # breed name
 ```
 

@@ -64,6 +64,7 @@ typedef struct VM {
     ObjString* str_has;
     ObjString* str_get;
     ObjString* str_remove;
+    ObjString* str_find;
     ObjString* str_keys;
     ObjString* str_values;
     ObjString* str_add;

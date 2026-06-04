@@ -22,6 +22,9 @@ typedef enum {
     NODE_SET_LITERAL,      /* {value, ...} */
     NODE_TUPLE_LITERAL,    /* (expr, expr, ...) */
     NODE_TUPLE_DESTRUCTURE, /* let (x, y) = expr */
+    NODE_CONSTRUCTOR_EXPR, /* good(v) / bad(msg) / something(v) / nothing */
+    NODE_SNAG_EXPR,        /* expr snag (postfix result propagation) */
+    NODE_OR_ELSE,          /* maybe_expr or else default_expr */
 
     /* Statements */
     NODE_EXPRESSION_STMT,  /* expr at statement level */
@@ -60,6 +63,10 @@ typedef enum {
     BONE_TYPE,         /* bone is Dog: or bone is Dog as d: */
     BONE_BINDING,      /* bone n: or bone n when cond: */
     BONE_WILDCARD,     /* bone _: */
+    BONE_RESULT_GOOD,  /* bone good(n): -- binding typed T (subject result[T]) */
+    BONE_RESULT_BAD,   /* bone bad(msg): -- binding typed str */
+    BONE_MAYBE_SOMETHING, /* bone something(v): -- binding typed T (subject maybe[T]) */
+    BONE_MAYBE_NOTHING,   /* bone nothing: -- no binding */
 } BonePatternKind;
 
 /* ---------- AST node ---------- */
@@ -79,6 +86,11 @@ struct ASTNode {
         struct { ASTNode* object; ASTNode* index; } index_expr;
         struct { ASTNode* object; Token name; } member;
         struct { ASTNode* expr; } grouping;
+        /* good(v)/bad(msg)/something(v): variant_token is TOKEN_GOOD/BAD/SOMETHING,
+         * payload is the argument. nothing: variant_token is TOKEN_NOTHING, payload NULL. */
+        struct { TokenType variant_token; ASTNode* payload; } constructor_expr;
+        struct { ASTNode* operand; } snag_expr;
+        struct { ASTNode* maybe_expr; ASTNode* default_expr; } or_else;
         struct {
             Token name; ASTNode* type_ann;
             ASTNode* initializer; bool is_mutable;

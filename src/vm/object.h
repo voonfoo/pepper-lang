@@ -34,6 +34,8 @@ typedef enum {
     OBJ_CLASS,
     OBJ_INSTANCE,
     OBJ_NATIVE,
+    OBJ_RESULT,
+    OBJ_MAYBE,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -147,6 +149,18 @@ typedef struct {
     const char* name;       /* Function name (points to static string, NOT owned) */
 } ObjNative;
 
+/* Heap-allocated tagged variant, shared by result[T] (OBJ_RESULT) and
+ * maybe[T] (OBJ_MAYBE). The `flag` is the discriminant: for OBJ_RESULT it is
+ * is_ok (true => good payload, false => bad error string); for OBJ_MAYBE it is
+ * has_value (true => something payload, false => nothing). `payload` holds the
+ * success/present value, or the error ObjString* (result, flag=false), or an
+ * unused sentinel (maybe, flag=false). */
+typedef struct {
+    Obj   obj;       /* Base object (must be first field) */
+    bool  flag;      /* is_ok (result) / has_value (maybe) */
+    Value payload;   /* success/present value, or error string */
+} ObjVariant;
+
 /* --- Type check macros --- */
 #define OBJ_TYPE(value)      (AS_OBJ(value)->type)
 #define IS_STRING(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_STRING)
@@ -174,6 +188,14 @@ typedef struct {
 #define AS_INSTANCE(value)   ((ObjInstance*)AS_OBJ(value))
 #define IS_NATIVE(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_NATIVE)
 #define AS_NATIVE(value)     ((ObjNative*)AS_OBJ(value))
+#define IS_RESULT(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_RESULT)
+#define IS_MAYBE(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_MAYBE)
+#define IS_VARIANT(value)    (IS_OBJ(value) && (OBJ_TYPE(value) == OBJ_RESULT || OBJ_TYPE(value) == OBJ_MAYBE))
+#define AS_VARIANT(value)    ((ObjVariant*)AS_OBJ(value))
+#define AS_RESULT(value)     ((ObjVariant*)AS_OBJ(value))
+#define AS_MAYBE(value)      ((ObjVariant*)AS_OBJ(value))
+#define OBJ_RESULT_OK(value) (AS_VARIANT(value)->flag)
+#define OBJ_MAYBE_HAS(value) (AS_VARIANT(value)->flag)
 
 /* Allocate a new ObjFunction. Initializes chunk, sets arity=0, upvalue_count=0, name=NULL. */
 ObjFunction* new_function(void);
@@ -222,6 +244,23 @@ ObjInstance* new_instance(ObjClass* klass);
  * The name string is NOT owned (must be a static/persistent string).
  * Registered in the object linked list. */
 ObjNative* new_native(NativeFn function, int arity, const char* name);
+
+/* --- result[T] / maybe[T] variant constructors --- */
+
+/* good(v): a successful result[T]. Retains v. Registered in the object list. */
+ObjVariant* new_result_ok(Value v);
+
+/* bad(msg): a failed result[T]. Takes ownership of the caller's reference to
+ * msg (copy_string/take_string already set ref_count = 1, so no extra retain).
+ * Registered in the object list. */
+ObjVariant* new_result_err(ObjString* msg);
+
+/* something(v): a present maybe[T]. Retains v. Registered in the object list. */
+ObjVariant* new_maybe_something(Value v);
+
+/* nothing: an absent maybe[T]. Payload is an unused sentinel.
+ * Registered in the object list. */
+ObjVariant* new_maybe_nothing(void);
 
 /* --- UTF-8 codepoint helpers --- */
 

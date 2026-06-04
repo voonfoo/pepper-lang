@@ -65,8 +65,14 @@ Pepper uses dog-themed keywords for control flow and declarations. Types and ope
 | `extends` | inheritance | `breed Cat extends Animal:` |
 | `override` | override | `override trick speak(): str:` |
 | `super` | parent method call | `fetch super.describe() + "-derived"` |
+| `good` / `bad` | result success / failure | `fetch good(42)` / `fetch bad("nope")` |
+| `something` / `nothing` | maybe present / absent | `fetch something(x)` / `fetch nothing` |
+| `snag` | propagate a bad result | `let v: int = parse(s) snag` |
 
 Conventional (unchanged): `fn`, `let`, `mut`, `true`, `false`, `and`, `or`, `not`, `in`, `int`, `float`, `str`, `bool`.
+
+The type names `result` and `maybe` are *contextual* — they name types only in
+`result[T]` / `maybe[T]` position, so they remain usable as ordinary identifiers.
 
 ---
 
@@ -180,6 +186,36 @@ dig x:
 
 The `else` arm is required (exhaustiveness check).
 
+### Error handling
+
+Fallibility is explicit in the type system — no exceptions, no `null`. A
+`result[T]` is either `good(value)` or `bad(message: str)`; a `maybe[T]` is
+either `something(value)` or `nothing`.
+
+```poodle
+retrieve try_int from "str"
+
+fn sum_two(a: str, b: str): result[int]:
+    let x: int = try_int(a) snag      # propagate bad(...) like an early return
+    let y: int = try_int(b) snag
+    fetch good(x + y)
+
+dig sum_two("20", "22"):
+    bone good(total):
+        bark(f"sum is {total}")
+    bone bad(err):
+        bark(f"ruh-roh: {err}")
+    else:
+        bark("unreachable")
+
+let m: maybe[int] = nothing
+bark(m or else -1)                    # -1  (fallback when absent)
+```
+
+`snag` may only appear inside a `result[T]`-returning function. `dig` on a
+`result`/`maybe` must handle both arms (`good`/`bad` or `something`/`nothing`).
+See [`examples/error_handling.poodle`](examples/error_handling.poodle).
+
 ### Modules and standard library
 
 ```poodle
@@ -200,8 +236,8 @@ bark(read_file("out.txt"))
 | Module | Functions / constants |
 |---|---|
 | `"math"` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `clamp`, `random`, `PI`, `E` |
-| `"str"` | `trim`, `upper`, `lower`, `contains`, `starts_with`, `ends_with`, `replace`, `repeat`, `to_int`, `to_float`, `is_numeric`, `pad_left`, `pad_right` |
-| `"io"` | `read_file`, `write_file`, `open`, `read`, `write`, `close`, `read_line` |
+| `"str"` | `trim`, `upper`, `lower`, `contains`, `starts_with`, `ends_with`, `replace`, `repeat`, `to_int`, `to_float`, `try_int`, `try_float`, `is_numeric`, `pad_left`, `pad_right` |
+| `"io"` | `read_file`, `write_file`, `read_file_result`, `write_file_result`, `open`, `read`, `write`, `close`, `read_line` |
 | `"os"` | `args`, `getenv`, `exit`, `clock` |
 
 **Built-in functions** (no import needed): `bark(expr)`, `input(prompt: str): str`.
@@ -252,6 +288,7 @@ The [`examples/`](examples/) directory contains runnable programs:
 | `sorting.poodle` | Arrays, while loops |
 | `astar.poodle` | Dicts, arrays, algorithms |
 | `primes.poodle` | Sieve of Eratosthenes |
+| `error_handling.poodle` | `result[T]`, `maybe[T]`, `snag`, `or else`, `dig` |
 
 ---
 

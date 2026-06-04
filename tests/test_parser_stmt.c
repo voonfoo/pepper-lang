@@ -372,6 +372,79 @@ void test_block_multiple_stmts(void) {
 }
 
 /* ================================================================
+ *  Error handling: result[T] / maybe[T]
+ * ================================================================ */
+
+void test_let_result_type(void) {
+    /* let r: result[int] = good(1) */
+    ASTNode* n = parse_stmt("let r: result[int] = good(1)\n");
+    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, n->type);
+    TEST_ASSERT_NOT_NULL(n->var_decl.type_ann);
+    assert_token_eq("result", n->var_decl.type_ann->type_ann.name);
+    TEST_ASSERT_NOT_NULL(n->var_decl.type_ann->type_ann.inner_type);
+    assert_token_eq("int", n->var_decl.type_ann->type_ann.inner_type->type_ann.name);
+    TEST_ASSERT_NOT_NULL(n->var_decl.initializer);
+    TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->var_decl.initializer->type);
+}
+
+void test_let_maybe_type(void) {
+    /* let m: maybe[str] = nothing */
+    ASTNode* n = parse_stmt("let m: maybe[str] = nothing\n");
+    TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, n->type);
+    TEST_ASSERT_NOT_NULL(n->var_decl.type_ann);
+    assert_token_eq("maybe", n->var_decl.type_ann->type_ann.name);
+    assert_token_eq("str", n->var_decl.type_ann->type_ann.inner_type->type_ann.name);
+}
+
+/* Critical regression: `result` must still work as an ordinary identifier,
+ * since it is NOT a reserved word. */
+void test_result_as_identifier(void) {
+    ASTNode* n = parse_stmt("mut result: int = 1\n");
+    TEST_ASSERT_EQUAL_INT(NODE_MUT_DECL, n->type);
+    assert_token_eq("result", n->var_decl.name);
+    assert_token_eq("int", n->var_decl.type_ann->type_ann.name);
+    /* int type annotation has no inner type */
+    TEST_ASSERT_NULL(n->var_decl.type_ann->type_ann.inner_type);
+}
+
+void test_dig_result_arms(void) {
+    /* dig r: bone good(n): ... bone bad(m): ... else: ... */
+    const char* src =
+        "dig r:\n"
+        "    bone good(n):\n"
+        "        bark(n)\n"
+        "    bone bad(m):\n"
+        "        bark(m)\n"
+        "    else:\n"
+        "        bark(\"x\")\n";
+    ASTNode* n = parse_stmt(src);
+    TEST_ASSERT_EQUAL_INT(NODE_DIG, n->type);
+    TEST_ASSERT_EQUAL_INT(2, n->dig_stmt.bone_count);
+    TEST_ASSERT_EQUAL_INT(BONE_RESULT_GOOD, n->dig_stmt.bone_kinds[0]);
+    assert_token_eq("n", n->dig_stmt.bone_binding_names[0]);
+    TEST_ASSERT_EQUAL_INT(BONE_RESULT_BAD, n->dig_stmt.bone_kinds[1]);
+    assert_token_eq("m", n->dig_stmt.bone_binding_names[1]);
+}
+
+void test_dig_maybe_arms(void) {
+    /* dig m: bone something(v): ... bone nothing: ... else: ... */
+    const char* src =
+        "dig m:\n"
+        "    bone something(v):\n"
+        "        bark(v)\n"
+        "    bone nothing:\n"
+        "        bark(\"none\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n";
+    ASTNode* n = parse_stmt(src);
+    TEST_ASSERT_EQUAL_INT(NODE_DIG, n->type);
+    TEST_ASSERT_EQUAL_INT(2, n->dig_stmt.bone_count);
+    TEST_ASSERT_EQUAL_INT(BONE_MAYBE_SOMETHING, n->dig_stmt.bone_kinds[0]);
+    assert_token_eq("v", n->dig_stmt.bone_binding_names[0]);
+    TEST_ASSERT_EQUAL_INT(BONE_MAYBE_NOTHING, n->dig_stmt.bone_kinds[1]);
+}
+
+/* ================================================================
  *  Main
  * ================================================================ */
 
@@ -423,6 +496,13 @@ int main(void) {
 
     /* Block with multiple statements */
     RUN_TEST(test_block_multiple_stmts);
+
+    /* Error handling: result[T] / maybe[T] */
+    RUN_TEST(test_let_result_type);
+    RUN_TEST(test_let_maybe_type);
+    RUN_TEST(test_result_as_identifier);
+    RUN_TEST(test_dig_result_arms);
+    RUN_TEST(test_dig_maybe_arms);
 
     return UNITY_END();
 }
