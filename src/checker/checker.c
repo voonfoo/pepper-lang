@@ -137,14 +137,20 @@ const char* type_name_full(const PepperType* type) {
         type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION) {
         return type_name(type->kind);
     }
-    static StringBuffer buf = {0};
-    if (buf.data != NULL) {
-        buf.count = 0; /* Reset without free -- reuse existing allocation */
+    /* Rotate a small ring of buffers so multiple calls in a single printf
+     * (e.g. "expected X, got Y") return independent strings instead of all
+     * aliasing one shared buffer and printing the same last-formatted type. */
+    static StringBuffer ring[4] = {{0}};
+    static int next_buf = 0;
+    StringBuffer* buf = &ring[next_buf];
+    next_buf = (next_buf + 1) & 3;
+    if (buf->data != NULL) {
+        buf->count = 0; /* Reset without free -- reuse existing allocation */
     } else {
-        string_buffer_init(&buf);
+        string_buffer_init(buf);
     }
-    type_name_to_buffer(type, &buf);
-    return string_buffer_to_cstr(&buf);
+    type_name_to_buffer(type, buf);
+    return string_buffer_to_cstr(buf);
 }
 
 bool types_equal(const PepperType* a, const PepperType* b) {
@@ -213,7 +219,8 @@ typedef struct {
     int required_param_count;  /* params without defaults (min args) */
     bool* has_default;         /* parallel array, has_default[i] = true if param i has a default */
     PepperType return_type;
-    bool accepts_any;          /* For bark() built-in */
+    bool accepts_any;          /* For bark() built-in: accept any arg type */
+    bool numeric_args;         /* For math builtins: accept int OR float args */
     int decl_line;
     int decl_column;
 } FunctionSignature;
@@ -323,6 +330,7 @@ typedef struct {
     bool* has_default;     /* malloc'd array (NULL if no defaults) */
     PepperType return_type;
     bool accepts_any;
+    bool numeric_args;
 } PersistentFnSig;
 
 typedef struct PersistentBreedInfo {
@@ -843,6 +851,16 @@ static bool all_paths_return(ASTNode* node) {
             return all_paths_return(node->if_stmt.else_block);
         }
 
+        case NODE_DIG: {
+            /* A dig/bone returns on all paths if every bone arm body returns and
+             * the (mandatory) else body returns. */
+            if (node->dig_stmt.else_body == NULL) return false;
+            for (int i = 0; i < node->dig_stmt.bone_count; i++) {
+                if (!all_paths_return(node->dig_stmt.bone_bodies[i])) return false;
+            }
+            return all_paths_return(node->dig_stmt.else_body);
+        }
+
         case NODE_EXPRESSION_STMT:
             return all_paths_return(node->expr_stmt.expr);
 
@@ -940,6 +958,12 @@ static PepperType check_unary(Checker* c, ASTNode* node) {
                        type_name(operand_type.kind));
             return TYPE_ERROR_VAL;
 
+        case TOKEN_TILDE:
+            if (operand_type.kind == TYPE_INT) return TYPE_INT_VAL;
+            type_error(c, node, "bitwise '~' requires an int operand, got %s",
+                       type_name(operand_type.kind));
+            return TYPE_ERROR_VAL;
+
         default:
             type_error(c, node, "unknown unary operator");
             return TYPE_ERROR_VAL;
@@ -1003,6 +1027,21 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                        type_name(right_type.kind));
             return TYPE_ERROR_VAL;
 
+        /* Bitwise: &, |, ^, <<, >> -- int operands only */
+        case TOKEN_AMP:
+        case TOKEN_PIPE:
+        case TOKEN_CARET:
+        case TOKEN_SHL:
+        case TOKEN_SHR:
+            if (left_type.kind == TYPE_INT && right_type.kind == TYPE_INT)
+                return TYPE_INT_VAL;
+            type_error(c, node,
+                       "type error: bitwise operator '%s' requires int operands, got %s and %s",
+                       token_type_name(op),
+                       type_name(left_type.kind),
+                       type_name(right_type.kind));
+            return TYPE_ERROR_VAL;
+
         /* Comparison: ==, !=, <, >, <=, >= */
         case TOKEN_EQUAL_EQUAL:
         case TOKEN_BANG_EQUAL:
@@ -1011,10 +1050,12 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                 (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
                  left_type.kind == TYPE_STR || left_type.kind == TYPE_BOOL))
                 return TYPE_BOOL_VAL;
-            /* Structural equality for dicts, sets, tuples, and matrices */
-            if (left_type.kind == right_type.kind &&
-                (left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET ||
-                 left_type.kind == TYPE_TUPLE || left_type.kind == TYPE_MATRIX))
+            /* Structural equality for dicts, sets, tuples, and matrices --
+             * require matching element/key/value types, not just the same kind,
+             * so dict[int,str] == dict[str,int] is a type error. */
+            if ((left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET ||
+                 left_type.kind == TYPE_TUPLE || left_type.kind == TYPE_MATRIX) &&
+                types_equal(&left_type, &right_type))
                 return TYPE_BOOL_VAL;
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
@@ -1214,7 +1255,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
                 }
                 if (val_type.kind != TYPE_ERROR &&
                     bi->field_types[field_idx].kind != TYPE_ERROR &&
-                    !types_equal(&val_type, &bi->field_types[field_idx])) {
+                    !types_assignable(&bi->field_types[field_idx], &val_type, &c->breeds)) {
                     type_error(c, node, "type error: expected %s, got %s",
                                type_name_full(&bi->field_types[field_idx]),
                                type_name_full(&val_type));
@@ -1314,6 +1355,20 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return TYPE_BOOL_VAL;
         }
+        if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "find() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "find() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
         if (method_name.length == 5 && memcmp(method_name.start, "slice", 5) == 0) {
             if (node->call.arg_count != 2) {
                 type_error(c, node, "slice() takes exactly 2 arguments, pup!");
@@ -1381,6 +1436,78 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 return TYPE_ERROR_VAL;
             }
             return recv_type;  /* Return array type for method chaining */
+        }
+        if (method_name.length == 4 && memcmp(method_name.start, "sort", 4) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "sort() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek != TYPE_INT && ek != TYPE_FLOAT && ek != TYPE_STR &&
+                    ek != TYPE_BOOL && ek != TYPE_ERROR) {
+                    type_error(c, node, "sort() needs an array of int, float, str, or bool, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return recv_type;  /* sorts in place ascending, returns the array */
+        }
+        if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "reverse() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* reverses in place, returns the array */
+        }
+        if (method_name.length == 3 && memcmp(method_name.start, "sum", 3) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "sum() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek == TYPE_INT) return TYPE_INT_VAL;
+                if (ek == TYPE_FLOAT) return TYPE_FLOAT_VAL;
+                if (ek != TYPE_ERROR) {
+                    type_error(c, node, "sum() needs an array of int or float, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_ERROR_VAL;
+        }
+        if (method_name.length == 8 && memcmp(method_name.start, "index_of", 8) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "index_of() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.array.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.array.element_type)) {
+                type_error(c, node->call.args[0],
+                           "index_of() argument must be %s, got %s",
+                           type_name_full(recv_type.array.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        if (method_name.length == 3 &&
+            (memcmp(method_name.start, "min", 3) == 0 || memcmp(method_name.start, "max", 3) == 0)) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "min()/max() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek == TYPE_INT || ek == TYPE_FLOAT || ek == TYPE_STR) {
+                    return *recv_type.array.element_type;
+                }
+                if (ek != TYPE_ERROR) {
+                    type_error(c, node, "min()/max() needs an array of int, float, or str, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_ERROR_VAL;
         }
         if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
             if (node->call.arg_count != 0) {
@@ -2262,6 +2389,34 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return sig->return_type;
     }
 
+    /* For numeric math builtins: accept int OR float arguments (the natives
+     * convert via to_double), but reject non-numeric args like strings. */
+    if (sig->numeric_args) {
+        bool any_float = false;
+        for (int i = 0; i < node->call.arg_count; i++) {
+            PepperType arg_type = check_node(c, node->call.args[i], NULL);
+            if (arg_type.kind == TYPE_ERROR) continue; /* poison: suppress */
+            if (arg_type.kind == TYPE_FLOAT) any_float = true;
+            else if (arg_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[i],
+                           "argument %d of '%.*s': expected a number, got %s",
+                           i + 1, fn_name_len, fn_name, type_name_full(&arg_type));
+            }
+        }
+        /* abs/min/max/clamp return the same numeric type as their arguments
+         * (int for int args, float when any argument is float). The other math
+         * builtins (floor/ceil round to int; sqrt/sin/... are always float)
+         * keep their fixed declared return type. This branch only runs for math
+         * builtins, so the name check is unambiguous. */
+        bool poly = (fn_name_len == 3 &&
+                     (memcmp(fn_name, "abs", 3) == 0 ||
+                      memcmp(fn_name, "min", 3) == 0 ||
+                      memcmp(fn_name, "max", 3) == 0)) ||
+                    (fn_name_len == 5 && memcmp(fn_name, "clamp", 5) == 0);
+        if (poly) return any_float ? TYPE_FLOAT_VAL : TYPE_INT_VAL;
+        return sig->return_type;
+    }
+
     /* For regular functions: check each explicitly provided argument type */
     for (int i = 0; i < node->call.arg_count; i++) {
         const PepperType* expected_arg = (sig->param_types != NULL) ? &sig->param_types[i] : NULL;
@@ -2830,7 +2985,7 @@ static PepperType check_return(Checker* c, ASTNode* node) {
             type_error(c, node, "'fetch' with a value in a void function");
         } else if (value_type.kind != TYPE_ERROR &&
                    c->current_fn_return.kind != TYPE_ERROR &&
-                   !types_equal(&value_type, &c->current_fn_return)) {
+                   !types_assignable(&c->current_fn_return, &value_type, &c->breeds)) {
             type_error(c, node, "type error: expected %s, got %s",
                        type_name_full(&c->current_fn_return),
                        type_name_full(&value_type));
@@ -3335,6 +3490,13 @@ static void register_breed(Checker* c, ASTNode* node) {
     /* Copy parent method signatures for inherited (non-overridden) methods.
      * Walk the full ancestor chain to get ALL inherited methods. */
     if (parent_bi != NULL) {
+        /* Collect all inherited (child_key, parent_sig) pairs while ONLY reading
+         * c->functions, then insert them afterwards. Calling table_set inside the
+         * scan can rehash the table and skip as-yet-unvisited ancestor methods. */
+        typedef struct { char* key; int key_len; FunctionSignature* sig; } InheritedMethod;
+        DynArray pending;
+        ARRAY_INIT(pending, InheritedMethod);
+
         BreedInfo* ancestor = parent_bi;
         while (ancestor != NULL) {
             /* Iterate the functions table looking for "AncestorName.methodName" keys */
@@ -3359,21 +3521,27 @@ static void register_breed(Checker* c, ASTNode* node) {
                     memcpy(child_key + name.length + 1, method_part, (size_t)method_part_len);
                     child_key[child_key_len] = '\0';
 
-                    /* Only copy if child doesn't already have this method */
-                    if (table_get(&c->functions, child_key, child_key_len) == NULL) {
-                        FunctionSignature* parent_sig = (FunctionSignature*)entry->value;
-                        /* Create a copy with the child's key */
-                        FunctionSignature* child_sig = arena_new(c->arena, FunctionSignature, 1);
-                        *child_sig = *parent_sig; /* shallow copy */
-                        child_sig->name = child_key;
-                        child_sig->name_len = child_key_len;
-                        table_set(&c->functions, child_key, child_key_len, child_sig);
-                    }
+                    InheritedMethod im = { child_key, child_key_len, (FunctionSignature*)entry->value };
+                    ARRAY_PUSH(pending, InheritedMethod, im);
                 }
             }
 
             ancestor = ancestor->parent;
         }
+
+        /* Insert collected methods. Ancestors are walked closest-first, so the
+         * first occurrence of a method name wins; skip if already present. */
+        for (int i = 0; i < pending.count; i++) {
+            InheritedMethod im = ARRAY_GET(pending, InheritedMethod, i);
+            if (table_get(&c->functions, im.key, im.key_len) == NULL) {
+                FunctionSignature* child_sig = arena_new(c->arena, FunctionSignature, 1);
+                *child_sig = *im.sig; /* shallow copy */
+                child_sig->name = im.key;
+                child_sig->name_len = im.key_len;
+                table_set(&c->functions, im.key, im.key_len, child_sig);
+            }
+        }
+        ARRAY_FREE(pending);
     }
 }
 
@@ -3629,7 +3797,9 @@ static bool is_stdlib_module(const char* name, int len) {
 /* Known names for each stdlib module. Used for compile-time validation. */
 static const char* math_names[] = {
     "abs", "min", "max", "pow", "sqrt", "floor", "ceil",
-    "sin", "cos", "tan", "PI", "E", "random", "clamp", NULL
+    "sin", "cos", "tan", "PI", "E", "random", "clamp",
+    "round", "sign", "exp", "log", "log2", "log10",
+    "asin", "acos", "atan", "atan2", NULL
 };
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
@@ -3638,6 +3808,9 @@ static const char* str_names[] = {
 };
 static const char* io_names[] = {
     "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
+};
+static const char* os_names[] = {
+    "args", "getenv", "exit", "clock", NULL
 };
 
 /* ---------- Stdlib type signature tables (for REPL mode) ---------- */
@@ -3650,19 +3823,32 @@ typedef struct {
     bool is_constant;              /* true for PI, E (not a function) */
 } StdlibTypeSig;
 
+/* Note: math functions are registered with accepts_any so they take int OR
+ * float arguments (the natives convert via to_double). Return types below match
+ * the runtime: abs/min/max/clamp/floor/ceil yield int, the rest yield float. */
 static const StdlibTypeSig math_sigs[] = {
-    {"abs",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
-    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
+    {"abs",    1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"min",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
+    {"max",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_INT,   false},
     {"pow",    2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
     {"sqrt",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"floor",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"ceil",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"floor",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"ceil",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
     {"sin",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
     {"cos",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
     {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
-    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_FLOAT, false},
+    {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false},
     {"random", 0, {0},                                 TYPE_FLOAT, false},
+    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
     {"PI",     0, {0},                                 TYPE_FLOAT, true},
     {"E",      0, {0},                                 TYPE_FLOAT, true},
     {NULL,     0, {0},                                 0,          false}
@@ -3687,13 +3873,23 @@ static const StdlibTypeSig str_sigs[] = {
 
 static const StdlibTypeSig io_sigs[] = {
     {"read_file",  1, {TYPE_STR},            TYPE_STR,  false},
-    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_VOID, false},
+    {"write_file", 2, {TYPE_STR, TYPE_STR},  TYPE_BOOL, false},
     {"open",       2, {TYPE_STR, TYPE_STR},  TYPE_INT,  false},
     {"read",       1, {TYPE_INT},            TYPE_STR,  false},
-    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_VOID, false},
-    {"close",      1, {TYPE_INT},            TYPE_VOID, false},
+    {"write",      2, {TYPE_INT, TYPE_STR},  TYPE_BOOL, false},
+    {"close",      1, {TYPE_INT},            TYPE_BOOL, false},
     {"read_line",  1, {TYPE_INT},            TYPE_STR,  false},
     {NULL,         0, {0},                   0,         false}
+};
+
+/* os.args() returns [str], which the simple kind-only signature table cannot
+ * express, so it is intentionally omitted here and left poison-typed (it still
+ * runs and its member name is validated via os_names). */
+static const StdlibTypeSig os_sigs[] = {
+    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false},
+    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false},
+    {"clock",  0, {0},        TYPE_FLOAT, false},
+    {NULL,     0, {0},        0,          false}
 };
 
 /* Look up the stdlib signature table for a module. Returns NULL if unknown. */
@@ -3703,6 +3899,7 @@ static const StdlibTypeSig* get_stdlib_type_sigs(const char* module,
     if (module_len == 4 && memcmp(module, "math", 4) == 0) sigs = math_sigs;
     else if (module_len == 3 && memcmp(module, "str", 3) == 0) sigs = str_sigs;
     else if (module_len == 2 && memcmp(module, "io", 2) == 0) sigs = io_sigs;
+    else if (module_len == 2 && memcmp(module, "os", 2) == 0) sigs = os_sigs;
     if (sigs == NULL) { *count = 0; return NULL; }
     int n = 0;
     while (sigs[n].name != NULL) n++;
@@ -3730,6 +3927,7 @@ static bool is_known_stdlib_member(const char* module, int module_len,
     if (module_len == 4 && memcmp(module, "math", 4) == 0) names = math_names;
     else if (module_len == 3 && memcmp(module, "str", 3) == 0) names = str_names;
     else if (module_len == 2 && memcmp(module, "io", 2) == 0) names = io_names;
+    else if (module_len == 2 && memcmp(module, "os", 2) == 0) names = os_names;
     if (names == NULL) return false;
     for (int i = 0; names[i] != NULL; i++) {
         if ((int)strlen(names[i]) == member_len &&
@@ -3747,11 +3945,13 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
     int path_len = path_tok.length - 2;    /* strip both quotes */
 
     bool is_stdlib = is_stdlib_module(path, path_len);
+    bool is_math = (path_len == 4 && memcmp(path, "math", 4) == 0);
 
-    /* In REPL mode, look up stdlib signature tables for proper types */
+    /* Look up stdlib signature tables so stdlib calls are type-checked in both
+     * REPL and file mode (previously file mode registered everything as poison). */
     int sig_count = 0;
     const StdlibTypeSig* sigs = NULL;
-    if (c->repl_mode && is_stdlib) {
+    if (is_stdlib) {
         sigs = get_stdlib_type_sigs(path, path_len, &sig_count);
     }
 
@@ -3766,8 +3966,8 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                        path_len, path, name.length, name.start);
         }
 
-        /* In REPL mode with stdlib module: register with proper types */
-        if (c->repl_mode && sigs != NULL) {
+        /* Stdlib module: register with proper types (both REPL and file mode) */
+        if (sigs != NULL) {
             const StdlibTypeSig* sig = find_stdlib_sig(sigs, name.start, name.length);
             if (sig != NULL) {
                 if (sig->is_constant) {
@@ -3790,6 +3990,9 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                     fsig->required_param_count = sig->param_count;
                     fsig->has_default = NULL;
                     fsig->accepts_any = false;
+                    /* math functions accept int OR float args (natives convert);
+                     * arity and numeric-ness are still enforced. */
+                    fsig->numeric_args = is_math;
                     fsig->decl_line = name.line;
                     fsig->decl_column = name.column;
 
@@ -4068,6 +4271,7 @@ void checker_state_preregister_natives(CheckerState* cs) {
         psig->has_default = NULL;
         psig->return_type = TYPE_VOID_VAL;
         psig->accepts_any = true;
+        psig->numeric_args = false;
         char* key = checker_strdup("bark");
         table_set(&cs->functions, key, 4, psig);
 
@@ -4094,6 +4298,7 @@ void checker_state_preregister_natives(CheckerState* cs) {
         psig->has_default = NULL;
         psig->return_type = TYPE_STR_VAL;
         psig->accepts_any = false;
+        psig->numeric_args = false;
         char* key = checker_strdup("input");
         table_set(&cs->functions, key, 5, psig);
 
@@ -4153,6 +4358,7 @@ static void seed_persistent_state(Checker* c, CheckerState* state) {
             sig->required_param_count = psig->required_param_count;
             sig->return_type = psig->return_type;
             sig->accepts_any = psig->accepts_any;
+            sig->numeric_args = psig->numeric_args;
             sig->decl_line = 0;
             sig->decl_column = 0;
 
@@ -4266,6 +4472,7 @@ static void harvest_new_definitions(Checker* c, CheckerState* state) {
             psig->required_param_count = sig->required_param_count;
             psig->return_type = clone_type_malloc(&sig->return_type);
             psig->accepts_any = sig->accepts_any;
+            psig->numeric_args = sig->numeric_args;
 
             if (sig->param_count > 0 && sig->param_types != NULL) {
                 psig->param_types = malloc(sizeof(PepperType) * (size_t)sig->param_count);

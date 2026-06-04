@@ -157,7 +157,17 @@ ObjTuple* new_tuple(Value* elements, int count) {
     return tuple;
 }
 
+/* Maximum element count for a single matrix (16M doubles = 128 MB). Guards
+ * against rows*cols overflowing and under-allocating the backing store. */
+#define MATRIX_MAX_ELEMS (16 * 1024 * 1024)
+
 ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
+    /* Validate dimensions in 64-bit before allocating: rows*cols in plain int
+     * can overflow and under-allocate, yielding heap out-of-bounds on access. */
+    if (rows <= 0 || cols <= 0) return NULL;
+    int64_t n = (int64_t)rows * (int64_t)cols;
+    if (n > MATRIX_MAX_ELEMS) return NULL;
+
     ObjMatrix* matrix = ALLOC(ObjMatrix, 1);
     if (matrix == NULL) return NULL;
 
@@ -165,8 +175,9 @@ ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
 
     matrix->rows = rows;
     matrix->cols = cols;
-    matrix->data = ALLOC(double, rows * cols);
-    for (int i = 0; i < rows * cols; i++) {
+    matrix->data = ALLOC(double, (size_t)n);
+    if (matrix->data == NULL) return NULL;
+    for (int64_t i = 0; i < n; i++) {
         matrix->data[i] = fill_value;
     }
 

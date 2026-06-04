@@ -27,6 +27,21 @@ void chunk_write(Chunk* chunk, uint8_t byte, int line, int column) {
 }
 
 int chunk_add_constant(Chunk* chunk, Value value) {
+    /* Deduplicate constants so a function's pool stays small and single-byte
+     * constant operands stay clear of the 256-entry limit. Non-object values are
+     * compared by value; objects (interned strings, functions) by identity, so
+     * repeated names/literals share one slot while distinct functions never
+     * merge. The pool is small in practice, so the linear scan is cheap. */
+    for (int i = 0; i < chunk->constants.count; i++) {
+        Value existing = ARRAY_GET(chunk->constants, Value, i);
+        if (value.type == VAL_OBJ) {
+            if (existing.type == VAL_OBJ && existing.as.obj == value.as.obj) {
+                return i;
+            }
+        } else if (values_equal(existing, value)) {
+            return i;
+        }
+    }
     ARRAY_PUSH(chunk->constants, Value, value);
     return chunk->constants.count - 1;
 }

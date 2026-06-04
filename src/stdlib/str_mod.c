@@ -6,6 +6,10 @@
 #include <string.h>
 #include <errno.h>
 
+/* Maximum length of a string produced by repeat/replace (256 MB). Guards
+ * against int overflow producing an undersized malloc and a NULL dereference. */
+#define STR_MAX_LEN (256 * 1024 * 1024)
+
 /* --- String module native functions --- */
 
 static Value native_trim(VM* vm, int arg_count, Value* args) {
@@ -108,8 +112,18 @@ static Value native_replace(VM* vm, int arg_count, Value* args) {
         return OBJ_VAL(copy_string(haystack->chars, haystack->length));
     }
 
-    int new_len = haystack->length + count * (replacement->length - needle->length);
+    int64_t new_len64 = (int64_t)haystack->length
+                      + (int64_t)count * ((int64_t)replacement->length - needle->length);
+    if (new_len64 < 0 || new_len64 > STR_MAX_LEN) {
+        native_error("replace", "resulting string is too large, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
+    int new_len = (int)new_len64;
     char* buf = (char*)malloc((size_t)new_len + 1);
+    if (buf == NULL) {
+        native_error("replace", "out of memory building string, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
     char* dst = buf;
     p = haystack->chars;
     const char* prev = p;
@@ -140,8 +154,16 @@ static Value native_repeat(VM* vm, int arg_count, Value* args) {
     int64_t count = AS_INT(args[1]);
     if (count <= 0) return OBJ_VAL(copy_string("", 0));
 
-    int new_len = s->length * (int)count;
+    if (s->length > 0 && count > (int64_t)STR_MAX_LEN / s->length) {
+        native_error("repeat", "repeat count is too large, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
+    int new_len = (int)((int64_t)s->length * count);
     char* buf = (char*)malloc((size_t)new_len + 1);
+    if (buf == NULL) {
+        native_error("repeat", "out of memory building string, pup!");
+        return OBJ_VAL(copy_string("", 0));
+    }
     char* dst = buf;
     for (int64_t i = 0; i < count; i++) {
         memcpy(dst, s->chars, (size_t)s->length);

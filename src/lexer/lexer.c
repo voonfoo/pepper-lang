@@ -308,16 +308,36 @@ static Token scan_number(Scanner* s) {
         advance(s);
     }
 
-    /* Check for float: '.' followed by a digit */
+    bool is_float = false;
+
+    /* Fractional part: '.' followed by a digit */
     if (peek(s) == '.' && is_digit(peek_next(s))) {
+        is_float = true;
         advance(s); /* consume '.' */
         while (is_digit(peek(s))) {
             advance(s);
         }
-        return make_token(s, TOKEN_FLOAT_LITERAL);
     }
 
-    return make_token(s, TOKEN_INT_LITERAL);
+    /* Exponent part: e/E [+/-] digits (e.g. 1e10, 1.5e-3, 2E+8) */
+    if (peek(s) == 'e' || peek(s) == 'E') {
+        char after = peek_next(s);
+        if (is_digit(after) || after == '+' || after == '-') {
+            is_float = true;
+            advance(s); /* consume 'e'/'E' */
+            if (peek(s) == '+' || peek(s) == '-') {
+                advance(s);
+            }
+            if (!is_digit(peek(s))) {
+                return error_token(s, "expected digit in float exponent");
+            }
+            while (is_digit(peek(s))) {
+                advance(s);
+            }
+        }
+    }
+
+    return make_token(s, is_float ? TOKEN_FLOAT_LITERAL : TOKEN_INT_LITERAL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -523,6 +543,7 @@ static Token scan_fstring(Scanner* s) {
 static Token scan_token(Lexer* lexer) {
     Scanner* s = &lexer->scanner;
 
+scan_restart:
     skip_whitespace(s);
     s->start = s->current;
 
@@ -550,7 +571,7 @@ static Token scan_token(Lexer* lexer) {
         /* Inside parens/brackets/braces: suppress newlines */
         if (lexer->paren_depth > 0) {
             /* Recurse to get the next real token, skipping this newline */
-            return scan_token(lexer);
+            goto scan_restart;
         }
         return make_token(s, TOKEN_NEWLINE);
     }
@@ -562,7 +583,7 @@ static Token scan_token(Lexer* lexer) {
         s->column = 1;
         s->line_start = s->current;
         if (lexer->paren_depth > 0) {
-            return scan_token(lexer);
+            goto scan_restart;
         }
         return make_token(s, TOKEN_NEWLINE);
     }
@@ -609,11 +630,15 @@ static Token scan_token(Lexer* lexer) {
             return make_token(s, TOKEN_RIGHT_BRACE);
         case ',': return make_token(s, TOKEN_COMMA);
         case ':': return make_token(s, TOKEN_COLON);
-        case '+': return make_token(s, TOKEN_PLUS);
-        case '-': return make_token(s, TOKEN_MINUS);
-        case '*': return make_token(s, TOKEN_STAR);
-        case '/': return make_token(s, TOKEN_SLASH);
-        case '%': return make_token(s, TOKEN_PERCENT);
+        case '+': return make_token(s, match(s, '=') ? TOKEN_PLUS_EQUAL : TOKEN_PLUS);
+        case '-': return make_token(s, match(s, '=') ? TOKEN_MINUS_EQUAL : TOKEN_MINUS);
+        case '*': return make_token(s, match(s, '=') ? TOKEN_STAR_EQUAL : TOKEN_STAR);
+        case '/': return make_token(s, match(s, '=') ? TOKEN_SLASH_EQUAL : TOKEN_SLASH);
+        case '%': return make_token(s, match(s, '=') ? TOKEN_PERCENT_EQUAL : TOKEN_PERCENT);
+        case '&': return make_token(s, match(s, '=') ? TOKEN_AMP_EQUAL : TOKEN_AMP);
+        case '|': return make_token(s, match(s, '=') ? TOKEN_PIPE_EQUAL : TOKEN_PIPE);
+        case '^': return make_token(s, match(s, '=') ? TOKEN_CARET_EQUAL : TOKEN_CARET);
+        case '~': return make_token(s, TOKEN_TILDE);
 
         case '.':
             if (match(s, '.')) return make_token(s, TOKEN_DOT_DOT);
@@ -628,10 +653,16 @@ static Token scan_token(Lexer* lexer) {
             return error_token(s, "unexpected character '!'");
 
         case '<':
+            if (match(s, '<')) {
+                return make_token(s, match(s, '=') ? TOKEN_SHL_EQUAL : TOKEN_SHL);
+            }
             if (match(s, '=')) return make_token(s, TOKEN_LESS_EQUAL);
             return make_token(s, TOKEN_LESS);
 
         case '>':
+            if (match(s, '>')) {
+                return make_token(s, match(s, '=') ? TOKEN_SHR_EQUAL : TOKEN_SHR);
+            }
             if (match(s, '=')) return make_token(s, TOKEN_GREATER_EQUAL);
             return make_token(s, TOKEN_GREATER);
 

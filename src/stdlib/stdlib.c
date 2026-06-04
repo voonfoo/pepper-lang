@@ -37,6 +37,7 @@ void register_all_stdlib(void) {
     register_math_module();
     register_str_module();
     register_io_module();
+    register_os_module();
 }
 
 /* --- Native function: input(prompt) ---

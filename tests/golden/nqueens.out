@@ -1,0 +1,27 @@
+=== 6-Queens Problem ===
+
+Found 4 solutions for N=6
+
+Solution 1:
+  . Q . . . . 
+  . . . Q . . 
+  . . . . . Q 
+  Q . . . . . 
+  . . Q . . . 
+  . . . . Q . 
+
+Solution 2:
+  . . Q . . . 
+  . . . . . Q 
+  . Q . . . . 
+  . . . . Q . 
+  Q . . . . . 
+  . . . Q . . 
+
+Solution 3:
+  . . . Q . . 
+  Q . . . . . 
+  . . . . Q . 
+  . Q . . . . 
+  . . . . . Q 
+  . . Q . . . 

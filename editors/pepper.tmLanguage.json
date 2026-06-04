@@ -1,0 +1,148 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pepper",
+  "scopeName": "source.poodle",
+  "fileTypes": ["poodle"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.poodle",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.poodle",
+          "begin": "\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.interpolated.poodle",
+          "begin": "f\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.poodle", "match": "\\\\." },
+            {
+              "name": "meta.interpolation.poodle",
+              "begin": "\\{",
+              "end": "\\}",
+              "patterns": [
+                { "include": "#numbers" },
+                { "include": "#keywords" },
+                { "include": "#constants" },
+                { "include": "#builtins" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.raw.poodle",
+          "begin": "r\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.double.poodle",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.poodle", "match": "\\\\(n|t|r|0|\\\\|\"|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})" }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.poodle", "match": "\\b0[xX][0-9A-Fa-f]+\\b" },
+        { "name": "constant.numeric.binary.poodle", "match": "\\b0[bB][01]+\\b" },
+        { "name": "constant.numeric.float.poodle", "match": "\\b[0-9]+\\.[0-9]+\\b" },
+        { "name": "constant.numeric.integer.poodle", "match": "\\b[0-9]+\\b" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn|trick)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.poodle" },
+            "2": { "name": "entity.name.function.poodle" }
+          }
+        },
+        {
+          "match": "\\b(breed)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.poodle" },
+            "2": { "name": "entity.name.type.poodle" }
+          }
+        },
+        {
+          "name": "storage.modifier.poodle",
+          "match": "\\b(let|mut|retrieve|from|extends|override)\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.poodle",
+          "match": "\\b(sniff|esniff|else|loop|while|in|dig|bone|fetch|sit|stay)\\b"
+        },
+        {
+          "name": "variable.language.poodle",
+          "match": "\\b(paw|super)\\b"
+        },
+        {
+          "name": "keyword.control.pattern.poodle",
+          "match": "\\b(is|as|when)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.poodle",
+          "match": "\\b(int|float|str|bool|dict|set|matrix)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.poodle",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.poodle",
+          "match": "\\b(bark|input)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.logical.poodle", "match": "\\b(and|or|not)\\b" },
+        { "name": "keyword.operator.comparison.poodle", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.range.poodle", "match": "\\.\\." },
+        { "name": "keyword.operator.arithmetic.poodle", "match": "\\+|-|\\*|/|%" },
+        { "name": "keyword.operator.assignment.poodle", "match": "=" }
+      ]
+    }
+  }
+}

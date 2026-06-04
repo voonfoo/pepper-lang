@@ -7,6 +7,7 @@ on:
     branches: [main, master]
 
 jobs:
+  # Debug build with sanitizers (Linux), warning-clean build everywhere.
   build:
     strategy:
       fail-fast: false
@@ -18,6 +19,8 @@ jobs:
           - os: ubuntu-latest
             compiler: clang
             cc: clang
+          # macOS builds Debug WITHOUT sanitizers: the AppleClang 17 / macOS 15
+          # ASan runtime deadlocks at startup, which would give no test signal.
           - os: macos-latest
             compiler: clang
             cc: clang
@@ -42,9 +45,13 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ninja -y
 
-      - name: Configure CMake (Unix)
-        if: runner.os != 'Windows'
+      - name: Configure CMake (Linux)
+        if: runner.os == 'Linux'
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=${{ matrix.cc }}
+
+      - name: Configure CMake (macOS, sanitizers off)
+        if: runner.os == 'macOS'
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=${{ matrix.cc }} -DPEPPER_ENABLE_SANITIZERS=OFF
 
       - name: Configure CMake (Windows MSVC)
         if: runner.os == 'Windows'
@@ -54,4 +61,67 @@ jobs:
         run: cmake --build build --config Debug
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure -C Debug
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --timeout 120 -C Debug
+
+      - name: Run examples (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          for f in examples/*.poodle; do
+            echo "== $f =="
+            ./build/pepper "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }
+          done
+
+  # Optimized Release build: exercises the -O2 code path and runs the suite +
+  # examples, so optimizer-only bugs and missing test signal are caught.
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    name: release (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure CMake
+        run: cmake -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-release
+
+      - name: Test
+        run: ctest --test-dir build-release --output-on-failure --timeout 120
+
+      - name: Run examples
+        run: |
+          for f in examples/*.poodle; do
+            echo "== $f =="
+            ./build-release/pepper "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }
+          done
+
+  # macOS memory-safety check via Guard Malloc (ASan deadlocks under AppleClang
+  # on macOS 15, so Guard Malloc provides the use-after-free / overrun coverage).
+  memcheck-macos:
+    runs-on: macos-latest
+    name: memcheck (macOS Guard Malloc)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure (Debug, no sanitizers)
+        run: cmake -B build-debug-nosan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DPEPPER_ENABLE_SANITIZERS=OFF
+      - name: Build
+        run: cmake --build build-debug-nosan
+      - name: Guard Malloc memory check
+        run: scripts/memcheck-macos.sh build-debug-nosan

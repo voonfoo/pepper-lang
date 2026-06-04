@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <math.h>
 
 #define MAX_TUPLE_ELEMENTS  256
 #define MAX_IMPORT_NAMES    256
@@ -144,6 +145,22 @@ static bool int_mul_overflow(int64_t a, int64_t b) {
     }
 }
 
+/* Validate user-supplied matrix dimensions before constructing. Ensures each
+ * dimension is positive and fits in an int so the downstream cast is safe; the
+ * total element-count cap is enforced inside new_matrix (which returns NULL). */
+static bool check_matrix_dims(VM* vm, int64_t rows, int64_t cols) {
+    if (rows <= 0 || cols <= 0) {
+        runtime_error(vm, "Ruh-roh! Matrix dimensions must be positive, got %lldx%lld, pup!",
+                      (long long)rows, (long long)cols);
+        return false;
+    }
+    if (rows > INT32_MAX || cols > INT32_MAX) {
+        runtime_error(vm, "Ruh-roh! Matrix dimensions are too big for this pup to handle, pup!");
+        return false;
+    }
+    return true;
+}
+
 /* --- Stack overflow reporting --- */
 
 static void runtime_error_overflow(VM* vm) {
@@ -265,9 +282,69 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
+    /* find(sub) -> int: codepoint index of the first occurrence, or -1 */
+    if (method_name->length == 4 && memcmp(method_name->chars, "find", 4) == 0) {
+        CHECK_ARGS(vm, "find", arg_count, 1);
+        Value sub_val = peek(vm, 0);
+        if (!IS_STRING(sub_val)) {
+            runtime_error(vm, "find() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* sub = AS_STRING(sub_val);
+        int64_t result = -1;
+        if (sub->length == 0) {
+            result = 0;  /* empty needle matches at the start */
+        } else if (sub->length <= str->length) {
+            /* Length-aware byte search (strstr would stop at an embedded NUL). */
+            for (int i = 0; i + sub->length <= str->length; i++) {
+                if (memcmp(str->chars + i, sub->chars, (size_t)sub->length) == 0) {
+                    result = utf8_codepoint_count(str->chars, i);
+                    break;
+                }
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(result));
+        return INTERPRET_OK;
+    }
+
     runtime_error(vm, "String has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
+}
+
+/* Ascending comparator for array sort(). Elements of a typed array are
+ * homogeneous; handles int, float, bool, and str (lexicographic by bytes). */
+static int compare_values_asc(const void* pa, const void* pb) {
+    Value a = *(const Value*)pa;
+    Value b = *(const Value*)pb;
+    if (IS_INT(a) && IS_INT(b)) {
+        int64_t x = AS_INT(a), y = AS_INT(b);
+        return (x > y) - (x < y);
+    }
+    if (IS_FLOAT(a) && IS_FLOAT(b)) {
+        double x = AS_FLOAT(a), y = AS_FLOAT(b);
+        /* Total order that keeps qsort's strict-weak-ordering contract even with
+         * NaN (a plain (x>y)-(x<y) returns 0 for any NaN pair, which is not
+         * transitive and is undefined behavior for qsort). NaN sorts last. */
+        if (isnan(x) || isnan(y)) {
+            if (isnan(x) && isnan(y)) return 0;
+            return isnan(x) ? 1 : -1;
+        }
+        return (x > y) - (x < y);
+    }
+    if (IS_BOOL(a) && IS_BOOL(b)) {
+        return (int)AS_BOOL(a) - (int)AS_BOOL(b);
+    }
+    if (IS_STRING(a) && IS_STRING(b)) {
+        ObjString* sa = AS_STRING(a);
+        ObjString* sb = AS_STRING(b);
+        int n = sa->length < sb->length ? sa->length : sb->length;
+        int cmp = memcmp(sa->chars, sb->chars, (size_t)n);
+        if (cmp != 0) return cmp;
+        return (sa->length > sb->length) - (sa->length < sb->length);
+    }
+    return 0;
 }
 
 /* --- Array method dispatch --- */
@@ -350,6 +427,119 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         }
         /* Return the array itself — receiver is already on the stack */
         vm->stack_top[-1] = OBJ_VAL(arr);
+        return INTERPRET_OK;
+    }
+
+    /* sort() -> sorts the array in place (ascending), returns the array */
+    if (method_name->length == 4 && memcmp(method_name->chars, "sort", 4) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "sort() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n > 1) {
+            Value first = ARRAY_GET(arr->elements, Value, 0);
+            if (!IS_INT(first) && !IS_FLOAT(first) && !IS_BOOL(first) && !IS_STRING(first)) {
+                runtime_error(vm, "Ruh-roh! sort() only works on arrays of int, float, str, or bool, pup!");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            qsort(arr->elements.data, (size_t)n, sizeof(Value), compare_values_asc);
+        }
+        /* receiver (the array) stays on top of the stack */
+        return INTERPRET_OK;
+    }
+
+    /* reverse() -> reverses the array in place, returns the array */
+    if (method_name->length == 7 && memcmp(method_name->chars, "reverse", 7) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "reverse() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        for (int i = 0; i < n / 2; i++) {
+            Value* lo = (Value*)dynarray_get(&arr->elements, i);
+            Value* hi = (Value*)dynarray_get(&arr->elements, n - 1 - i);
+            Value tmp = *lo;
+            *lo = *hi;
+            *hi = tmp;
+        }
+        return INTERPRET_OK;
+    }
+
+    /* sum() -> int|float: sum of a numeric array (0 if empty) */
+    if (method_name->length == 3 && memcmp(method_name->chars, "sum", 3) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "sum() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n == 0) { vm->stack_top[-1] = INT_VAL(0); return INTERPRET_OK; }
+        Value first = ARRAY_GET(arr->elements, Value, 0);
+        if (IS_INT(first)) {
+            int64_t total = 0;
+            for (int i = 0; i < n; i++) {
+                Value e = ARRAY_GET(arr->elements, Value, i);
+                if (!IS_INT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                if (int_add_overflow(total, AS_INT(e))) { runtime_error(vm, "Ruh-roh! That sum is too big for this pup, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                total += AS_INT(e);
+            }
+            vm->stack_top[-1] = INT_VAL(total);
+            return INTERPRET_OK;
+        }
+        if (IS_FLOAT(first)) {
+            double total = 0.0;
+            for (int i = 0; i < n; i++) {
+                Value e = ARRAY_GET(arr->elements, Value, i);
+                if (!IS_FLOAT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                total += AS_FLOAT(e);
+            }
+            vm->stack_top[-1] = FLOAT_VAL(total);
+            return INTERPRET_OK;
+        }
+        runtime_error(vm, "Ruh-roh! sum() needs an array of int or float, pup!");
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* index_of(val) -> int: index of the first element equal to val, or -1 */
+    if (method_name->length == 8 && memcmp(method_name->chars, "index_of", 8) == 0) {
+        CHECK_ARGS(vm, "index_of", arg_count, 1);
+        Value target = peek(vm, 0);
+        int64_t result = -1;
+        for (int i = 0; i < arr->elements.count; i++) {
+            if (values_equal(ARRAY_GET(arr->elements, Value, i), target)) {
+                result = i;
+                break;
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(result));
+        return INTERPRET_OK;
+    }
+
+    /* min() / max() -> element: smallest/largest of a non-empty comparable array */
+    if (method_name->length == 3 &&
+        (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {
+        bool want_min = (method_name->chars[1] == 'i');
+        if (arg_count != 0) {
+            runtime_error(vm, "min()/max() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n == 0) {
+            runtime_error(vm, "Ruh-roh! min()/max() needs a non-empty array, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value best = ARRAY_GET(arr->elements, Value, 0);
+        if (!IS_INT(best) && !IS_FLOAT(best) && !IS_STRING(best)) {
+            runtime_error(vm, "Ruh-roh! min()/max() needs an array of int, float, or str, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        for (int i = 1; i < n; i++) {
+            Value e = ARRAY_GET(arr->elements, Value, i);
+            int cmp = compare_values_asc(&e, &best);
+            if ((want_min && cmp < 0) || (!want_min && cmp > 0)) best = e;
+        }
+        vm->stack_top[-1] = best;
         return INTERPRET_OK;
     }
 
@@ -1092,6 +1282,12 @@ static void* dispatch_table[] = {
     [OP_DIVIDE]         = &&op_OP_DIVIDE,
     [OP_MODULO]         = &&op_OP_MODULO,
     [OP_NEGATE]         = &&op_OP_NEGATE,
+    [OP_BIT_AND]        = &&op_OP_BIT_AND,
+    [OP_BIT_OR]         = &&op_OP_BIT_OR,
+    [OP_BIT_XOR]        = &&op_OP_BIT_XOR,
+    [OP_BIT_NOT]        = &&op_OP_BIT_NOT,
+    [OP_SHL]            = &&op_OP_SHL,
+    [OP_SHR]            = &&op_OP_SHR,
     [OP_EQUAL]          = &&op_OP_EQUAL,
     [OP_NOT_EQUAL]      = &&op_OP_NOT_EQUAL,
     [OP_LESS]           = &&op_OP_LESS,
@@ -1310,6 +1506,10 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
+                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     PUSH(INT_VAL(AS_INT(a) / AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (AS_FLOAT(b) == 0.0) {
@@ -1330,6 +1530,10 @@ static void* dispatch_table[] = {
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
+                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(AS_INT(a) % AS_INT(b)));
@@ -1354,6 +1558,83 @@ static void* dispatch_table[] = {
                     runtime_error(vm, "Ruh-roh! Can't negate that type, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_AND): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '&' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) & AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_OR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '|' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) | AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_XOR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '^' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) ^ AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_NOT): {
+                Value a = POP();
+                if (!IS_INT(a)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '~' needs a whole number, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(~AS_INT(a)));
+                DISPATCH();
+            }
+
+            CASE(OP_SHL): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Shift '<<' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                int64_t shift = AS_INT(b);
+                if (shift < 0 || shift >= 64) {
+                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Compute in unsigned to keep the shift well-defined. */
+                PUSH(INT_VAL((int64_t)((uint64_t)AS_INT(a) << shift)));
+                DISPATCH();
+            }
+
+            CASE(OP_SHR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Shift '>>' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                int64_t shift = AS_INT(b);
+                if (shift < 0 || shift >= 64) {
+                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Arithmetic right shift (sign-preserving) for signed ints. */
+                PUSH(INT_VAL(AS_INT(a) >> shift));
                 DISPATCH();
             }
 
@@ -2306,6 +2587,10 @@ static void* dispatch_table[] = {
                     int total = lit_rows * lit_cols;
 
                     ObjMatrix* matrix = new_matrix(lit_rows, lit_cols, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
 
                     /* Values are on stack in row-major order: first element deepest */
                     for (int i = total - 1; i >= 0; i--) {
@@ -2328,12 +2613,15 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix.identity() argument must be an integer, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    int n = (int)AS_INT(n_val);
-                    if (n <= 0) {
-                        runtime_error(vm, "Ruh-roh! Matrix.identity() size must be positive, got %d, pup!", n);
+                    if (!check_matrix_dims(vm, AS_INT(n_val), AS_INT(n_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    int n = (int)AS_INT(n_val);
                     ObjMatrix* matrix = new_matrix(n, n, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     for (int i = 0; i < n; i++) {
                         matrix->data[i * n + i] = 1.0;
                     }
@@ -2349,13 +2637,16 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix.zeros() arguments must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    int zrows = (int)AS_INT(rows_val);
-                    int zcols = (int)AS_INT(cols_val);
-                    if (zrows <= 0 || zcols <= 0) {
-                        runtime_error(vm, "Ruh-roh! Matrix.zeros() dimensions must be positive, got %dx%d, pup!", zrows, zcols);
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    int zrows = (int)AS_INT(rows_val);
+                    int zcols = (int)AS_INT(cols_val);
                     ObjMatrix* matrix = new_matrix(zrows, zcols, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     PUSH(OBJ_VAL(matrix));
                     DISPATCH();
                 }
@@ -2370,6 +2661,9 @@ static void* dispatch_table[] = {
                     Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     rows = (int)AS_INT(rows_val);
@@ -2387,6 +2681,9 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     rows = (int)AS_INT(rows_val);
                     cols = (int)AS_INT(cols_val);
                 } else {
@@ -2400,6 +2697,10 @@ static void* dispatch_table[] = {
                 }
 
                 ObjMatrix* matrix = new_matrix(rows, cols, fill);
+                if (matrix == NULL) {
+                    runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
                 PUSH(OBJ_VAL(matrix));
                 DISPATCH();
             }
@@ -2477,6 +2778,10 @@ static void* dispatch_table[] = {
             CASE(OP_FOR_INT_STEP): {
                 uint8_t var_slot = READ_BYTE();
                 uint16_t offset = READ_SHORT();
+                if (frame->slots[var_slot].as.integer == INT64_MAX) {
+                    runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
                 frame->slots[var_slot].as.integer++;
                 frame->ip -= offset;
                 DISPATCH();
