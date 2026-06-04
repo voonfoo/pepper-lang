@@ -388,6 +388,41 @@ void test_array_min_max(void) {
     TEST_ASSERT_EQUAL_STRING("1\n8\n", captured_output);
 }
 
+/* ========== Edge cases ========== */
+
+/* Bitwise grouping with explicit parens overrides the default precedence. */
+void test_bitwise_paren_precedence(void) {
+    InterpretResult r = run_program("bark((12 | 3) & 6)\n");  /* (15) & 6 = 6 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("6\n", captured_output);
+}
+
+/* A negative shift amount is rejected at runtime, not undefined behavior. */
+void test_negative_shift_runtime_error(void) {
+    InterpretResult r = run_program("bark(1 << (0 - 1))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+/* find("") returns 0 (empty needle matches at the start). */
+void test_string_find_empty_needle(void) {
+    InterpretResult r = run_program("bark(\"abc\".find(\"\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+/* sort() and reverse() on an empty array do not crash. */
+void test_array_sort_reverse_empty(void) {
+    InterpretResult r = run_program("mut a: [int] = []\na.sort()\na.reverse()\nbark(a.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+/* min()/max() on an empty array is a clean runtime error, not a crash. */
+void test_array_min_empty_runtime_error(void) {
+    InterpretResult r = run_program("let a: [int] = []\nbark(a.min())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -438,6 +473,13 @@ int main(void) {
     RUN_TEST(test_string_find);
     RUN_TEST(test_array_sum);
     RUN_TEST(test_array_min_max);
+
+    /* Edge cases */
+    RUN_TEST(test_bitwise_paren_precedence);
+    RUN_TEST(test_negative_shift_runtime_error);
+    RUN_TEST(test_string_find_empty_needle);
+    RUN_TEST(test_array_sort_reverse_empty);
+    RUN_TEST(test_array_min_empty_runtime_error);
 
     return UNITY_END();
 }
