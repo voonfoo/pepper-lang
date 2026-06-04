@@ -851,6 +851,16 @@ static bool all_paths_return(ASTNode* node) {
             return all_paths_return(node->if_stmt.else_block);
         }
 
+        case NODE_DIG: {
+            /* A dig/bone returns on all paths if every bone arm body returns and
+             * the (mandatory) else body returns. */
+            if (node->dig_stmt.else_body == NULL) return false;
+            for (int i = 0; i < node->dig_stmt.bone_count; i++) {
+                if (!all_paths_return(node->dig_stmt.bone_bodies[i])) return false;
+            }
+            return all_paths_return(node->dig_stmt.else_body);
+        }
+
         case NODE_EXPRESSION_STMT:
             return all_paths_return(node->expr_stmt.expr);
 

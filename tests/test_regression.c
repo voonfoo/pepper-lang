@@ -467,17 +467,16 @@ void test_matrix_ops(void) {
 }
 
 void test_dig_bone_match(void) {
+    /* dig/bone as the sole return: recognized as returning on all paths. */
     InterpretResult r = run_program(
         "fn classify(n: int): str:\n"
-        "    mut result: str = \"big\"\n"
         "    dig n:\n"
         "        bone 0:\n"
-        "            result = \"zero\"\n"
+        "            fetch \"zero\"\n"
         "        bone 1, 2, 3:\n"
-        "            result = \"small\"\n"
+        "            fetch \"small\"\n"
         "        else:\n"
-        "            result = \"big\"\n"
-        "    fetch result\n"
+        "            fetch \"big\"\n"
         "bark(classify(0))\n"
         "bark(classify(2))\n"
         "bark(classify(99))\n");
