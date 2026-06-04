@@ -110,6 +110,15 @@ typedef enum {
     /* Specialized fast-path opcodes */
     OP_LENGTH,          /* Pop receiver, push length as int. Works for array/string/dict/set/tuple. */
     OP_ARRAY_PUSH,      /* Stack: [array, value] -> [array]. Append value, leave array. */
+
+    /* result[T] / maybe[T] error handling */
+    OP_RESULT_NEW,      /* Build result: [opcode][tag] -- tag 0=good (pop payload), 1=bad (pop str). */
+    OP_MAYBE_NEW,       /* Build maybe: [opcode][tag] -- tag 0=something (pop payload), 1=nothing. */
+    OP_SNAG,            /* Pop result; if good, push payload; if bad, return it to caller (like OP_RETURN). */
+    OP_OR_ELSE,         /* [opcode][hi][lo] -- maybe or-else default. If something: unwrap + jump over default; else drop, fall through. */
+    OP_RESULT_CHECK,    /* [opcode][tag] -- pop result, push bool (tag 0: is good; tag 1: is bad). */
+    OP_MAYBE_CHECK,     /* [opcode][tag] -- pop maybe, push bool (tag 0: is something; tag 1: is nothing). */
+    OP_UNWRAP_VARIANT,  /* Pop variant, push its payload. */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

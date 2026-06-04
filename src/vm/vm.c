@@ -1333,6 +1333,13 @@ static void* dispatch_table[] = {
     [OP_FOR_INT_STEP]   = &&op_OP_FOR_INT_STEP,
     [OP_LENGTH]         = &&op_OP_LENGTH,
     [OP_ARRAY_PUSH]     = &&op_OP_ARRAY_PUSH,
+    [OP_RESULT_NEW]     = &&op_OP_RESULT_NEW,
+    [OP_MAYBE_NEW]      = &&op_OP_MAYBE_NEW,
+    [OP_SNAG]           = &&op_OP_SNAG,
+    [OP_OR_ELSE]        = &&op_OP_OR_ELSE,
+    [OP_RESULT_CHECK]   = &&op_OP_RESULT_CHECK,
+    [OP_MAYBE_CHECK]    = &&op_OP_MAYBE_CHECK,
+    [OP_UNWRAP_VARIANT] = &&op_OP_UNWRAP_VARIANT,
 };
 #define DISPATCH()  goto *dispatch_table[*frame->ip++]
 #define CASE(op)    op_##op
@@ -2819,6 +2826,96 @@ static void* dispatch_table[] = {
                 ObjArray* arr = AS_ARRAY(receiver);
                 ARRAY_PUSH(arr->elements, Value, val);
                 vm->stack_top--;  /* pop value, leave array on stack */
+                DISPATCH();
+            }
+
+            CASE(OP_RESULT_NEW): {
+                uint8_t tag = READ_BYTE();
+                Value payload = POP();
+                if (tag == 0) {
+                    /* good(payload): new_result_ok retains the borrowed payload. */
+                    PUSH(OBJ_VAL(new_result_ok(payload)));
+                } else {
+                    /* bad(msg): payload is a str. Co-own the borrowed string so
+                     * the variant's payload reference is balanced (mirrors the
+                     * good path's internal retain). */
+                    obj_retain(AS_OBJ(payload));
+                    PUSH(OBJ_VAL(new_result_err(AS_STRING(payload))));
+                }
+                DISPATCH();
+            }
+
+            CASE(OP_MAYBE_NEW): {
+                uint8_t tag = READ_BYTE();
+                if (tag == 0) {
+                    /* something(payload) */
+                    Value payload = POP();
+                    PUSH(OBJ_VAL(new_maybe_something(payload)));
+                } else {
+                    /* nothing */
+                    PUSH(OBJ_VAL(new_maybe_nothing()));
+                }
+                DISPATCH();
+            }
+
+            CASE(OP_SNAG): {
+                Value top = PEEK(0);
+                /* top is a result[T]. If good, unwrap the payload in place and
+                 * continue. If bad, propagate by returning the variant to the
+                 * caller — reusing the OP_RETURN machinery exactly. */
+                if (AS_VARIANT(top)->flag) {
+                    vm->stack_top[-1] = AS_VARIANT(top)->payload;
+                    DISPATCH();
+                }
+                Value result = POP();
+                close_upvalues(vm, frame->slots);
+                vm->frame_count--;
+                if (vm->frame_count == 0) {
+                    /* snag at top level (checker forbids, but stay safe) */
+                    vm->last_result = result;
+                    vm->has_last_result = true;
+                    return INTERPRET_OK;
+                }
+                vm->stack_top = frame->slots;
+                PUSH(result);
+                frame = &vm->frames[vm->frame_count - 1];
+                DISPATCH();
+            }
+
+            CASE(OP_OR_ELSE): {
+                uint16_t offset = READ_SHORT();
+                Value top = PEEK(0);
+                /* top is a maybe[T]. If something, unwrap in place and jump over
+                 * the default expression; if nothing, drop it and fall through to
+                 * evaluate the default. */
+                if (AS_VARIANT(top)->flag) {
+                    vm->stack_top[-1] = AS_VARIANT(top)->payload;
+                    frame->ip += offset;
+                } else {
+                    DROP();
+                }
+                DISPATCH();
+            }
+
+            CASE(OP_RESULT_CHECK): {
+                uint8_t tag = READ_BYTE();
+                Value v = POP();
+                bool want_ok = (tag == 0);
+                PUSH(BOOL_VAL(IS_RESULT(v) && (AS_VARIANT(v)->flag == want_ok)));
+                DISPATCH();
+            }
+
+            CASE(OP_MAYBE_CHECK): {
+                uint8_t tag = READ_BYTE();
+                Value v = POP();
+                bool want_some = (tag == 0);
+                PUSH(BOOL_VAL(IS_MAYBE(v) && (AS_VARIANT(v)->flag == want_some)));
+                DISPATCH();
+            }
+
+            CASE(OP_UNWRAP_VARIANT): {
+                Value v = POP();
+                PUSH(AS_VARIANT(v)->payload);
                 DISPATCH();
             }
 

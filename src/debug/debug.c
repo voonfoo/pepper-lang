@@ -253,6 +253,20 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_LENGTH", offset);
         case OP_ARRAY_PUSH:
             return simple_instruction("OP_ARRAY_PUSH", offset);
+        case OP_RESULT_NEW:
+            return byte_instruction("OP_RESULT_NEW", chunk, offset);
+        case OP_MAYBE_NEW:
+            return byte_instruction("OP_MAYBE_NEW", chunk, offset);
+        case OP_SNAG:
+            return simple_instruction("OP_SNAG", offset);
+        case OP_OR_ELSE:
+            return jump_instruction("OP_OR_ELSE", 1, chunk, offset);
+        case OP_RESULT_CHECK:
+            return byte_instruction("OP_RESULT_CHECK", chunk, offset);
+        case OP_MAYBE_CHECK:
+            return byte_instruction("OP_MAYBE_CHECK", chunk, offset);
+        case OP_UNWRAP_VARIANT:
+            return simple_instruction("OP_UNWRAP_VARIANT", offset);
         default:
             fprintf(stderr, "Unknown opcode %d\n", instruction);
             return offset + 1;
