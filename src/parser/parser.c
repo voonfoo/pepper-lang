@@ -1160,8 +1160,11 @@ static ASTNode* parse_expression_statement(Parser* p) {
     }
 
     /* Compound assignment: `lhs op= rhs` desugars to `lhs = lhs op rhs`.
-     * The lhs is evaluated twice (read and write); for ordinary targets this
-     * has no observable difference. */
+     * The lhs is evaluated twice (once to read, once to write). For a plain
+     * variable this is invisible, but for an index or member target with a
+     * side-effecting sub-expression the two evaluations can differ (e.g.
+     * `a[next()] += 1` calls next() twice), and `dict[k] op= v` raises a
+     * runtime error if `k` is absent (the read happens first). */
     TokenType base_op = compound_assign_base_op(p->current.type);
     if (base_op != TOKEN_EOF) {
         advance(p); /* consume the compound-assignment operator */

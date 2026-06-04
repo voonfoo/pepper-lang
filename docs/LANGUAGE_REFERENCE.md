@@ -462,6 +462,12 @@ msg += ", world"
 The forms are `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
 They work on variables, array/dict elements (`arr[i] += 1`), and breed fields.
 
+> Because `x op= e` expands to `x = x op e`, the target is evaluated twice. For
+> a plain variable this is invisible, but an index target with a side-effecting
+> subscript (e.g. `a[next()] += 1`) evaluates the subscript twice, and
+> `d[k] += v` requires the key `k` to already exist (it is read before being
+> written).
+
 Fields of breed instances can also be assigned directly:
 
 ```poodle
