@@ -1108,11 +1108,14 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 |------|--------|-----------|---------|
 | `str` | `length` | `s.length()` | `int` |
 | `str` | `contains` | `s.contains(substr)` | `bool` |
+| `str` | `find` | `s.find(substr)` | `int` (code-point index, or -1) |
 | `str` | `slice` | `s.slice(start, end)` | `str` |
 | `str` | `split` | `s.split(delim)` | `[str]` |
 | `[T]` | `length` | `arr.length()` | `int` |
 | `[T]` | `push` | `arr.push(val)` | (void) |
 | `[T]` | `pop` | `arr.pop()` | `T` |
+| `[T]` | `sort` | `arr.sort()` | `[T]` (in place, ascending) |
+| `[T]` | `reverse` | `arr.reverse()` | `[T]` (in place) |
 | `[T]` | `join` | `arr.join(delim)` | `str` |
 | `[T]` | `elements` | `arr.elements()` | `[T]` |
 | `dict[K,V]` | `has` | `d.has(key)` | `bool` |
