@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <math.h>
 
 #define MAX_TUPLE_ELEMENTS  256
 #define MAX_IMPORT_NAMES    256
@@ -293,11 +294,13 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         int64_t result = -1;
         if (sub->length == 0) {
             result = 0;  /* empty needle matches at the start */
-        } else {
-            const char* found = strstr(str->chars, sub->chars);
-            if (found != NULL) {
-                int byte_off = (int)(found - str->chars);
-                result = utf8_codepoint_count(str->chars, byte_off);
+        } else if (sub->length <= str->length) {
+            /* Length-aware byte search (strstr would stop at an embedded NUL). */
+            for (int i = 0; i + sub->length <= str->length; i++) {
+                if (memcmp(str->chars + i, sub->chars, (size_t)sub->length) == 0) {
+                    result = utf8_codepoint_count(str->chars, i);
+                    break;
+                }
             }
         }
         vm->stack_top -= arg_count + 1;
@@ -321,6 +324,13 @@ static int compare_values_asc(const void* pa, const void* pb) {
     }
     if (IS_FLOAT(a) && IS_FLOAT(b)) {
         double x = AS_FLOAT(a), y = AS_FLOAT(b);
+        /* Total order that keeps qsort's strict-weak-ordering contract even with
+         * NaN (a plain (x>y)-(x<y) returns 0 for any NaN pair, which is not
+         * transitive and is undefined behavior for qsort). NaN sorts last. */
+        if (isnan(x) || isnan(y)) {
+            if (isnan(x) && isnan(y)) return 0;
+            return isnan(x) ? 1 : -1;
+        }
         return (x > y) - (x < y);
     }
     if (IS_BOOL(a) && IS_BOOL(b)) {

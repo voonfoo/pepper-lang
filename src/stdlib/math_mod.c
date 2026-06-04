@@ -13,6 +13,18 @@ static bool to_double(Value v, double* out) {
     return false;
 }
 
+/* Convert a double to int64, guarding NaN / infinity / out-of-range values
+ * (casting those to int64_t is undefined behavior). Raises a native error and
+ * returns false on failure. 2^63 = 9223372036854775808.0 is one past INT64_MAX. */
+static bool checked_to_int64(double x, const char* fn, int64_t* out) {
+    if (isnan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
+        native_error(fn, "value is out of integer range, pup!");
+        return false;
+    }
+    *out = (int64_t)x;
+    return true;
+}
+
 /* --- Math module native functions --- */
 
 static Value native_abs(VM* vm, int arg_count, Value* args) {
@@ -87,7 +99,9 @@ static Value native_floor(VM* vm, int arg_count, Value* args) {
         native_error("floor", "expected a number, pup!");
         return INT_VAL(0);
     }
-    return INT_VAL((int64_t)floor(x));
+    int64_t r;
+    if (!checked_to_int64(floor(x), "floor", &r)) return INT_VAL(0);
+    return INT_VAL(r);
 }
 
 static Value native_ceil(VM* vm, int arg_count, Value* args) {
@@ -97,7 +111,9 @@ static Value native_ceil(VM* vm, int arg_count, Value* args) {
         native_error("ceil", "expected a number, pup!");
         return INT_VAL(0);
     }
-    return INT_VAL((int64_t)ceil(x));
+    int64_t r;
+    if (!checked_to_int64(ceil(x), "ceil", &r)) return INT_VAL(0);
+    return INT_VAL(r);
 }
 
 static Value native_sin(VM* vm, int arg_count, Value* args) {
@@ -162,7 +178,9 @@ static Value native_round(VM* vm, int arg_count, Value* args) {
         native_error("round", "expected a number, pup!");
         return INT_VAL(0);
     }
-    return INT_VAL((int64_t)round(x));
+    int64_t r;
+    if (!checked_to_int64(round(x), "round", &r)) return INT_VAL(0);
+    return INT_VAL(r);
 }
 
 static Value native_sign(VM* vm, int arg_count, Value* args) {

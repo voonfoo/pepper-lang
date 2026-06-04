@@ -328,6 +328,9 @@ static Token scan_number(Scanner* s) {
             if (peek(s) == '+' || peek(s) == '-') {
                 advance(s);
             }
+            if (!is_digit(peek(s))) {
+                return error_token(s, "expected digit in float exponent");
+            }
             while (is_digit(peek(s))) {
                 advance(s);
             }

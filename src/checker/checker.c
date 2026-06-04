@@ -1432,6 +1432,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 type_error(c, node, "sort() takes no arguments, pup!");
                 return TYPE_ERROR_VAL;
             }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek != TYPE_INT && ek != TYPE_FLOAT && ek != TYPE_STR &&
+                    ek != TYPE_BOOL && ek != TYPE_ERROR) {
+                    type_error(c, node, "sort() needs an array of int, float, str, or bool, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
             return recv_type;  /* sorts in place ascending, returns the array */
         }
         if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
@@ -2358,15 +2366,28 @@ static PepperType check_call(Checker* c, ASTNode* node) {
     /* For numeric math builtins: accept int OR float arguments (the natives
      * convert via to_double), but reject non-numeric args like strings. */
     if (sig->numeric_args) {
+        bool any_float = false;
         for (int i = 0; i < node->call.arg_count; i++) {
             PepperType arg_type = check_node(c, node->call.args[i], NULL);
             if (arg_type.kind == TYPE_ERROR) continue; /* poison: suppress */
-            if (arg_type.kind != TYPE_INT && arg_type.kind != TYPE_FLOAT) {
+            if (arg_type.kind == TYPE_FLOAT) any_float = true;
+            else if (arg_type.kind != TYPE_INT) {
                 type_error(c, node->call.args[i],
                            "argument %d of '%.*s': expected a number, got %s",
                            i + 1, fn_name_len, fn_name, type_name_full(&arg_type));
             }
         }
+        /* abs/min/max/clamp return the same numeric type as their arguments
+         * (int for int args, float when any argument is float). The other math
+         * builtins (floor/ceil round to int; sqrt/sin/... are always float)
+         * keep their fixed declared return type. This branch only runs for math
+         * builtins, so the name check is unambiguous. */
+        bool poly = (fn_name_len == 3 &&
+                     (memcmp(fn_name, "abs", 3) == 0 ||
+                      memcmp(fn_name, "min", 3) == 0 ||
+                      memcmp(fn_name, "max", 3) == 0)) ||
+                    (fn_name_len == 5 && memcmp(fn_name, "clamp", 5) == 0);
+        if (poly) return any_float ? TYPE_FLOAT_VAL : TYPE_INT_VAL;
         return sig->return_type;
     }
 

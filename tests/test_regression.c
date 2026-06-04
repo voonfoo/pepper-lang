@@ -423,6 +423,83 @@ void test_array_min_empty_runtime_error(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
 }
 
+/* ========== Core language coverage (script mode) ========== */
+
+void test_dict_ops(void) {
+    InterpretResult r = run_program(
+        "mut d: dict[str, int] = {}\n"
+        "d[\"a\"] = 1\n"
+        "d[\"b\"] = 2\n"
+        "bark(d.get(\"a\", 0) + d.get(\"b\", 0))\n"
+        "bark(d.has(\"a\"))\n"
+        "bark(d.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\ntrue\n2\n", captured_output);
+}
+
+void test_set_ops(void) {
+    InterpretResult r = run_program(
+        "mut s: set[int] = {1, 2, 3}\n"
+        "s.add(2)\n"
+        "s.add(4)\n"
+        "bark(s.length())\n"
+        "bark(s.has(4))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("4\ntrue\n", captured_output);
+}
+
+void test_tuple_length(void) {
+    InterpretResult r = run_program(
+        "let t: (int, str, bool) = (7, \"hi\", true)\n"
+        "bark(t.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_matrix_ops(void) {
+    InterpretResult r = run_program(
+        "mut m: matrix = [[1, 2], [3, 4]]\n"
+        "bark(m.get(1, 0))\n"
+        "let mt: matrix = m.transpose()\n"
+        "bark(mt.get(0, 1))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3.0\n3.0\n", captured_output);
+}
+
+void test_dig_bone_match(void) {
+    InterpretResult r = run_program(
+        "fn classify(n: int): str:\n"
+        "    mut result: str = \"big\"\n"
+        "    dig n:\n"
+        "        bone 0:\n"
+        "            result = \"zero\"\n"
+        "        bone 1, 2, 3:\n"
+        "            result = \"small\"\n"
+        "        else:\n"
+        "            result = \"big\"\n"
+        "    fetch result\n"
+        "bark(classify(0))\n"
+        "bark(classify(2))\n"
+        "bark(classify(99))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("zero\nsmall\nbig\n", captured_output);
+}
+
+void test_closure_capture(void) {
+    InterpretResult r = run_program(
+        "fn counter(): int:\n"
+        "    mut c: int = 0\n"
+        "    fn inc(): int:\n"
+        "        c = c + 1\n"
+        "        fetch c\n"
+        "    let x: int = inc()\n"
+        "    let y: int = inc()\n"
+        "    fetch x + y\n"
+        "bark(counter())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
