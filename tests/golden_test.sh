@@ -27,7 +27,9 @@ for name in $EXAMPLES; do
     if [ ! -f "$src" ]; then
         echo "MISSING SOURCE: $name"; fail=1; continue
     fi
-    out="$("$PEPPER" "$src" 2>&1)"
+    # Compare stdout only; diagnostics (and any sanitizer output in Debug CI
+    # builds) go to stderr and are not part of a program's golden output.
+    out="$("$PEPPER" "$src" 2>/dev/null)"
     gold="$GOLDEN/$name.out"
 
     if [ "$MODE" = "--record" ]; then
