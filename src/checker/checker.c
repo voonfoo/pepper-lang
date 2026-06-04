@@ -3763,7 +3763,7 @@ static const char* io_names[] = {
     "read_file", "write_file", "open", "read", "write", "close", "read_line", NULL
 };
 static const char* os_names[] = {
-    "args", "getenv", "exit", NULL
+    "args", "getenv", "exit", "clock", NULL
 };
 
 /* ---------- Stdlib type signature tables (for REPL mode) ---------- */
@@ -3839,9 +3839,10 @@ static const StdlibTypeSig io_sigs[] = {
  * express, so it is intentionally omitted here and left poison-typed (it still
  * runs and its member name is validated via os_names). */
 static const StdlibTypeSig os_sigs[] = {
-    {"getenv", 1, {TYPE_STR}, TYPE_STR,  false},
-    {"exit",   1, {TYPE_INT}, TYPE_VOID, false},
-    {NULL,     0, {0},        0,         false}
+    {"getenv", 1, {TYPE_STR}, TYPE_STR,   false},
+    {"exit",   1, {TYPE_INT}, TYPE_VOID,  false},
+    {"clock",  0, {0},        TYPE_FLOAT, false},
+    {NULL,     0, {0},        0,          false}
 };
 
 /* Look up the stdlib signature table for a module. Returns NULL if unknown. */

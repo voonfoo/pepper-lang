@@ -2,6 +2,7 @@
 #include "vm/object.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* --- OS module native functions --- */
 
@@ -46,12 +47,24 @@ static Value native_os_exit(VM* vm, int arg_count, Value* args) {
     return INT_VAL(0); /* unreachable */
 }
 
+/* clock() -> float : wall-clock time in seconds (with sub-second fraction),
+ * suitable for timing/benchmarking by differencing two readings. */
+static Value native_clock(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count; (void)args;
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) == 0) {
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+}
+
 /* --- OS module entries --- */
 
 static NativeEntry os_entries[] = {
     { "args",   native_args,       0, false, {0} },
     { "getenv", native_os_getenv,  1, false, {0} },
     { "exit",   native_os_exit,    1, false, {0} },
+    { "clock",  native_clock,      0, false, {0} },
 };
 
 void register_os_module(void) {
