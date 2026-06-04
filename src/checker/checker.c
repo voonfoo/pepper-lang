@@ -621,10 +621,40 @@ static bool is_hashable_type_full(const PepperType* type) {
 
 /* ---------- Type resolution from annotation ---------- */
 
+/* True if a token's lexeme equals the given C string. */
+static bool token_text_eq(Token t, const char* s) {
+    size_t len = strlen(s);
+    return (size_t)t.length == len && memcmp(t.start, s, len) == 0;
+}
+
+/* Build a result[T] / maybe[T] PepperType with an arena-cloned inner pointer. */
+static PepperType make_result_type(Checker* c, const PepperType* ok) {
+    PepperType t;
+    t.kind = TYPE_RESULT;
+    t.result.ok_type = clone_type(ok, c->arena);
+    return t;
+}
+static PepperType make_maybe_type(Checker* c, const PepperType* elem) {
+    PepperType t;
+    t.kind = TYPE_MAYBE;
+    t.maybe.element_type = clone_type(elem, c->arena);
+    return t;
+}
+
 static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
     if (type_ann == NULL) return TYPE_VOID_VAL;
 
     Token name = type_ann->type_ann.name;
+
+    /* Contextual result[T] / maybe[T] type: an identifier with lexeme
+     * 'result' or 'maybe' carrying an inner type. */
+    if (name.type == TOKEN_IDENTIFIER && type_ann->type_ann.inner_type != NULL &&
+        (token_text_eq(name, "result") || token_text_eq(name, "maybe"))) {
+        PepperType inner = resolve_type(c, type_ann->type_ann.inner_type);
+        if (inner.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        return token_text_eq(name, "result") ? make_result_type(c, &inner)
+                                              : make_maybe_type(c, &inner);
+    }
 
     /* Tuple type: (T1, T2, ..., TN) -- parser stores TOKEN_LEFT_PAREN as name type */
     if (name.type == TOKEN_LEFT_PAREN) {
@@ -2639,8 +2669,41 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
 
     int bone_count = node->dig_stmt.bone_count;
 
-    /* 2. Enforce one pattern kind per dig (wildcards are compatible with any kind) */
-    if (bone_count > 0) {
+    bool subj_is_result = (subject_type.kind == TYPE_RESULT);
+    bool subj_is_maybe  = (subject_type.kind == TYPE_MAYBE);
+    bool subj_is_variant = subj_is_result || subj_is_maybe;
+
+    if (subj_is_variant) {
+        /* 2a. result[T]/maybe[T] digs use variant arms. The arms form their own
+         * dominant-kind group (good + bad coexist, something + nothing coexist),
+         * so they bypass the standard one-kind-per-dig rule. Verify the required
+         * arms are present and no foreign arm kinds appear. */
+        bool has_good = false, has_bad = false, has_some = false, has_nothing = false;
+        for (int i = 0; i < bone_count; i++) {
+            switch (node->dig_stmt.bone_kinds[i]) {
+                case BONE_RESULT_GOOD:     has_good = true; break;
+                case BONE_RESULT_BAD:      has_bad = true; break;
+                case BONE_MAYBE_SOMETHING: has_some = true; break;
+                case BONE_MAYBE_NOTHING:   has_nothing = true; break;
+                case BONE_WILDCARD:        break;  /* always allowed */
+                default:
+                    type_error(c, node,
+                        "dig on %s expects variant arms (%s), pup!",
+                        type_name_full(&subject_type),
+                        subj_is_result ? "bone good(...) / bone bad(...)"
+                                       : "bone something(...) / bone nothing");
+                    break;
+            }
+        }
+        if (subj_is_result && (!has_good || !has_bad)) {
+            type_error(c, node, "dig on result[T] requires both bone good(binding) and bone bad(binding) arms, pup!");
+        }
+        if (subj_is_maybe && (!has_some || !has_nothing)) {
+            type_error(c, node, "dig on maybe[T] requires both bone something(binding) and bone nothing arms, pup!");
+        }
+    } else if (bone_count > 0) {
+        /* 2b. Non-variant subject: enforce one pattern kind per dig (wildcards
+         * are compatible with any kind). Variant arms are invalid here. */
         BonePatternKind dominant_kind = node->dig_stmt.bone_kinds[0];
         /* Find first non-wildcard to determine dominant kind */
         if (dominant_kind == BONE_WILDCARD) {
@@ -2655,6 +2718,13 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
         for (int i = 0; i < bone_count; i++) {
             BonePatternKind kind = node->dig_stmt.bone_kinds[i];
             if (kind == BONE_WILDCARD) continue;  /* Wildcards always OK */
+            if (kind == BONE_RESULT_GOOD || kind == BONE_RESULT_BAD ||
+                kind == BONE_MAYBE_SOMETHING || kind == BONE_MAYBE_NOTHING) {
+                type_error(c, node,
+                    "variant bone arms (good/bad/something/nothing) only apply to a result[T] or maybe[T] subject, got %s, pup!",
+                    type_name_full(&subject_type));
+                break;
+            }
             if (kind != dominant_kind) {
                 type_error(c, node, "all bone arms in a dig must use the same pattern kind -- cannot mix %s with %s, pup!",
                     kind == BONE_VALUE ? "value patterns" :
@@ -2871,15 +2941,29 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
             case BONE_RESULT_BAD:
             case BONE_MAYBE_SOMETHING:
             case BONE_MAYBE_NOTHING: {
-                /* Variant arms: bind the payload (if any) and check the body.
-                 * The precise binding type is refined once result[T]/maybe[T]
-                 * land in the checker; until then the subject type is used. */
+                /* Variant arms: bind the payload with its precise type.
+                 *   good(n)       -> n : ok_type T
+                 *   bad(msg)      -> msg : str
+                 *   something(v)  -> v : element_type T
+                 *   nothing       -> no binding */
                 symtable_push_scope(&c->symbols);
                 if (kind != BONE_MAYBE_NOTHING) {
                     Token binding = node->dig_stmt.bone_binding_names[i];
                     if (binding.length > 0) {
+                        PepperType bind_type = TYPE_ERROR_VAL;
+                        if (kind == BONE_RESULT_GOOD &&
+                            subject_type.kind == TYPE_RESULT &&
+                            subject_type.result.ok_type != NULL) {
+                            bind_type = *subject_type.result.ok_type;
+                        } else if (kind == BONE_RESULT_BAD) {
+                            bind_type = TYPE_STR_VAL;
+                        } else if (kind == BONE_MAYBE_SOMETHING &&
+                                   subject_type.kind == TYPE_MAYBE &&
+                                   subject_type.maybe.element_type != NULL) {
+                            bind_type = *subject_type.maybe.element_type;
+                        }
                         Symbol* sym = arena_new(c->arena, Symbol, 1);
-                        sym->type = subject_type;
+                        sym->type = bind_type;
                         sym->is_mutable = false;
                         sym->decl_line = binding.line;
                         sym->decl_column = binding.column;
@@ -4125,6 +4209,101 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
+/* ---------- Error-handling expressions ---------- */
+
+/* good(v) / bad(msg) / something(v) / nothing. The success/element type T is
+ * taken from the surrounding hint (`expected`) when available, otherwise
+ * inferred from the payload (good/something) or reported as ambiguous
+ * (bad/nothing, whose payload does not determine T). */
+static PepperType check_constructor(Checker* c, ASTNode* node, const PepperType* expected) {
+    TokenType vt = node->constructor_expr.variant_token;
+
+    if (vt == TOKEN_NOTHING) {
+        if (expected != NULL && expected->kind == TYPE_MAYBE) return *expected;
+        type_error(c, node, "nothing requires a surrounding maybe[T] context, pup!");
+        return TYPE_ERROR_VAL;
+    }
+
+    if (vt == TOKEN_GOOD || vt == TOKEN_SOMETHING) {
+        const PepperType* inner_hint = NULL;
+        if (expected != NULL) {
+            if (vt == TOKEN_GOOD && expected->kind == TYPE_RESULT)
+                inner_hint = expected->result.ok_type;
+            else if (vt == TOKEN_SOMETHING && expected->kind == TYPE_MAYBE)
+                inner_hint = expected->maybe.element_type;
+        }
+        PepperType payload = check_node(c, node->constructor_expr.payload, inner_hint);
+        if (payload.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+        if (payload.kind == TYPE_VOID) {
+            type_error(c, node, "%s(...) needs a value, not void, pup!",
+                       vt == TOKEN_GOOD ? "good" : "something");
+            return TYPE_ERROR_VAL;
+        }
+        if (inner_hint != NULL) {
+            if (!types_assignable(inner_hint, &payload, &c->breeds)) {
+                type_error(c, node, "type error: %s expects %s, got %s, pup!",
+                           vt == TOKEN_GOOD ? "good" : "something",
+                           type_name_full(inner_hint), type_name_full(&payload));
+                return TYPE_ERROR_VAL;
+            }
+            return *expected;
+        }
+        return vt == TOKEN_GOOD ? make_result_type(c, &payload)
+                                : make_maybe_type(c, &payload);
+    }
+
+    /* vt == TOKEN_BAD: the str message never determines T, so a result[T] hint
+     * is required. */
+    PepperType msg = check_node(c, node->constructor_expr.payload, NULL);
+    if (msg.kind != TYPE_ERROR && msg.kind != TYPE_STR) {
+        type_error(c, node, "bad(...) requires a str message, got %s, pup!",
+                   type_name_full(&msg));
+        return TYPE_ERROR_VAL;
+    }
+    if (expected != NULL && expected->kind == TYPE_RESULT) return *expected;
+    type_error(c, node, "bad(...) requires a surrounding result[T] context, pup!");
+    return TYPE_ERROR_VAL;
+}
+
+/* expr snag -- unwrap a good result or propagate a bad one. Valid only inside a
+ * result[T]-returning function; yields the operand's ok type. */
+static PepperType check_snag(Checker* c, ASTNode* node) {
+    PepperType operand = check_node(c, node->snag_expr.operand, NULL);
+    if (operand.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (operand.kind != TYPE_RESULT) {
+        type_error(c, node, "snag can only be applied to result[T], got %s, pup!",
+                   type_name_full(&operand));
+        return TYPE_ERROR_VAL;
+    }
+    if (c->current_fn_return.kind != TYPE_RESULT) {
+        type_error(c, node, "snag can only be used inside a result[T]-returning function, pup!");
+        return TYPE_ERROR_VAL;
+    }
+    if (operand.result.ok_type == NULL) return TYPE_ERROR_VAL;
+    return *operand.result.ok_type;
+}
+
+/* maybe_expr or else default -- yields T; default must be a T. */
+static PepperType check_or_else(Checker* c, ASTNode* node) {
+    PepperType lhs = check_node(c, node->or_else.maybe_expr, NULL);
+    if (lhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (lhs.kind != TYPE_MAYBE) {
+        type_error(c, node, "'or else' left side must be maybe[T], got %s, pup!",
+                   type_name_full(&lhs));
+        return TYPE_ERROR_VAL;
+    }
+    if (lhs.maybe.element_type == NULL) return TYPE_ERROR_VAL;
+    PepperType elem = *lhs.maybe.element_type;
+    PepperType rhs = check_node(c, node->or_else.default_expr, &elem);
+    if (rhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (!types_assignable(&elem, &rhs, &c->breeds)) {
+        type_error(c, node, "'or else' default must be %s, got %s, pup!",
+                   type_name_full(&elem), type_name_full(&rhs));
+        return TYPE_ERROR_VAL;
+    }
+    return elem;
+}
+
 /* ---------- Main dispatch ---------- */
 
 static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
@@ -4209,6 +4388,14 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
             return check_tuple_literal(c, node, expected);
         case NODE_TUPLE_DESTRUCTURE:
             return check_tuple_destructure(c, node);
+
+        /* Error handling: result[T] / maybe[T] */
+        case NODE_CONSTRUCTOR_EXPR:
+            return check_constructor(c, node, expected);
+        case NODE_SNAG_EXPR:
+            return check_snag(c, node);
+        case NODE_OR_ELSE:
+            return check_or_else(c, node);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:
