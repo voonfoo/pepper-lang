@@ -3243,6 +3243,17 @@ void test_pipe_with_snag(void) {
     TEST_ASSERT_EQUAL_STRING("doubled 42\n", captured_output);
 }
 
+/* The threaded value is positional (slot 0); a following named arg stays aligned
+ * with its name -- the design's "one real correctness risk". */
+void test_pipe_named_arg_alignment(void) {
+    InterpretResult r = run_program(
+        "fn label(prefix: str, n: int, sep: str): str:\n"
+        "    fetch f\"{prefix}{sep}{n}\"\n"
+        "bark(\"count\" |> label(5, sep: \": \"))\n");  /* label(\"count\", 5, sep: \": \") */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("count: 5\n", captured_output);
+}
+
 /* Regression: bitwise | is untouched by the |> lexer change. */
 void test_pipe_bitwise_or_preserved(void) {
     InterpretResult r = run_program("bark(12 | 10)\n");
@@ -3564,6 +3575,7 @@ int main(void) {
     RUN_TEST(test_pipe_into_stdlib_member);
     RUN_TEST(test_pipe_trailing_operator);
     RUN_TEST(test_pipe_with_snag);
+    RUN_TEST(test_pipe_named_arg_alignment);
     RUN_TEST(test_pipe_bitwise_or_preserved);
     RUN_TEST(test_pipe_bad_rhs_rejected);
 
