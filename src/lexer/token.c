@@ -17,6 +17,12 @@ static const char* token_names[] = {
     [TOKEN_STAR]            = "*",
     [TOKEN_SLASH]           = "/",
     [TOKEN_PERCENT]         = "%",
+    [TOKEN_AMP]             = "&",
+    [TOKEN_PIPE]            = "|",
+    [TOKEN_CARET]           = "^",
+    [TOKEN_TILDE]           = "~",
+    [TOKEN_SHL]             = "<<",
+    [TOKEN_SHR]             = ">>",
 
     /* One or two character tokens */
     [TOKEN_EQUAL]           = "=",

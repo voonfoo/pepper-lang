@@ -19,6 +19,12 @@ typedef enum {
     TOKEN_STAR,             /* * */
     TOKEN_SLASH,            /* / */
     TOKEN_PERCENT,          /* % */
+    TOKEN_AMP,              /* & (bitwise and) */
+    TOKEN_PIPE,             /* | (bitwise or) */
+    TOKEN_CARET,            /* ^ (bitwise xor) */
+    TOKEN_TILDE,            /* ~ (bitwise not) */
+    TOKEN_SHL,              /* << (shift left) */
+    TOKEN_SHR,              /* >> (shift right) */
 
     /* One or two character tokens */
     TOKEN_EQUAL,            /* = */

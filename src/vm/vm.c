@@ -1108,6 +1108,12 @@ static void* dispatch_table[] = {
     [OP_DIVIDE]         = &&op_OP_DIVIDE,
     [OP_MODULO]         = &&op_OP_MODULO,
     [OP_NEGATE]         = &&op_OP_NEGATE,
+    [OP_BIT_AND]        = &&op_OP_BIT_AND,
+    [OP_BIT_OR]         = &&op_OP_BIT_OR,
+    [OP_BIT_XOR]        = &&op_OP_BIT_XOR,
+    [OP_BIT_NOT]        = &&op_OP_BIT_NOT,
+    [OP_SHL]            = &&op_OP_SHL,
+    [OP_SHR]            = &&op_OP_SHR,
     [OP_EQUAL]          = &&op_OP_EQUAL,
     [OP_NOT_EQUAL]      = &&op_OP_NOT_EQUAL,
     [OP_LESS]           = &&op_OP_LESS,
@@ -1378,6 +1384,83 @@ static void* dispatch_table[] = {
                     runtime_error(vm, "Ruh-roh! Can't negate that type, pup!");
                     return INTERPRET_RUNTIME_ERROR;
                 }
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_AND): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '&' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) & AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_OR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '|' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) | AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_XOR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '^' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(AS_INT(a) ^ AS_INT(b)));
+                DISPATCH();
+            }
+
+            CASE(OP_BIT_NOT): {
+                Value a = POP();
+                if (!IS_INT(a)) {
+                    runtime_error(vm, "Ruh-roh! Bitwise '~' needs a whole number, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                PUSH(INT_VAL(~AS_INT(a)));
+                DISPATCH();
+            }
+
+            CASE(OP_SHL): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Shift '<<' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                int64_t shift = AS_INT(b);
+                if (shift < 0 || shift >= 64) {
+                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Compute in unsigned to keep the shift well-defined. */
+                PUSH(INT_VAL((int64_t)((uint64_t)AS_INT(a) << shift)));
+                DISPATCH();
+            }
+
+            CASE(OP_SHR): {
+                Value b = POP();
+                Value a = POP();
+                if (!IS_INT(a) || !IS_INT(b)) {
+                    runtime_error(vm, "Ruh-roh! Shift '>>' needs whole numbers, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                int64_t shift = AS_INT(b);
+                if (shift < 0 || shift >= 64) {
+                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                /* Arithmetic right shift (sign-preserving) for signed ints. */
+                PUSH(INT_VAL(AS_INT(a) >> shift));
                 DISPATCH();
             }
 

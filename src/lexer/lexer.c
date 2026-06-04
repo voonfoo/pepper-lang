@@ -632,6 +632,10 @@ scan_restart:
         case '*': return make_token(s, TOKEN_STAR);
         case '/': return make_token(s, TOKEN_SLASH);
         case '%': return make_token(s, TOKEN_PERCENT);
+        case '&': return make_token(s, TOKEN_AMP);
+        case '|': return make_token(s, TOKEN_PIPE);
+        case '^': return make_token(s, TOKEN_CARET);
+        case '~': return make_token(s, TOKEN_TILDE);
 
         case '.':
             if (match(s, '.')) return make_token(s, TOKEN_DOT_DOT);
@@ -646,10 +650,12 @@ scan_restart:
             return error_token(s, "unexpected character '!'");
 
         case '<':
+            if (match(s, '<')) return make_token(s, TOKEN_SHL);
             if (match(s, '=')) return make_token(s, TOKEN_LESS_EQUAL);
             return make_token(s, TOKEN_LESS);
 
         case '>':
+            if (match(s, '>')) return make_token(s, TOKEN_SHR);
             if (match(s, '=')) return make_token(s, TOKEN_GREATER_EQUAL);
             return make_token(s, TOKEN_GREATER);
 

@@ -106,6 +106,18 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_MODULO", offset);
         case OP_NEGATE:
             return simple_instruction("OP_NEGATE", offset);
+        case OP_BIT_AND:
+            return simple_instruction("OP_BIT_AND", offset);
+        case OP_BIT_OR:
+            return simple_instruction("OP_BIT_OR", offset);
+        case OP_BIT_XOR:
+            return simple_instruction("OP_BIT_XOR", offset);
+        case OP_BIT_NOT:
+            return simple_instruction("OP_BIT_NOT", offset);
+        case OP_SHL:
+            return simple_instruction("OP_SHL", offset);
+        case OP_SHR:
+            return simple_instruction("OP_SHR", offset);
         case OP_EQUAL:
             return simple_instruction("OP_EQUAL", offset);
         case OP_NOT_EQUAL:

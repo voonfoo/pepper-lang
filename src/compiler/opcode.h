@@ -24,6 +24,14 @@ typedef enum {
     OP_MODULO,          /* a % b (runtime error on %0) */
     OP_NEGATE,          /* -a (unary minus) */
 
+    /* Bitwise (int only) */
+    OP_BIT_AND,         /* a & b */
+    OP_BIT_OR,          /* a | b */
+    OP_BIT_XOR,         /* a ^ b */
+    OP_BIT_NOT,         /* ~a (unary) */
+    OP_SHL,             /* a << b */
+    OP_SHR,             /* a >> b */
+
     /* Comparison */
     OP_EQUAL,           /* a == b */
     OP_NOT_EQUAL,       /* a != b */

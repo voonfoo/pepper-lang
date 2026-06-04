@@ -20,10 +20,14 @@ typedef enum {
     PREC_AND,         /* and */
     PREC_EQUALITY,    /* == != */
     PREC_COMPARISON,  /* < > <= >= */
+    PREC_BIT_OR,      /* | */
+    PREC_BIT_XOR,     /* ^ */
+    PREC_BIT_AND,     /* & */
+    PREC_SHIFT,       /* << >> */
     PREC_RANGE,       /* .. */
     PREC_TERM,        /* + - */
     PREC_FACTOR,      /* * / % */
-    PREC_UNARY,       /* not - */
+    PREC_UNARY,       /* not - ~ */
     PREC_CALL,        /* () [] . */
     PREC_PRIMARY
 } Precedence;
@@ -924,6 +928,14 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_STAR]          = { NULL,      binary,     PREC_FACTOR },
     [TOKEN_SLASH]         = { NULL,      binary,     PREC_FACTOR },
     [TOKEN_PERCENT]       = { NULL,      binary,     PREC_FACTOR },
+
+    /* Bitwise */
+    [TOKEN_AMP]           = { NULL,      binary,     PREC_BIT_AND },
+    [TOKEN_PIPE]          = { NULL,      binary,     PREC_BIT_OR },
+    [TOKEN_CARET]         = { NULL,      binary,     PREC_BIT_XOR },
+    [TOKEN_SHL]           = { NULL,      binary,     PREC_SHIFT },
+    [TOKEN_SHR]           = { NULL,      binary,     PREC_SHIFT },
+    [TOKEN_TILDE]         = { unary,     NULL,       PREC_NONE },
 
     /* Range */
     [TOKEN_DOT_DOT]       = { NULL,      binary,     PREC_RANGE },

@@ -300,6 +300,56 @@ void test_float_fractional_prints(void) {
     TEST_ASSERT_EQUAL_STRING("3.14\n", captured_output);
 }
 
+/* ========== Bitwise operators ========== */
+
+void test_bitwise_and_or_xor(void) {
+    InterpretResult r = run_program("bark(12 & 10)\nbark(12 | 10)\nbark(12 ^ 10)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("8\n14\n6\n", captured_output);
+}
+
+void test_bitwise_not_and_shifts(void) {
+    InterpretResult r = run_program("bark(~0)\nbark(1 << 4)\nbark(256 >> 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("-1\n16\n64\n", captured_output);
+}
+
+/* Bitwise binds tighter than equality: 12 & 8 == 8 parses as (12 & 8) == 8. */
+void test_bitwise_binds_tighter_than_equality(void) {
+    InterpretResult r = run_program("bark(12 & 8 == 8)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+}
+
+void test_bitwise_requires_int(void) {
+    InterpretResult r = run_program("bark(1.0 & 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_shift_amount_out_of_range_runtime_error(void) {
+    InterpretResult r = run_program("bark(1 << 99)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+/* ========== Float exponent literals ========== */
+
+void test_exponent_float_literal(void) {
+    InterpretResult r = run_program("bark(1e3)\nbark(1.5e-2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1000.0\n0.015\n", captured_output);
+}
+
+/* ========== Math module additions ========== */
+
+void test_math_round_and_log2(void) {
+    InterpretResult r = run_program(
+        "retrieve round, log2 from \"math\"\n"
+        "bark(round(3.7))\n"
+        "bark(log2(8.0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("4\n3.0\n", captured_output);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -329,6 +379,19 @@ int main(void) {
     /* Float formatting */
     RUN_TEST(test_float_whole_prints_with_decimal);
     RUN_TEST(test_float_fractional_prints);
+
+    /* Bitwise operators */
+    RUN_TEST(test_bitwise_and_or_xor);
+    RUN_TEST(test_bitwise_not_and_shifts);
+    RUN_TEST(test_bitwise_binds_tighter_than_equality);
+    RUN_TEST(test_bitwise_requires_int);
+    RUN_TEST(test_shift_amount_out_of_range_runtime_error);
+
+    /* Float exponent literals */
+    RUN_TEST(test_exponent_float_literal);
+
+    /* Math module additions */
+    RUN_TEST(test_math_round_and_log2);
 
     return UNITY_END();
 }

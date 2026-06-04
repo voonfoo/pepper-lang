@@ -948,6 +948,12 @@ static PepperType check_unary(Checker* c, ASTNode* node) {
                        type_name(operand_type.kind));
             return TYPE_ERROR_VAL;
 
+        case TOKEN_TILDE:
+            if (operand_type.kind == TYPE_INT) return TYPE_INT_VAL;
+            type_error(c, node, "bitwise '~' requires an int operand, got %s",
+                       type_name(operand_type.kind));
+            return TYPE_ERROR_VAL;
+
         default:
             type_error(c, node, "unknown unary operator");
             return TYPE_ERROR_VAL;
@@ -1006,6 +1012,21 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
             }
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
+                       token_type_name(op),
+                       type_name(left_type.kind),
+                       type_name(right_type.kind));
+            return TYPE_ERROR_VAL;
+
+        /* Bitwise: &, |, ^, <<, >> -- int operands only */
+        case TOKEN_AMP:
+        case TOKEN_PIPE:
+        case TOKEN_CARET:
+        case TOKEN_SHL:
+        case TOKEN_SHR:
+            if (left_type.kind == TYPE_INT && right_type.kind == TYPE_INT)
+                return TYPE_INT_VAL;
+            type_error(c, node,
+                       "type error: bitwise operator '%s' requires int operands, got %s and %s",
                        token_type_name(op),
                        type_name(left_type.kind),
                        type_name(right_type.kind));

@@ -570,6 +570,9 @@ static void emit_unary(Compiler* c, ASTNode* node) {
         case TOKEN_NOT:
             emit_byte(c, OP_NOT, line, col);
             break;
+        case TOKEN_TILDE:
+            emit_byte(c, OP_BIT_NOT, line, col);
+            break;
         default:
             c->had_error = true;
             fprintf(stderr, "error: unknown unary operator %d at line %d\n",
@@ -614,6 +617,11 @@ static void emit_binary(Compiler* c, ASTNode* node) {
         case TOKEN_STAR:          emit_byte(c, OP_MULTIPLY, line, col); break;
         case TOKEN_SLASH:         emit_byte(c, OP_DIVIDE, line, col); break;
         case TOKEN_PERCENT:       emit_byte(c, OP_MODULO, line, col); break;
+        case TOKEN_AMP:           emit_byte(c, OP_BIT_AND, line, col); break;
+        case TOKEN_PIPE:          emit_byte(c, OP_BIT_OR, line, col); break;
+        case TOKEN_CARET:         emit_byte(c, OP_BIT_XOR, line, col); break;
+        case TOKEN_SHL:           emit_byte(c, OP_SHL, line, col); break;
+        case TOKEN_SHR:           emit_byte(c, OP_SHR, line, col); break;
         case TOKEN_EQUAL_EQUAL:   emit_byte(c, OP_EQUAL, line, col); break;
         case TOKEN_BANG_EQUAL:    emit_byte(c, OP_NOT_EQUAL, line, col); break;
         case TOKEN_LESS:          emit_byte(c, OP_LESS, line, col); break;
