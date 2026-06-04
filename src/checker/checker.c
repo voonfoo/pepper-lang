@@ -48,6 +48,8 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_MATRIX:   return "matrix";
         case TYPE_BREED:    return "<breed>";
         case TYPE_FUNCTION: return "fn(?)";
+        case TYPE_RESULT:   return "result[?]";
+        case TYPE_MAYBE:    return "maybe[?]";
     }
     return "<unknown>";
 }
@@ -122,6 +124,24 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
                 type_name_to_buffer(type->function.return_type, buf);
             }
             break;
+        case TYPE_RESULT:
+            string_buffer_append(buf, "result[", 7);
+            if (type->result.ok_type != NULL) {
+                type_name_to_buffer(type->result.ok_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
+        case TYPE_MAYBE:
+            string_buffer_append(buf, "maybe[", 6);
+            if (type->maybe.element_type != NULL) {
+                type_name_to_buffer(type->maybe.element_type, buf);
+            } else {
+                string_buffer_append_char(buf, '?');
+            }
+            string_buffer_append_char(buf, ']');
+            break;
         default:
             string_buffer_append(buf, "<unknown>", 9);
             break;
@@ -134,7 +154,8 @@ const char* type_name_full(const PepperType* type) {
      * because the pointers are independent static strings. */
     if (type->kind != TYPE_ARRAY && type->kind != TYPE_DICT &&
         type->kind != TYPE_SET && type->kind != TYPE_TUPLE &&
-        type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION) {
+        type->kind != TYPE_BREED && type->kind != TYPE_FUNCTION &&
+        type->kind != TYPE_RESULT && type->kind != TYPE_MAYBE) {
         return type_name(type->kind);
     }
     /* Rotate a small ring of buffers so multiple calls in a single printf
@@ -189,6 +210,18 @@ bool types_equal(const PepperType* a, const PepperType* b) {
         if (a->function.return_type == NULL && b->function.return_type == NULL) return true;
         if (a->function.return_type == NULL || b->function.return_type == NULL) return false;
         return types_equal(a->function.return_type, b->function.return_type);
+    }
+    if (a->kind == TYPE_RESULT) {
+        if (a->result.ok_type == NULL || b->result.ok_type == NULL) {
+            return a->result.ok_type == b->result.ok_type;
+        }
+        return types_equal(a->result.ok_type, b->result.ok_type);
+    }
+    if (a->kind == TYPE_MAYBE) {
+        if (a->maybe.element_type == NULL || b->maybe.element_type == NULL) {
+            return a->maybe.element_type == b->maybe.element_type;
+        }
+        return types_equal(a->maybe.element_type, b->maybe.element_type);
     }
     return true;  /* Simple types: equal if kind matches */
 }
@@ -400,6 +433,18 @@ static PepperType clone_type_malloc(const PepperType* src) {
                 *result.function.return_type = clone_type_malloc(src->function.return_type);
             }
             break;
+        case TYPE_RESULT:
+            if (src->result.ok_type != NULL) {
+                result.result.ok_type = malloc(sizeof(PepperType));
+                *result.result.ok_type = clone_type_malloc(src->result.ok_type);
+            }
+            break;
+        case TYPE_MAYBE:
+            if (src->maybe.element_type != NULL) {
+                result.maybe.element_type = malloc(sizeof(PepperType));
+                *result.maybe.element_type = clone_type_malloc(src->maybe.element_type);
+            }
+            break;
         default:
             /* Simple types: INT, FLOAT, BOOL, STR, VOID, ERROR, MATRIX */
             break;
@@ -456,6 +501,18 @@ static void free_type_malloc(PepperType* type) {
             if (type->function.return_type != NULL) {
                 free_type_malloc(type->function.return_type);
                 free(type->function.return_type);
+            }
+            break;
+        case TYPE_RESULT:
+            if (type->result.ok_type != NULL) {
+                free_type_malloc(type->result.ok_type);
+                free(type->result.ok_type);
+            }
+            break;
+        case TYPE_MAYBE:
+            if (type->maybe.element_type != NULL) {
+                free_type_malloc(type->maybe.element_type);
+                free(type->maybe.element_type);
             }
             break;
         default:

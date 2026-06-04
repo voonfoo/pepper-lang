@@ -21,6 +21,8 @@ typedef enum PepperTypeKind {
     TYPE_MATRIX,    /* matrix type -- 2D numeric array, no inner types */
     TYPE_BREED,     /* breed (user-defined struct type) */
     TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
+    TYPE_RESULT,    /* result[T] -- ok_type gives T; error payload is always str */
+    TYPE_MAYBE,     /* maybe[T] -- element_type gives T */
 } PepperTypeKind;
 
 typedef struct PepperType PepperType;
@@ -37,6 +39,8 @@ struct PepperType {
             int param_count;
             PepperType* return_type;  /* Arena-allocated, NULL for void */
         } function; /* For TYPE_FUNCTION */
+        struct { PepperType* ok_type; } result;     /* For TYPE_RESULT */
+        struct { PepperType* element_type; } maybe; /* For TYPE_MAYBE */
     };
 };
 
