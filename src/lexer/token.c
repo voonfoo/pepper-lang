@@ -23,6 +23,7 @@ static const char* token_names[] = {
     [TOKEN_TILDE]           = "~",
     [TOKEN_SHL]             = "<<",
     [TOKEN_SHR]             = ">>",
+    [TOKEN_PIPE_ARROW]      = "|>",
     [TOKEN_PLUS_EQUAL]      = "+=",
     [TOKEN_MINUS_EQUAL]     = "-=",
     [TOKEN_STAR_EQUAL]      = "*=",

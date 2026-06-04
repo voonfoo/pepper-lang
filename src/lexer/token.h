@@ -25,6 +25,7 @@ typedef enum {
     TOKEN_TILDE,            /* ~ (bitwise not) */
     TOKEN_SHL,              /* << (shift left) */
     TOKEN_SHR,              /* >> (shift right) */
+    TOKEN_PIPE_ARROW,       /* |> (pipe / left-to-right call threading) */
 
     /* Compound assignment */
     TOKEN_PLUS_EQUAL,       /* += */

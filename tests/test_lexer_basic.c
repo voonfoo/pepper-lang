@@ -346,6 +346,26 @@ void test_equal_equal(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
+void test_pipe_arrow(void) {
+    Lexer l; init_lexer(&l, "|>");
+    expect_token(&l, TOKEN_PIPE_ARROW);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+/* |> must not cannibalize bare | (bitwise or) or |= (compound assign). */
+void test_pipe_disambiguation(void) {
+    Lexer l; init_lexer(&l, "| |= |> 12 | 10");
+    expect_token(&l, TOKEN_PIPE);        /* bare | */
+    expect_token(&l, TOKEN_PIPE_EQUAL);  /* |= */
+    expect_token(&l, TOKEN_PIPE_ARROW);  /* |> */
+    expect_token(&l, TOKEN_INT_LITERAL); /* 12 */
+    expect_token(&l, TOKEN_PIPE);        /* spaced | stays bitwise-or */
+    expect_token(&l, TOKEN_INT_LITERAL); /* 10 */
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
 void test_bang_equal(void) {
     Lexer l; init_lexer(&l, "!=");
     expect_token(&l, TOKEN_BANG_EQUAL);
@@ -612,6 +632,8 @@ int main(void) {
 
     /* Two-char operators */
     RUN_TEST(test_equal_equal);
+    RUN_TEST(test_pipe_arrow);
+    RUN_TEST(test_pipe_disambiguation);
     RUN_TEST(test_bang_equal);
     RUN_TEST(test_less_equal);
     RUN_TEST(test_greater_equal);

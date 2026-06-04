@@ -658,7 +658,12 @@ scan_restart:
         case '/': return make_token(s, match(s, '=') ? TOKEN_SLASH_EQUAL : TOKEN_SLASH);
         case '%': return make_token(s, match(s, '=') ? TOKEN_PERCENT_EQUAL : TOKEN_PERCENT);
         case '&': return make_token(s, match(s, '=') ? TOKEN_AMP_EQUAL : TOKEN_AMP);
-        case '|': return make_token(s, match(s, '=') ? TOKEN_PIPE_EQUAL : TOKEN_PIPE);
+        case '|':
+            /* Check '=' first (|=), then '>' (|>), else bare '|'. Only forms
+             * |> when '>' immediately follows, so `12 | 10` stays TOKEN_PIPE. */
+            if (match(s, '=')) return make_token(s, TOKEN_PIPE_EQUAL);
+            if (match(s, '>')) return make_token(s, TOKEN_PIPE_ARROW);
+            return make_token(s, TOKEN_PIPE);
         case '^': return make_token(s, match(s, '=') ? TOKEN_CARET_EQUAL : TOKEN_CARET);
         case '~': return make_token(s, TOKEN_TILDE);
 
