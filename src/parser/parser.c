@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Maximum nesting depth for recursive-descent parsing of expressions and type
+ * annotations. Keeps pathological input (e.g. thousands of nested parentheses)
+ * from overflowing the native call stack; emits a clean error instead. */
+#define MAX_PARSE_DEPTH 512
+
 /* ================================================================
  *  Forward declarations
  * ================================================================ */
@@ -145,7 +150,20 @@ static void skip_newlines(Parser* p) {
  *  Type annotation parsing
  * ================================================================ */
 
+static ASTNode* parse_type_annotation_inner(Parser* p);
+
 static ASTNode* parse_type_annotation(Parser* p) {
+    if (++p->depth > MAX_PARSE_DEPTH) {
+        error_at_current(p, "type annotation nests too deeply, pup!");
+        p->depth--;
+        return NULL;
+    }
+    ASTNode* t = parse_type_annotation_inner(p);
+    p->depth--;
+    return t;
+}
+
+static ASTNode* parse_type_annotation_inner(Parser* p) {
     /* Tuple type: (T1, T2, ...) */
     if (check(p, TOKEN_LEFT_PAREN)) {
         advance(p);
@@ -624,7 +642,9 @@ static ASTNode* fstring(Parser* p) {
 
             /* Parse the expression between { and } */
             int expr_len = end - start;
-            if (expr_len > 0) {
+            if (expr_len <= 0) {
+                error_at(p, &fstr_token, "empty f-string interpolation '{}' has no expression, pup!");
+            } else {
                 /* Create an arena-allocated source string for the expression.
                  * Tokens in the sub-parser's AST will reference this memory,
                  * so it must live as long as the arena (not be freed early). */
@@ -645,7 +665,19 @@ static ASTNode* fstring(Parser* p) {
                 advance(&sub_parser);
                 ASTNode* expr_node = expression(&sub_parser);
 
-                if (expr_node != NULL) {
+                /* Skip any trailing newline/dedent the sub-lexer appended. */
+                while (sub_parser.current.type == TOKEN_NEWLINE ||
+                       sub_parser.current.type == TOKEN_DEDENT) {
+                    advance(&sub_parser);
+                }
+
+                /* Propagate sub-parse failures instead of silently dropping the
+                 * interpolation, and reject leftover tokens like {1 2}. */
+                if (sub_parser.had_error || expr_node == NULL) {
+                    error_at(p, &fstr_token, "invalid expression inside f-string interpolation, pup!");
+                } else if (sub_parser.current.type != TOKEN_EOF) {
+                    error_at(p, &fstr_token, "unexpected extra tokens inside f-string interpolation, pup!");
+                } else {
                     ARRAY_PUSH(parts, ASTNode*, expr_node);
                 }
 
@@ -668,15 +700,30 @@ static ASTNode* fstring(Parser* p) {
             i++;
         }
 
-        int seg_len = i - seg_start;
-        if (seg_len > 0) {
+        int raw_len = i - seg_start;
+        if (raw_len > 0) {
+            /* Copy the segment into an arena buffer, collapsing '}}' -> '}'
+             * (symmetric with the '{{' handling above). The compiler later
+             * runs backslash-escape processing over this text. */
+            char* seg = arena_alloc(p->arena, (size_t)raw_len + 1, 1);
+            int sl = 0;
+            for (int k = seg_start; k < i; ) {
+                if (content[k] == '}' && k + 1 < i && content[k + 1] == '}') {
+                    seg[sl++] = '}';
+                    k += 2;
+                } else {
+                    seg[sl++] = content[k];
+                    k++;
+                }
+            }
+            seg[sl] = '\0';
             ASTNode* lit = arena_new(p->arena, ASTNode, 1);
             lit->type = NODE_LITERAL;
             lit->line = line;
             lit->column = col;
             lit->literal.value.type = TOKEN_STRING;
-            lit->literal.value.start = content + seg_start;
-            lit->literal.value.length = seg_len;
+            lit->literal.value.start = seg;
+            lit->literal.value.length = sl;
             lit->literal.value.line = line;
             lit->literal.value.column = col;
             ARRAY_PUSH(parts, ASTNode*, lit);
@@ -917,10 +964,16 @@ static ParseRule* get_rule(TokenType type) {
  * ================================================================ */
 
 static ASTNode* parse_expression(Parser* p, Precedence min_prec) {
+    if (++p->depth > MAX_PARSE_DEPTH) {
+        error_at_current(p, "expression nests too deeply, pup!");
+        p->depth--;
+        return NULL;
+    }
     advance(p);
     PrefixFn prefix_rule = get_rule(p->previous.type)->prefix;
     if (prefix_rule == NULL) {
         error_at(p, &p->previous, "expected expression");
+        p->depth--;
         return NULL;
     }
 
@@ -932,6 +985,7 @@ static ASTNode* parse_expression(Parser* p, Precedence min_prec) {
         left = infix_rule(p, left);
     }
 
+    p->depth--;
     return left;
 }
 
@@ -1577,9 +1631,22 @@ static ASTNode* parse_breed(Parser* p) {
             if (field != NULL) {
                 ARRAY_PUSH(members, ASTNode*, field);
             }
+        } else if (check(p, TOKEN_LET) || check(p, TOKEN_MUT)) {
+            /* Common mistake: `mut name: type`. Fields have no let/mut prefix. */
+            error_at_current(p, "breed fields are declared as 'name: type', without 'let' or 'mut'");
+            advance(p); /* consume let/mut so the loop makes progress */
+            if (p->panic_mode) synchronize(p);
         } else {
             error_at_current(p, "expected field declaration or 'trick' method");
+            const char* before = p->current.start;
             if (p->panic_mode) synchronize(p);
+            /* Guarantee forward progress: synchronize() stops *on* statement
+             * keywords without consuming them, which would otherwise spin this
+             * loop forever and exhaust memory. */
+            if (p->current.start == before &&
+                !check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
+                advance(p);
+            }
         }
         skip_newlines(p);
     }

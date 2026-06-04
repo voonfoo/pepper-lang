@@ -34,6 +34,7 @@ typedef struct {
     int error_count;
     bool had_error;
     bool panic_mode;
+    int depth;             /* recursion depth guard (expressions / type annotations) */
 } Parser;
 
 /* Parse a single expression from a source string (test convenience function).
