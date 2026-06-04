@@ -499,6 +499,41 @@ void test_closure_capture(void) {
     TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
 }
 
+/* ========== Compound assignment ========== */
+
+void test_compound_assignment(void) {
+    InterpretResult r = run_program(
+        "mut x: int = 10\n"
+        "x += 5\n"
+        "x *= 2\n"
+        "mut a: [int] = [1, 2, 3]\n"
+        "a[0] += 100\n"
+        "bark(x)\n"
+        "bark(a.join(\",\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("30\n101,2,3\n", captured_output);
+}
+
+void test_compound_assignment_bitwise_and_str(void) {
+    InterpretResult r = run_program(
+        "mut b: int = 12\n"
+        "b &= 10\n"
+        "b <<= 2\n"
+        "mut s: str = \"a\"\n"
+        "s += \"bc\"\n"
+        "bark(b)\n"
+        "bark(s)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("32\nabc\n", captured_output);
+}
+
+/* int += str is a type error (compound assignment type-checks like the
+ * desugared binary expression). */
+void test_compound_assignment_type_error(void) {
+    InterpretResult r = run_program("mut x: int = 1\nx += \"no\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -556,6 +591,19 @@ int main(void) {
     RUN_TEST(test_string_find_empty_needle);
     RUN_TEST(test_array_sort_reverse_empty);
     RUN_TEST(test_array_min_empty_runtime_error);
+
+    /* Core language coverage */
+    RUN_TEST(test_dict_ops);
+    RUN_TEST(test_set_ops);
+    RUN_TEST(test_tuple_length);
+    RUN_TEST(test_matrix_ops);
+    RUN_TEST(test_dig_bone_match);
+    RUN_TEST(test_closure_capture);
+
+    /* Compound assignment */
+    RUN_TEST(test_compound_assignment);
+    RUN_TEST(test_compound_assignment_bitwise_and_str);
+    RUN_TEST(test_compound_assignment_type_error);
 
     return UNITY_END();
 }

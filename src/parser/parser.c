@@ -1127,6 +1127,24 @@ static ASTNode* parse_let_or_mut(Parser* p, bool is_mutable) {
 
 /* --- Assignment or expression statement --- */
 
+/* Map a compound-assignment token (e.g. +=) to its base binary operator token
+ * (e.g. +). Returns TOKEN_EOF if the token is not a compound assignment. */
+static TokenType compound_assign_base_op(TokenType t) {
+    switch (t) {
+        case TOKEN_PLUS_EQUAL:    return TOKEN_PLUS;
+        case TOKEN_MINUS_EQUAL:   return TOKEN_MINUS;
+        case TOKEN_STAR_EQUAL:    return TOKEN_STAR;
+        case TOKEN_SLASH_EQUAL:   return TOKEN_SLASH;
+        case TOKEN_PERCENT_EQUAL: return TOKEN_PERCENT;
+        case TOKEN_AMP_EQUAL:     return TOKEN_AMP;
+        case TOKEN_PIPE_EQUAL:    return TOKEN_PIPE;
+        case TOKEN_CARET_EQUAL:   return TOKEN_CARET;
+        case TOKEN_SHL_EQUAL:     return TOKEN_SHL;
+        case TOKEN_SHR_EQUAL:     return TOKEN_SHR;
+        default:                  return TOKEN_EOF;
+    }
+}
+
 static ASTNode* parse_expression_statement(Parser* p) {
     ASTNode* expr = expression(p);
 
@@ -1138,6 +1156,26 @@ static ASTNode* parse_expression_statement(Parser* p) {
         ASTNode* node = make_node(p, NODE_ASSIGN);
         node->assign.target = expr;
         node->assign.value = value;
+        return node;
+    }
+
+    /* Compound assignment: `lhs op= rhs` desugars to `lhs = lhs op rhs`.
+     * The lhs is evaluated twice (read and write); for ordinary targets this
+     * has no observable difference. */
+    TokenType base_op = compound_assign_base_op(p->current.type);
+    if (base_op != TOKEN_EOF) {
+        advance(p); /* consume the compound-assignment operator */
+        ASTNode* rhs = expression(p);
+        consume_newline(p);
+
+        ASTNode* binary_node = make_node(p, NODE_BINARY);
+        binary_node->binary.op = base_op;
+        binary_node->binary.left = expr;
+        binary_node->binary.right = rhs;
+
+        ASTNode* node = make_node(p, NODE_ASSIGN);
+        node->assign.target = expr;
+        node->assign.value = binary_node;
         return node;
     }
 

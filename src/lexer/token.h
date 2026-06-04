@@ -26,6 +26,18 @@ typedef enum {
     TOKEN_SHL,              /* << (shift left) */
     TOKEN_SHR,              /* >> (shift right) */
 
+    /* Compound assignment */
+    TOKEN_PLUS_EQUAL,       /* += */
+    TOKEN_MINUS_EQUAL,      /* -= */
+    TOKEN_STAR_EQUAL,       /* *= */
+    TOKEN_SLASH_EQUAL,      /* /= */
+    TOKEN_PERCENT_EQUAL,    /* %= */
+    TOKEN_AMP_EQUAL,        /* &= */
+    TOKEN_PIPE_EQUAL,       /* |= */
+    TOKEN_CARET_EQUAL,      /* ^= */
+    TOKEN_SHL_EQUAL,        /* <<= */
+    TOKEN_SHR_EQUAL,        /* >>= */
+
     /* One or two character tokens */
     TOKEN_EQUAL,            /* = */
     TOKEN_EQUAL_EQUAL,      /* == */

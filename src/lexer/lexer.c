@@ -630,14 +630,14 @@ scan_restart:
             return make_token(s, TOKEN_RIGHT_BRACE);
         case ',': return make_token(s, TOKEN_COMMA);
         case ':': return make_token(s, TOKEN_COLON);
-        case '+': return make_token(s, TOKEN_PLUS);
-        case '-': return make_token(s, TOKEN_MINUS);
-        case '*': return make_token(s, TOKEN_STAR);
-        case '/': return make_token(s, TOKEN_SLASH);
-        case '%': return make_token(s, TOKEN_PERCENT);
-        case '&': return make_token(s, TOKEN_AMP);
-        case '|': return make_token(s, TOKEN_PIPE);
-        case '^': return make_token(s, TOKEN_CARET);
+        case '+': return make_token(s, match(s, '=') ? TOKEN_PLUS_EQUAL : TOKEN_PLUS);
+        case '-': return make_token(s, match(s, '=') ? TOKEN_MINUS_EQUAL : TOKEN_MINUS);
+        case '*': return make_token(s, match(s, '=') ? TOKEN_STAR_EQUAL : TOKEN_STAR);
+        case '/': return make_token(s, match(s, '=') ? TOKEN_SLASH_EQUAL : TOKEN_SLASH);
+        case '%': return make_token(s, match(s, '=') ? TOKEN_PERCENT_EQUAL : TOKEN_PERCENT);
+        case '&': return make_token(s, match(s, '=') ? TOKEN_AMP_EQUAL : TOKEN_AMP);
+        case '|': return make_token(s, match(s, '=') ? TOKEN_PIPE_EQUAL : TOKEN_PIPE);
+        case '^': return make_token(s, match(s, '=') ? TOKEN_CARET_EQUAL : TOKEN_CARET);
         case '~': return make_token(s, TOKEN_TILDE);
 
         case '.':
@@ -653,12 +653,16 @@ scan_restart:
             return error_token(s, "unexpected character '!'");
 
         case '<':
-            if (match(s, '<')) return make_token(s, TOKEN_SHL);
+            if (match(s, '<')) {
+                return make_token(s, match(s, '=') ? TOKEN_SHL_EQUAL : TOKEN_SHL);
+            }
             if (match(s, '=')) return make_token(s, TOKEN_LESS_EQUAL);
             return make_token(s, TOKEN_LESS);
 
         case '>':
-            if (match(s, '>')) return make_token(s, TOKEN_SHR);
+            if (match(s, '>')) {
+                return make_token(s, match(s, '=') ? TOKEN_SHR_EQUAL : TOKEN_SHR);
+            }
             if (match(s, '=')) return make_token(s, TOKEN_GREATER_EQUAL);
             return make_token(s, TOKEN_GREATER);
 
