@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 
 /* ---------- Internal helpers ---------- */
 
@@ -27,6 +30,11 @@ static void emit_bytes(Compiler* c, uint8_t b1, uint8_t b2, int line, int col) {
 
 static void emit_constant(Compiler* c, Value value, int line, int col) {
     int index = chunk_add_constant(current_chunk(c), value);
+    if (index > UINT16_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many constants in one function (limit %d)\n", UINT16_MAX);
+        return;
+    }
     if (index <= UINT8_MAX) {
         emit_bytes(c, OP_CONSTANT, (uint8_t)index, line, col);
     } else {
@@ -34,6 +42,30 @@ static void emit_constant(Compiler* c, Value value, int line, int col) {
         emit_byte(c, (uint8_t)((index >> 8) & 0xFF), line, col);
         emit_byte(c, (uint8_t)(index & 0xFF), line, col);
     }
+}
+
+/* Emit a constant-pool index as a single-byte operand, guarding against the
+ * silent 8-bit truncation that would otherwise resolve an unrelated constant
+ * once a function's pool exceeds 255 entries. */
+static void emit_cidx(Compiler* c, int index, int line, int col) {
+    if (index > UINT8_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many named constants in one function (limit 256)\n");
+        emit_byte(c, 0, line, col);
+        return;
+    }
+    emit_byte(c, (uint8_t)index, line, col);
+}
+
+/* Validate a count/arity that must fit in a single-byte operand. Records a
+ * compile error and returns 0 on overflow so the VM never sees a wrapped count. */
+static uint8_t guard_u8_count(Compiler* c, int count, const char* what) {
+    if (count < 0 || count > UINT8_MAX) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many %s (limit %d)\n", what, UINT8_MAX);
+        return 0;
+    }
+    return (uint8_t)count;
 }
 
 static void emit_return_op(Compiler* c, int line, int col) {
@@ -435,6 +467,34 @@ static char* process_escapes(const char* src, int src_len, int* out_len) {
 
 /* ---------- Expression compilation ---------- */
 
+/* Parse an integer literal lexeme [start, start+len) with an explicit base,
+ * honoring 0x / 0b prefixes and rejecting octal-via-leading-zero, malformed
+ * trailing characters, and out-of-range values. strtoll with base 0 cannot be
+ * used: it silently treats 0b... as 0 and 0NNN as octal. */
+static int64_t parse_int_literal(Compiler* c, const char* start, int len,
+                                 int line, bool* ok) {
+    *ok = true;
+    int base = 10;
+    const char* p = start;
+    const char* end_lex = start + len;
+    if (len > 2 && start[0] == '0' && (start[1] == 'x' || start[1] == 'X')) {
+        base = 16; p = start + 2;
+    } else if (len > 2 && start[0] == '0' && (start[1] == 'b' || start[1] == 'B')) {
+        base = 2; p = start + 2;
+    }
+
+    char* endptr = NULL;
+    errno = 0;
+    long long v = strtoll(p, &endptr, base);
+    if (errno == ERANGE || endptr != end_lex) {
+        c->had_error = true;
+        fprintf(stderr, "error: integer literal out of range or malformed at line %d\n", line);
+        *ok = false;
+        return 0;
+    }
+    return (int64_t)v;
+}
+
 static void emit_literal(Compiler* c, ASTNode* node) {
     Token val = node->literal.value;
     int line = node->line;
@@ -442,12 +502,19 @@ static void emit_literal(Compiler* c, ASTNode* node) {
 
     switch (val.type) {
         case TOKEN_INT_LITERAL: {
-            int64_t n = strtoll(val.start, NULL, 0);
-            emit_constant(c, INT_VAL(n), line, col);
+            bool ok;
+            int64_t n = parse_int_literal(c, val.start, val.length, line, &ok);
+            if (ok) emit_constant(c, INT_VAL(n), line, col);
             break;
         }
         case TOKEN_FLOAT_LITERAL: {
+            errno = 0;
             double d = strtod(val.start, NULL);
+            if (errno == ERANGE && (d == HUGE_VAL || d == -HUGE_VAL)) {
+                c->had_error = true;
+                fprintf(stderr, "error: float literal out of range at line %d\n", line);
+                break;
+            }
             emit_constant(c, FLOAT_VAL(d), line, col);
             break;
         }
@@ -718,7 +785,7 @@ static void emit_var_decl(Compiler* c, ASTNode* node) {
         ObjString* name_str = copy_string(name.start, name.length);
         int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
         emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
-        emit_byte(c, (uint8_t)name_idx, node->line, node->column);
+        emit_cidx(c, name_idx, node->line, node->column);
         emit_byte(c, node->var_decl.is_mutable ? 1 : 0, node->line, node->column);
         stage_pending_global(c, name_str->chars, name_str->length, node->var_decl.is_mutable);
     } else {
@@ -873,6 +940,11 @@ static void emit_if(Compiler* c, ASTNode* node) {
     }
 
     /* We need to track all end-of-chain jumps to patch them at the very end */
+    if (node->if_stmt.esniff_count > 254) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many esniff branches in one chain (limit 254)\n");
+        return;
+    }
     int end_jumps[256];
     int end_jump_count = 0;
 
@@ -936,6 +1008,11 @@ static void emit_dig(Compiler* c, ASTNode* node) {
     int subject_slot = c->local_count - 1;
 
     /* Track end-of-chain jumps (same pattern as emit_if) */
+    if (node->dig_stmt.bone_count > 255) {
+        c->had_error = true;
+        fprintf(stderr, "error: too many bone arms in one dig (limit 255)\n");
+        return;
+    }
     int end_jumps[256];
     int end_jump_count = 0;
 
@@ -945,6 +1022,11 @@ static void emit_dig(Compiler* c, ASTNode* node) {
             case BONE_VALUE: {
                 /* Multi-value OR chain: bone 1, 2, 3: */
                 int count = node->dig_stmt.bone_value_counts[i];
+                if (count > 64) {
+                    c->had_error = true;
+                    fprintf(stderr, "error: too many values in one bone arm (limit 64)\n");
+                    return;
+                }
                 int arm_body_jumps[64];
                 int arm_body_count = 0;
 
@@ -1282,7 +1364,7 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
         ObjString* keys_str = copy_string("keys", 4);
         int keys_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(keys_str));
         emit_byte(c, OP_INVOKE, line, col);
-        emit_byte(c, (uint8_t)keys_idx, line, col);
+        emit_cidx(c, keys_idx, line, col);
         emit_byte(c, 0, line, col);  /* 0 args */
         Token keys_token;
         memset(&keys_token, 0, sizeof(Token));
@@ -1300,7 +1382,7 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
         ObjString* elems_str = copy_string("elements", 8);
         int elems_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(elems_str));
         emit_byte(c, OP_INVOKE, line, col);
-        emit_byte(c, (uint8_t)elems_idx, line, col);
+        emit_cidx(c, elems_idx, line, col);
         emit_byte(c, 0, line, col);  /* 0 args */
         Token elems_token;
         memset(&elems_token, 0, sizeof(Token));
@@ -1317,7 +1399,7 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     ObjString* len_str = copy_string("length", 6);
     int len_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(len_str));
     emit_byte(c, OP_INVOKE, line, col);
-    emit_byte(c, (uint8_t)len_idx, line, col);
+    emit_cidx(c, len_idx, line, col);
     emit_byte(c, 0, line, col);
     Token len_token;
     memset(&len_token, 0, sizeof(Token));
@@ -1609,7 +1691,7 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
         ObjString* name_str = copy_string(name.start, name.length);
         int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
         emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
-        emit_byte(c, (uint8_t)name_idx, node->line, node->column);
+        emit_cidx(c, name_idx, node->line, node->column);
         emit_byte(c, 0, node->line, node->column);  /* is_mutable = false */
         stage_pending_global(c, name_str->chars, name_str->length, false);
     } else {
@@ -1733,7 +1815,7 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
     for (int i = 0; i < total_field_count; i++) {
         ObjString* fname = copy_string(merged_field_names[i], merged_field_name_lens[i]);
         int fidx = chunk_add_constant(current_chunk(c), OBJ_VAL(fname));
-        emit_byte(c, (uint8_t)fidx, line, col);
+        emit_cidx(c, fidx, line, col);
     }
 
     /* --- Emit OP_INHERIT if this breed extends a parent --- */
@@ -1888,7 +1970,7 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
             ObjString* bname_str = copy_string(bname.start, bname.length);
             int bname_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(bname_str));
             emit_byte(c, OP_DEFINE_GLOBAL, line, col);
-            emit_byte(c, (uint8_t)bname_idx, line, col);
+            emit_cidx(c, bname_idx, line, col);
             emit_byte(c, 0, line, col);  /* is_mutable = false */
             stage_pending_global(c, bname_str->chars, bname_str->length, false);
         }
@@ -2049,7 +2131,7 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
 
     if (name_idx <= UINT8_MAX) {
         emit_byte(c, OP_INVOKE, line, col);
-        emit_byte(c, (uint8_t)name_idx, line, col);
+        emit_cidx(c, name_idx, line, col);
     } else {
         emit_byte(c, OP_INVOKE_LONG, line, col);
         emit_byte(c, (uint8_t)((name_idx >> 8) & 0xFF), line, col);
@@ -2071,7 +2153,7 @@ static void emit_array_literal(Compiler* c, ASTNode* node) {
     }
 
     /* Emit OP_ARRAY_NEW with element count */
-    emit_bytes(c, OP_ARRAY_NEW, (uint8_t)count, line, col);
+    emit_bytes(c, OP_ARRAY_NEW, guard_u8_count(c, count, "array literal elements"), line, col);
 }
 
 /* ---------- Dict literal compilation ---------- */
@@ -2089,7 +2171,7 @@ static void emit_dict_literal(Compiler* c, ASTNode* node) {
 
     /* Emit OP_DICT_NEW with pair count */
     emit_byte(c, OP_DICT_NEW, line, col);
-    emit_byte(c, (uint8_t)count, line, col);
+    emit_byte(c, guard_u8_count(c, count, "dict literal pairs"), line, col);
 }
 
 /* ---------- Set literal compilation ---------- */
@@ -2106,7 +2188,7 @@ static void emit_set_literal(Compiler* c, ASTNode* node) {
 
     /* Emit OP_SET_NEW with element count */
     emit_byte(c, OP_SET_NEW, line, col);
-    emit_byte(c, (uint8_t)count, line, col);
+    emit_byte(c, guard_u8_count(c, count, "set literal elements"), line, col);
 }
 
 /* ---------- Tuple literal compilation ---------- */
@@ -2122,7 +2204,7 @@ static void emit_tuple_literal(Compiler* c, ASTNode* node) {
     }
 
     /* Emit OP_TUPLE_NEW with count operand */
-    emit_bytes(c, OP_TUPLE_NEW, (uint8_t)count, line, col);
+    emit_bytes(c, OP_TUPLE_NEW, guard_u8_count(c, count, "tuple elements"), line, col);
 }
 
 /* ---------- Tuple destructuring compilation ---------- */
@@ -2264,6 +2346,11 @@ static void emit_call(Compiler* c, ASTNode* node) {
         /* Call-site default filling: build full argument list in parameter order.
          * Fill positional args left-to-right, named args by matching param names,
          * then fill remaining empty slots with defaults. */
+        if (fd->param_count > 256 || node->call.arg_count > 256) {
+            c->had_error = true;
+            fprintf(stderr, "error: too many parameters/arguments (limit 256)\n");
+            return;
+        }
         bool slot_filled[256] = {0};
         ASTNode* slot_args[256] = {0};
 
@@ -2386,14 +2473,14 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
 
     /* Emit OP_IMPORT with path constant, name count, then each name constant */
     emit_byte(c, OP_IMPORT, line, col);
-    emit_byte(c, (uint8_t)path_idx, line, col);
+    emit_cidx(c, path_idx, line, col);
     emit_byte(c, (uint8_t)node->retrieve.name_count, line, col);
 
     for (int i = 0; i < node->retrieve.name_count; i++) {
         Token name_tok = node->retrieve.names[i];
         ObjString* name_str = copy_string(name_tok.start, name_tok.length);
         int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
-        emit_byte(c, (uint8_t)name_idx, line, col);
+        emit_cidx(c, name_idx, line, col);
     }
 
     /* After OP_IMPORT, the VM pushes each imported value onto the stack.
@@ -2407,7 +2494,7 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
             ObjString* iname_str = copy_string(iname.start, iname.length);
             int iname_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(iname_str));
             emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
-            emit_byte(c, (uint8_t)iname_idx, node->line, node->column);
+            emit_cidx(c, iname_idx, node->line, node->column);
             emit_byte(c, 0, node->line, node->column);  /* is_mutable = false */
             stage_pending_global(c, iname_str->chars, iname_str->length, false);
         }
