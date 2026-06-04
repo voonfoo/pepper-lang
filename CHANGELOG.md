@@ -69,11 +69,35 @@ parser, VM, and type checker against edge cases found during review.
 
 ### Added
 
+**Language**
+- Bitwise operators on `int` values: `&`, `|`, `^`, `~` (unary), `<<`, `>>`.
+  They bind tighter than comparison (so `a & b == c` parses as `(a & b) == c`),
+  shift amounts must be in `0..63`, and `>>` is arithmetic (sign-preserving).
+- Exponent notation in float literals: `1e10`, `1.5e-3`, `2E+8`.
+- Whole-valued floats print with a trailing `.0` (e.g. `3.0`, not `3`),
+  keeping `int` and `float` output distinct.
+
+**Standard library**
+- New math functions: `round`, `sign`, `exp`, `log`, `log2`, `log10`,
+  `asin`, `acos`, `atan`, `atan2` (with domain guards).
+- Array methods: `sort()` (ascending, in place), `reverse()`, `sum()`,
+  `min()`, `max()`.
+- String method: `find(sub)` returning the first code-point index, or `-1`.
+- New `os` module: `args()`, `getenv(name)`, `exit(code)`, `clock()`.
+
+**Tooling**
 - `pepper --version` reports the version string injected from the CMake
   project version.
 - `pepper check <file>` parses and type-checks a file without executing
   it — useful for CI and editor integrations.
-- A CMake `install` target places the `pepper` binary in `<prefix>/bin`.
+- A CMake `install` target places the `pepper` binary in `<prefix>/bin`,
+  a `PEPPER_ENABLE_SANITIZERS` option, and `CMakePresets.json`.
+- A TextMate grammar and VS Code extension for `.poodle` syntax highlighting
+  (`editors/`).
+- macOS memory-safety checking via Guard Malloc (`scripts/memcheck-macos.sh`)
+  and a CI job, since AppleClang's AddressSanitizer deadlocks on macOS 15.
+- CI now also builds and tests the Release configuration and runs the
+  example programs, with per-test timeouts.
 
 ---
 
