@@ -168,6 +168,15 @@ bool values_equal(Value a, Value b) {
                 return true;
             }
 
+            /* Structural equality for result[T] / maybe[T] variants:
+             * same discriminant flag and equal payloads. */
+            if (IS_RESULT(a) || IS_MAYBE(a)) {
+                ObjVariant* va = AS_VARIANT(a);
+                ObjVariant* vb = AS_VARIANT(b);
+                if (va->flag != vb->flag) return false;
+                return values_equal(va->payload, vb->payload);
+            }
+
             /* String equality: pointer equality (interned) */
             /* Arrays: pointer equality (not structural) */
             return false;
@@ -319,6 +328,36 @@ void value_to_string(Value value, StringBuffer* buf) {
                     }
                 }
                 string_buffer_append(buf, "]", 1);
+            } else if (OBJ_TYPE(value) == OBJ_RESULT) {
+                ObjVariant* variant = AS_VARIANT(value);
+                if (variant->flag) {
+                    string_buffer_append(buf, "good(", 5);
+                } else {
+                    string_buffer_append(buf, "bad(", 4);
+                }
+                if (IS_STRING(variant->payload)) {
+                    string_buffer_append(buf, "\"", 1);
+                    value_to_string(variant->payload, buf);
+                    string_buffer_append(buf, "\"", 1);
+                } else {
+                    value_to_string(variant->payload, buf);
+                }
+                string_buffer_append(buf, ")", 1);
+            } else if (OBJ_TYPE(value) == OBJ_MAYBE) {
+                ObjVariant* variant = AS_VARIANT(value);
+                if (variant->flag) {
+                    string_buffer_append(buf, "something(", 10);
+                    if (IS_STRING(variant->payload)) {
+                        string_buffer_append(buf, "\"", 1);
+                        value_to_string(variant->payload, buf);
+                        string_buffer_append(buf, "\"", 1);
+                    } else {
+                        value_to_string(variant->payload, buf);
+                    }
+                    string_buffer_append(buf, ")", 1);
+                } else {
+                    string_buffer_append(buf, "nothing", 7);
+                }
             }
             break;
     }
