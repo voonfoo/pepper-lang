@@ -67,7 +67,13 @@ done
 
 echo ""
 echo "== Example programs under Guard Malloc =="
+# Skip the stress_* benchmarks: under Guard Malloc every allocation gets its own
+# page, so their large workloads exhaust memory (OOM) on constrained CI runners.
+# Correctness of those programs is covered by the normal Release run.
 for f in examples/*.poodle; do
+    case "$(basename "$f")" in
+        stress_*) continue ;;
+    esac
     run_guarded "$f" "$BUILD_DIR/pepper" "$f"
 done
 

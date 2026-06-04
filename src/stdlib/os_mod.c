@@ -44,7 +44,7 @@ static Value native_os_exit(VM* vm, int arg_count, Value* args) {
     int code = 0;
     if (IS_INT(args[0])) code = (int)AS_INT(args[0]);
     exit(code);
-    return INT_VAL(0); /* unreachable */
+    /* exit() does not return (no statement here, to avoid MSVC C4702). */
 }
 
 /* clock() -> float : wall-clock time in seconds (with sub-second fraction),
