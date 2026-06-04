@@ -438,18 +438,34 @@ loop i in 0..10:
 
 ### 5.5 Assignment
 
-Mutable variables are updated with `=`. Augmented assignment operators like
-`+=` are not part of the language; write `x = x + 1` explicitly.
+Mutable variables are updated with `=`:
 
 ```poodle
 mut total: int = 0
 total = total + 10
 ```
 
-Fields of breed instances can also be assigned:
+Compound assignment operators combine an operation with assignment —
+`x op= e` is shorthand for `x = x op e`. They are available for every
+arithmetic and bitwise operator (and `+=` concatenates strings):
 
 ```poodle
-paw.value = paw.value + 1
+mut n: int = 10
+n += 5      # 15
+n *= 2      # 30
+n <<= 1     # 60
+
+mut msg: str = "hello"
+msg += ", world"
+```
+
+The forms are `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+They work on variables, array/dict elements (`arr[i] += 1`), and breed fields.
+
+Fields of breed instances can also be assigned directly:
+
+```poodle
+paw.value += 1
 ```
 
 ---
