@@ -34,6 +34,7 @@ These programs are the best starting point for learning the language.
 | [`fizzbuzz.poodle`](#fizzbuzzpoodle) | `sniff`/`esniff`/`else` chains, modulo operator, range `loop` |
 | [`primes.poodle`](#primespoodle) | `loop while`, arrays with `.push`/`.length`, `fetch` (return) |
 | [`sorting.poodle`](#sortingpoodle) | In-place array mutation, array indexing, `loop while` |
+| `stdlib_tour.poodle` | Bitwise operators, compound assignment (`+=`/`\|=`/`<<=`), `arr.sort`/`sum`/`min`/`max`, `str.find`, the `math` and `os` modules |
 | [`breeds.poodle`](#breedspoodle) | `breed` (class), `trick` (method), `paw` (self), named-argument constructors |
 | [`closures.poodle`](#closurespoodle) | Nested `fn`, shared and deep upvalue capture, mutable closures |
 

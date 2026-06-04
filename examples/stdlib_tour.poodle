@@ -1,0 +1,63 @@
+# A tour of Pepper's standard library and operators.
+
+retrieve sqrt, log2, round, PI from "math"
+retrieve clock, args from "os"
+
+# --- Bitwise operators (int only) ---
+bark("Bitwise:")
+bark(f"  12 & 10 = {12 & 10}")
+bark(f"  12 | 10 = {12 | 10}")
+bark(f"  12 ^ 10 = {12 ^ 10}")
+bark(f"  1 << 4  = {1 << 4}")
+bark(f"  ~0      = {~0}")
+
+# --- Compound assignment ---
+mut total: int = 0
+loop i in 1..11:
+    total += i
+bark(f"Sum 1..10 via += : {total}")
+
+mut flags: int = 0
+flags |= 1
+flags |= 4
+flags <<= 1
+bark(f"Flags: {flags}")
+
+# --- Array reductions and sorting ---
+let sep: str = ", "
+mut nums: [int] = [42, 7, 19, 3, 88, 25]
+bark(f"Numbers: {nums.join(sep)}")
+nums.sort()
+bark(f"Sorted:  {nums.join(sep)}")
+bark(f"  sum={nums.sum()} min={nums.min()} max={nums.max()}")
+nums.reverse()
+bark(f"Reversed: {nums.join(sep)}")
+
+# --- String search ---
+let sentence: str = "the quick brown fox"
+let brown_at: int = sentence.find("brown")
+let cat_at: int = sentence.find("cat")
+bark(f"Index of 'brown': {brown_at}")
+bark(f"Index of 'cat':   {cat_at}")
+
+# --- Math functions ---
+bark("Math:")
+bark(f"  sqrt(2)   = {sqrt(2.0)}")
+bark(f"  log2(256) = {log2(256.0)}")
+bark(f"  round(3.7)= {round(3.7)}")
+bark(f"  PI        = {PI}")
+
+# --- Float formatting keeps int/float distinct ---
+bark(f"Whole float: {4.0}   Fraction: {0.5}")
+
+# --- os: argument count and a timing measurement ---
+let argv: [str] = args()
+bark(f"Program arguments: {argv.length()}")
+
+let t0: float = clock()
+mut acc: int = 0
+loop i in 0..200000:
+    acc += 1
+let elapsed: float = clock() - t0
+let advanced: bool = elapsed >= 0.0
+bark(f"Counted to {acc}; clock advanced: {advanced}")
