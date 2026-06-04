@@ -144,6 +144,22 @@ static bool int_mul_overflow(int64_t a, int64_t b) {
     }
 }
 
+/* Validate user-supplied matrix dimensions before constructing. Ensures each
+ * dimension is positive and fits in an int so the downstream cast is safe; the
+ * total element-count cap is enforced inside new_matrix (which returns NULL). */
+static bool check_matrix_dims(VM* vm, int64_t rows, int64_t cols) {
+    if (rows <= 0 || cols <= 0) {
+        runtime_error(vm, "Ruh-roh! Matrix dimensions must be positive, got %lldx%lld, pup!",
+                      (long long)rows, (long long)cols);
+        return false;
+    }
+    if (rows > INT32_MAX || cols > INT32_MAX) {
+        runtime_error(vm, "Ruh-roh! Matrix dimensions are too big for this pup to handle, pup!");
+        return false;
+    }
+    return true;
+}
+
 /* --- Stack overflow reporting --- */
 
 static void runtime_error_overflow(VM* vm) {
@@ -1310,6 +1326,10 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
+                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     PUSH(INT_VAL(AS_INT(a) / AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (AS_FLOAT(b) == 0.0) {
@@ -1330,6 +1350,10 @@ static void* dispatch_table[] = {
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
                         runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
+                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(AS_INT(a) % AS_INT(b)));
@@ -2306,6 +2330,10 @@ static void* dispatch_table[] = {
                     int total = lit_rows * lit_cols;
 
                     ObjMatrix* matrix = new_matrix(lit_rows, lit_cols, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
 
                     /* Values are on stack in row-major order: first element deepest */
                     for (int i = total - 1; i >= 0; i--) {
@@ -2328,12 +2356,15 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix.identity() argument must be an integer, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    int n = (int)AS_INT(n_val);
-                    if (n <= 0) {
-                        runtime_error(vm, "Ruh-roh! Matrix.identity() size must be positive, got %d, pup!", n);
+                    if (!check_matrix_dims(vm, AS_INT(n_val), AS_INT(n_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    int n = (int)AS_INT(n_val);
                     ObjMatrix* matrix = new_matrix(n, n, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     for (int i = 0; i < n; i++) {
                         matrix->data[i * n + i] = 1.0;
                     }
@@ -2349,13 +2380,16 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix.zeros() arguments must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
-                    int zrows = (int)AS_INT(rows_val);
-                    int zcols = (int)AS_INT(cols_val);
-                    if (zrows <= 0 || zcols <= 0) {
-                        runtime_error(vm, "Ruh-roh! Matrix.zeros() dimensions must be positive, got %dx%d, pup!", zrows, zcols);
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    int zrows = (int)AS_INT(rows_val);
+                    int zcols = (int)AS_INT(cols_val);
                     ObjMatrix* matrix = new_matrix(zrows, zcols, 0.0);
+                    if (matrix == NULL) {
+                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     PUSH(OBJ_VAL(matrix));
                     DISPATCH();
                 }
@@ -2370,6 +2404,9 @@ static void* dispatch_table[] = {
                     Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     rows = (int)AS_INT(rows_val);
@@ -2387,6 +2424,9 @@ static void* dispatch_table[] = {
                         runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
                         return INTERPRET_RUNTIME_ERROR;
                     }
+                    if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
                     rows = (int)AS_INT(rows_val);
                     cols = (int)AS_INT(cols_val);
                 } else {
@@ -2400,6 +2440,10 @@ static void* dispatch_table[] = {
                 }
 
                 ObjMatrix* matrix = new_matrix(rows, cols, fill);
+                if (matrix == NULL) {
+                    runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
                 PUSH(OBJ_VAL(matrix));
                 DISPATCH();
             }
@@ -2477,6 +2521,10 @@ static void* dispatch_table[] = {
             CASE(OP_FOR_INT_STEP): {
                 uint8_t var_slot = READ_BYTE();
                 uint16_t offset = READ_SHORT();
+                if (frame->slots[var_slot].as.integer == INT64_MAX) {
+                    runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
                 frame->slots[var_slot].as.integer++;
                 frame->ip -= offset;
                 DISPATCH();
