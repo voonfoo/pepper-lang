@@ -55,6 +55,11 @@ static ASTNode* binary(Parser* p, ASTNode* left);
 static ASTNode* call(Parser* p, ASTNode* left);
 static ASTNode* index_expr(Parser* p, ASTNode* left);
 static ASTNode* member(Parser* p, ASTNode* left);
+static ASTNode* constructor_expr(Parser* p);   /* good()/bad()/something() */
+static ASTNode* nothing_literal(Parser* p);    /* nothing */
+static ASTNode* snag_postfix(Parser* p, ASTNode* left);
+static ASTNode* or_infix(Parser* p, ASTNode* left);  /* `or` and `or else` */
+static bool check_identifier(Parser* p, const char* text);
 
 static ParseRule* get_rule(TokenType type);
 static ASTNode* parse_expression(Parser* p, Precedence min_prec);
@@ -262,6 +267,31 @@ static ASTNode* parse_type_annotation_inner(Parser* p) {
         node->type_ann.fn_param_types = NULL;
         node->type_ann.fn_param_count = 0;
         node->type_ann.fn_return_type = NULL;
+        return node;
+    }
+
+    /* Contextual result[T] / maybe[T] types. `result` and `maybe` are NOT
+     * reserved words (to avoid colliding with existing identifiers), so they are
+     * recognized as type constructors only here, when an identifier with that
+     * lexeme is immediately followed by '['. Otherwise `result`/`maybe` is a
+     * plain type-name identifier (e.g. a breed). */
+    if (check_identifier(p, "result") || check_identifier(p, "maybe")) {
+        advance(p);  /* consume the result/maybe identifier */
+        Token kw = p->previous;
+        ASTNode* node = make_node(p, NODE_TYPE_ANNOTATION);
+        node->type_ann.name = kw;
+        node->type_ann.fn_param_types = NULL;
+        node->type_ann.fn_param_count = 0;
+        node->type_ann.fn_return_type = NULL;
+        if (check(p, TOKEN_LEFT_BRACKET)) {
+            advance(p);  /* consume '[' */
+            node->type_ann.inner_type = parse_type_annotation(p);
+            consume(p, TOKEN_RIGHT_BRACKET,
+                    "expected ']' after result/maybe inner type, pup!");
+        } else {
+            /* Bare identifier used as a type name (not result[T]/maybe[T]). */
+            node->type_ann.inner_type = NULL;
+        }
         return node;
     }
 
@@ -771,6 +801,56 @@ static ASTNode* binary(Parser* p, ASTNode* left) {
     return node;
 }
 
+/* Infix rule for `or`. Detects the two-token `or else` sequence (a quick maybe
+ * unwrap) and emits NODE_OR_ELSE; otherwise falls back to a plain logical-or
+ * NODE_BINARY. No new keyword is needed -- `else` is matched by token type. */
+static ASTNode* or_infix(Parser* p, ASTNode* left) {
+    if (p->current.type == TOKEN_ELSE) {
+        advance(p);  /* consume 'else' */
+        ASTNode* node = make_node(p, NODE_OR_ELSE);
+        /* RHS binds like or's right operand (left-associative). */
+        ASTNode* default_expr = parse_expression(p, (Precedence)(PREC_OR + 1));
+        node->or_else.maybe_expr = left;
+        node->or_else.default_expr = default_expr;
+        return node;
+    }
+    ASTNode* right = parse_expression(p, (Precedence)(PREC_OR + 1));
+    ASTNode* node = make_node(p, NODE_BINARY);
+    node->binary.op = TOKEN_OR;
+    node->binary.left = left;
+    node->binary.right = right;
+    return node;
+}
+
+/* Prefix rule for good(v) / bad(msg) / something(v). The constructor keyword is
+ * in p->previous; parse a parenthesized payload expression. */
+static ASTNode* constructor_expr(Parser* p) {
+    TokenType variant = p->previous.type;
+    ASTNode* node = make_node(p, NODE_CONSTRUCTOR_EXPR);
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after constructor, pup!");
+    ASTNode* payload = expression(p);
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after constructor argument, pup!");
+    node->constructor_expr.variant_token = variant;
+    node->constructor_expr.payload = payload;
+    return node;
+}
+
+/* Prefix rule for the bare `nothing` literal (an absent maybe). */
+static ASTNode* nothing_literal(Parser* p) {
+    ASTNode* node = make_node(p, NODE_CONSTRUCTOR_EXPR);
+    node->constructor_expr.variant_token = TOKEN_NOTHING;
+    node->constructor_expr.payload = NULL;
+    return node;
+}
+
+/* Postfix rule for `expr snag` (propagate a bad result). The snag token is in
+ * p->previous; no right operand is consumed. */
+static ASTNode* snag_postfix(Parser* p, ASTNode* left) {
+    ASTNode* node = make_node(p, NODE_SNAG_EXPR);
+    node->snag_expr.operand = left;
+    return node;
+}
+
 static ASTNode* call(Parser* p, ASTNode* left) {
     int line = p->previous.line;
     int col = p->previous.column;
@@ -952,8 +1032,15 @@ static ParseRule rules[TOKEN_COUNT] = {
 
     /* Logical */
     [TOKEN_AND]           = { NULL,      binary,     PREC_AND },
-    [TOKEN_OR]            = { NULL,      binary,     PREC_OR },
+    [TOKEN_OR]            = { NULL,      or_infix,   PREC_OR },
     [TOKEN_NOT]           = { unary,     NULL,       PREC_NONE },
+
+    /* Error-handling constructors and the snag postfix operator */
+    [TOKEN_GOOD]          = { constructor_expr, NULL, PREC_NONE },
+    [TOKEN_BAD]           = { constructor_expr, NULL, PREC_NONE },
+    [TOKEN_SOMETHING]     = { constructor_expr, NULL, PREC_NONE },
+    [TOKEN_NOTHING]       = { nothing_literal,  NULL, PREC_NONE },
+    [TOKEN_SNAG]          = { NULL,      snag_postfix, PREC_CALL },
 
     /* Grouping and postfix */
     [TOKEN_LEFT_PAREN]    = { grouping,  call,       PREC_CALL },
@@ -1825,6 +1912,39 @@ static ASTNode* parse_dig(Parser* p) {
             ARRAY_PUSH(value_counts, int, 0);
             ARRAY_PUSH(type_names, Token, type_name);
             ARRAY_PUSH(binding_names, Token, binding);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_GOOD) || check(p, TOKEN_BAD) ||
+                   check(p, TOKEN_SOMETHING)) {
+            /* Variant arm with a binding: bone good(n): / bad(m): / something(v): */
+            TokenType vt = p->current.type;
+            advance(p); /* consume constructor keyword */
+            consume(p, TOKEN_LEFT_PAREN, "expected '(' after variant pattern, pup!");
+            consume(p, TOKEN_IDENTIFIER, "expected binding name in variant pattern, pup!");
+            Token binding = p->previous;
+            consume(p, TOKEN_RIGHT_PAREN, "expected ')' after variant binding, pup!");
+            consume(p, TOKEN_COLON, "expected ':' after bone variant pattern");
+
+            BonePatternKind bk = (vt == TOKEN_GOOD)      ? BONE_RESULT_GOOD
+                               : (vt == TOKEN_BAD)       ? BONE_RESULT_BAD
+                               :                           BONE_MAYBE_SOMETHING;
+            ARRAY_PUSH(kinds, BonePatternKind, bk);
+            ARRAY_PUSH(values, ASTNode**, NULL);
+            ARRAY_PUSH(value_counts, int, 0);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, binding);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_NOTHING)) {
+            /* Variant arm with no binding: bone nothing: */
+            advance(p); /* consume 'nothing' */
+            consume(p, TOKEN_COLON, "expected ':' after bone nothing pattern");
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_MAYBE_NOTHING);
+            ARRAY_PUSH(values, ASTNode**, NULL);
+            ARRAY_PUSH(value_counts, int, 0);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, zero_token);
             ARRAY_PUSH(guards, ASTNode*, NULL);
 
         } else if (check(p, TOKEN_IDENTIFIER) && p->current.length == 1 &&
