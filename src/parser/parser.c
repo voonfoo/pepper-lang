@@ -1205,6 +1205,11 @@ static ASTNode* parse_let_or_mut(Parser* p, bool is_mutable) {
 
     NodeType nt = is_mutable ? NODE_MUT_DECL : NODE_LET_DECL;
     ASTNode* node = make_node(p, nt);
+    /* Anchor to the variable name, not p->previous: consume_newline() above made
+     * p->previous the NEWLINE token, whose coordinates point at the *next* line
+     * (column 0). Diagnostics on this declaration must point at the name. */
+    node->line = name.line;
+    node->column = name.column;
     node->var_decl.name = name;
     node->var_decl.type_ann = type_ann;
     node->var_decl.initializer = init;

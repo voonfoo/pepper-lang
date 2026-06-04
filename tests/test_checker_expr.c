@@ -493,6 +493,16 @@ void test_result_keyword_as_identifier_still_ok(void) {
     TEST_ASSERT_FALSE(r.had_error);
 }
 
+/* A type-mismatched let still defines the variable, so a later use does NOT
+ * cascade into a spurious 'undefined variable' error: exactly one error. */
+void test_let_mismatch_no_undefined_cascade(void) {
+    CheckResult r = check_source(
+        "let n: int = good(1)\n"   /* result[int] -> int mismatch: 1 error */
+        "bark(n)\n");              /* n must still resolve (no cascade) */
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(1, r.error_count);
+}
+
 /* ================================================================
  *  Main
  * ================================================================ */
@@ -582,6 +592,7 @@ int main(void) {
     RUN_TEST(test_dig_result_missing_arm_is_error);
     RUN_TEST(test_dig_good_binding_typed_as_ok);
     RUN_TEST(test_result_keyword_as_identifier_still_ok);
+    RUN_TEST(test_let_mismatch_no_undefined_cascade);
 
     return UNITY_END();
 }

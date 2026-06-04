@@ -3114,6 +3114,71 @@ void test_eh_snag_outside_result_fn_rejected(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* Soundness: a stdlib safe-variant's result[T] return is enforced in FILE mode,
+ * not just the REPL (regression for the register-order checker hole). */
+void test_eh_stdlib_result_type_enforced(void) {
+    InterpretResult r = run_program(
+        "retrieve try_int from \"str\"\n"
+        "let n: int = try_int(\"42\")\n"  /* try_int returns result[int], not int */
+        "bark(n)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+/* Soundness: a plain stdlib return type is also enforced in file mode. */
+void test_eh_stdlib_plain_type_enforced(void) {
+    InterpretResult r = run_program(
+        "retrieve upper from \"str\"\n"
+        "let b: bool = upper(\"hi\")\n"   /* upper returns str, not bool */
+        "bark(b)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+/* A correctly-typed stdlib safe variant still type-checks in file mode. */
+void test_eh_stdlib_result_correct_ok(void) {
+    InterpretResult r = run_program(
+        "retrieve try_int from \"str\"\n"
+        "let res: result[int] = try_int(\"42\")\n"
+        "dig res:\n"
+        "    bone good(n):\n"
+        "        bark(n)\n"
+        "    bone bad(m):\n"
+        "        bark(m)\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
+}
+
+void test_eh_duplicate_good_arm_rejected(void) {
+    InterpretResult r = run_program(
+        "let res: result[int] = good(1)\n"
+        "dig res:\n"
+        "    bone good(n):\n"
+        "        bark(n)\n"
+        "    bone good(m):\n"
+        "        bark(m)\n"
+        "    bone bad(e):\n"
+        "        bark(e)\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_eh_duplicate_nothing_arm_rejected(void) {
+    InterpretResult r = run_program(
+        "let m: maybe[int] = nothing\n"
+        "dig m:\n"
+        "    bone something(v):\n"
+        "        bark(v)\n"
+        "    bone nothing:\n"
+        "        bark(\"a\")\n"
+        "    bone nothing:\n"
+        "        bark(\"b\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3409,6 +3474,11 @@ int main(void) {
     RUN_TEST(test_eh_good_wrong_type_rejected);
     RUN_TEST(test_eh_dig_result_missing_arm_rejected);
     RUN_TEST(test_eh_snag_outside_result_fn_rejected);
+    RUN_TEST(test_eh_stdlib_result_type_enforced);
+    RUN_TEST(test_eh_stdlib_plain_type_enforced);
+    RUN_TEST(test_eh_stdlib_result_correct_ok);
+    RUN_TEST(test_eh_duplicate_good_arm_rejected);
+    RUN_TEST(test_eh_duplicate_nothing_arm_rejected);
 
     return UNITY_END();
 }

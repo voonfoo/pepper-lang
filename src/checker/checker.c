@@ -1218,7 +1218,10 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
             !types_assignable(&var_type, &init_type, &c->breeds)) {
             type_error(c, node, "type error: expected %s, got %s",
                        type_name_full(&var_type), type_name_full(&init_type));
-            return TYPE_ERROR_VAL;
+            /* Recover: fall through and still define the variable with its
+             * annotated type, so later uses don't cascade into spurious
+             * 'undefined variable' errors. The reported mismatch already fails
+             * the compile. */
         }
     } else {
         /* No annotation -- check initializer without expected type */
@@ -2700,10 +2703,18 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
         bool has_good = false, has_bad = false, has_some = false, has_nothing = false;
         for (int i = 0; i < bone_count; i++) {
             switch (node->dig_stmt.bone_kinds[i]) {
-                case BONE_RESULT_GOOD:     has_good = true; break;
-                case BONE_RESULT_BAD:      has_bad = true; break;
-                case BONE_MAYBE_SOMETHING: has_some = true; break;
-                case BONE_MAYBE_NOTHING:   has_nothing = true; break;
+                case BONE_RESULT_GOOD:
+                    if (has_good) type_error(c, node, "duplicate bone good arm -- already handled in an earlier arm, pup!");
+                    has_good = true; break;
+                case BONE_RESULT_BAD:
+                    if (has_bad) type_error(c, node, "duplicate bone bad arm -- already handled in an earlier arm, pup!");
+                    has_bad = true; break;
+                case BONE_MAYBE_SOMETHING:
+                    if (has_some) type_error(c, node, "duplicate bone something arm -- already handled in an earlier arm, pup!");
+                    has_some = true; break;
+                case BONE_MAYBE_NOTHING:
+                    if (has_nothing) type_error(c, node, "duplicate bone nothing arm -- already handled in an earlier arm, pup!");
+                    has_nothing = true; break;
                 case BONE_WILDCARD:        break;  /* always allowed */
                 default:
                     type_error(c, node,
@@ -3971,11 +3982,18 @@ static PepperType check_grouping(Checker* c, ASTNode* node) {
 
 /* Check if a non-null-terminated name refers to a stdlib module. */
 static bool is_stdlib_module(const char* name, int len) {
-    char buf[64];
-    if (len >= (int)sizeof(buf)) return false;
-    memcpy(buf, name, (size_t)len);
-    buf[len] = '\0';
-    return is_stdlib_module_name(buf);
+    /* Recognize stdlib modules from the checker's OWN static module set, not the
+     * runtime VM registry. The registry is populated by register_all_stdlib(),
+     * which in file mode runs only just before vm_interpret() -- after check().
+     * Delegating to it (is_stdlib_module_name) left the registry empty during
+     * checking, so every stdlib import was poison-typed (TYPE_ERROR) and any
+     * mis-typed `let n: T = stdlib_call(...)` was silently accepted in both
+     * `pepper run` and `pepper check`. These four names are exactly the modules
+     * for which get_stdlib_type_sigs / *_names provide signatures. */
+    return (len == 4 && memcmp(name, "math", 4) == 0) ||
+           (len == 3 && memcmp(name, "str", 3) == 0) ||
+           (len == 2 && memcmp(name, "io", 2) == 0) ||
+           (len == 2 && memcmp(name, "os", 2) == 0);
 }
 
 /* Known names for each stdlib module. Used for compile-time validation. */
