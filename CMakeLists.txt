@@ -5,14 +5,19 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# Sanitizers in Debug builds (global — must apply to all targets for consistent linking)
-add_compile_options(
-    $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fsanitize=address,undefined>
-    $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fno-omit-frame-pointer>
-)
-add_link_options(
-    $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fsanitize=address,undefined>
-)
+# Sanitizers in Debug builds (global — must apply to all targets for consistent linking).
+# Can be turned off (e.g. on macOS 15 + AppleClang 17, where the ASan runtime
+# deadlocks at startup) with -DPEPPER_ENABLE_SANITIZERS=OFF for a runnable Debug build.
+option(PEPPER_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds (non-MSVC)" ON)
+if(PEPPER_ENABLE_SANITIZERS)
+    add_compile_options(
+        $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fsanitize=address,undefined>
+        $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fno-omit-frame-pointer>
+    )
+    add_link_options(
+        $<$<AND:$<CONFIG:Debug>,$<NOT:$<C_COMPILER_ID:MSVC>>>:-fsanitize=address,undefined>
+    )
+endif()
 
 # Optimization in Release builds
 add_compile_options(
