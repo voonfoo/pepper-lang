@@ -395,6 +395,53 @@ void test_plain_or_still_binary(void) {
     TEST_ASSERT_EQUAL_INT(TOKEN_OR, n->binary.op);
 }
 
+/* ---------- Pipe operator |> (desugars to NODE_CALL) ---------- */
+
+void test_pipe_into_name(void) {
+    /* `x |> f`  ->  f(x) */
+    ASTNode* n = parse_expr("x |> f");
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->type);
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->call.callee->type);
+    TEST_ASSERT_EQUAL_INT(1, n->call.arg_count);
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->call.args[0]->type);  /* x */
+}
+
+void test_pipe_into_call_prepends_arg(void) {
+    /* `x |> f(a)`  ->  f(x, a) */
+    ASTNode* n = parse_expr("x |> f(a)");
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->type);
+    TEST_ASSERT_EQUAL_INT(2, n->call.arg_count);
+    /* threaded value is first, original arg second */
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->call.args[0]->type);  /* x */
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->call.args[1]->type);  /* a */
+}
+
+void test_pipe_chain_left_assoc(void) {
+    /* `a |> f |> g`  ->  g(f(a)) : outer call is g, its arg is f(a) */
+    ASTNode* n = parse_expr("a |> f |> g");
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->type);
+    TEST_ASSERT_EQUAL_INT(1, n->call.arg_count);
+    ASTNode* inner = n->call.args[0];
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, inner->type);  /* f(a) */
+    TEST_ASSERT_EQUAL_INT(1, inner->call.arg_count);
+}
+
+void test_pipe_into_member_call(void) {
+    /* `x |> p.dist(a)`  ->  call whose callee is a member, with x prepended */
+    ASTNode* n = parse_expr("x |> p.dist(a)");
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->type);
+    TEST_ASSERT_EQUAL_INT(NODE_MEMBER, n->call.callee->type);
+    TEST_ASSERT_EQUAL_INT(2, n->call.arg_count);  /* x, a */
+}
+
+void test_pipe_trailing_operator_binds_result(void) {
+    /* `x |> f == 1`  ->  (x |> f) == 1 : top node is the comparison */
+    ASTNode* n = parse_expr("x |> f == 1");
+    TEST_ASSERT_EQUAL_INT(NODE_BINARY, n->type);
+    TEST_ASSERT_EQUAL_INT(TOKEN_EQUAL_EQUAL, n->binary.op);
+    TEST_ASSERT_EQUAL_INT(NODE_CALL, n->binary.left->type);  /* f(x) */
+}
+
 /* ---------- Main ---------- */
 
 int main(void) {
@@ -463,6 +510,13 @@ int main(void) {
     RUN_TEST(test_snag_postfix);
     RUN_TEST(test_or_else);
     RUN_TEST(test_plain_or_still_binary);
+
+    /* Pipe operator */
+    RUN_TEST(test_pipe_into_name);
+    RUN_TEST(test_pipe_into_call_prepends_arg);
+    RUN_TEST(test_pipe_chain_left_assoc);
+    RUN_TEST(test_pipe_into_member_call);
+    RUN_TEST(test_pipe_trailing_operator_binds_result);
 
     return UNITY_END();
 }

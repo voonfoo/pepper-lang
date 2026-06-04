@@ -1,0 +1,52 @@
+# Pipe operator |>
+#
+# `x |> f` threads x into f as its FIRST positional argument:
+#   x |> f          ==  f(x)
+#   x |> f(a, b)    ==  f(x, a, b)
+#   x |> obj.m(a)   ==  obj.m(x, a)   (obj stays the receiver)
+# Chains read top-to-bottom and are left-associative, so deep nesting reads as
+# a straight pipeline instead of inside-out.
+
+retrieve trim, upper, try_int from "str"
+
+fn double(x: int): int:
+    fetch x * 2
+
+fn add(a: int, b: int): int:
+    fetch a + b
+
+# Basic threading and chaining.
+bark(5 |> double)               # double(5)            -> 10
+bark(3 |> add(4))               # add(3, 4)            -> 7
+bark(5 |> double |> double)     # double(double(5))    -> 20
+
+# Pipe into standard-library functions.
+bark("  woof  " |> trim |> upper)   # upper(trim("  woof  ")) -> "WOOF"
+
+# Trailing operators apply to the pipeline's result.
+bark(5 |> double == 10)         # (5 |> double) == 10  -> true
+
+# Composes with error handling: snag stays outermost, so a failed parse
+# propagates out of the function.
+fn parse_doubled(s: str): result[int]:
+    let n: int = s |> trim |> try_int snag
+    fetch good(n * 2)
+
+dig parse_doubled("  21  "):
+    bone good(v):
+        bark(f"doubled: {v}")
+    bone bad(msg):
+        bark(f"ruh-roh: {msg}")
+    else:
+        bark("unreachable")
+
+dig parse_doubled("not-a-number"):
+    bone good(v):
+        bark(f"doubled: {v}")
+    bone bad(msg):
+        bark("could not parse the input")
+    else:
+        bark("unreachable")
+
+# Bitwise OR is untouched -- only `|` immediately followed by `>` is a pipe.
+bark(f"12 | 10 = {12 | 10}")    # 14

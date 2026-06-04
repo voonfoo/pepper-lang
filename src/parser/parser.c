@@ -17,6 +17,7 @@
 typedef enum {
     PREC_NONE,
     PREC_OR,          /* or */
+    PREC_PIPE,        /* |> (looser than everything but or/or else) */
     PREC_AND,         /* and */
     PREC_EQUALITY,    /* == != */
     PREC_COMPARISON,  /* < > <= >= */
@@ -59,6 +60,7 @@ static ASTNode* constructor_expr(Parser* p);   /* good()/bad()/something() */
 static ASTNode* nothing_literal(Parser* p);    /* nothing */
 static ASTNode* snag_postfix(Parser* p, ASTNode* left);
 static ASTNode* or_infix(Parser* p, ASTNode* left);  /* `or` and `or else` */
+static ASTNode* pipe_infix(Parser* p, ASTNode* left); /* `|>` */
 static bool check_identifier(Parser* p, const char* text);
 
 static ParseRule* get_rule(TokenType type);
@@ -851,6 +853,74 @@ static ASTNode* snag_postfix(Parser* p, ASTNode* left) {
     return node;
 }
 
+/* Thread `value` into `target` as the FIRST positional argument of the call it
+ * denotes, returning the rewritten node (or NULL on a bad target, after
+ * reporting an error):
+ *   f            -> f(value)
+ *   f(a, b)      -> f(value, a, b)
+ *   obj.m        -> obj.m(value)            (obj stays the receiver)
+ *   obj.m(a)     -> obj.m(value, a)
+ *   target snag  -> (threaded target) snag  (snag stays outermost)
+ * Recursing under a NODE_SNAG_EXPR lets `x |> read_file_result snag` mean
+ * `read_file_result(x) snag`, since snag binds tightly to the bare name. */
+static ASTNode* pipe_thread(Parser* p, ASTNode* target, ASTNode* value) {
+    if (target == NULL) return NULL;
+
+    if (target->type == NODE_SNAG_EXPR) {
+        target->snag_expr.operand = pipe_thread(p, target->snag_expr.operand, value);
+        return target->snag_expr.operand == NULL ? NULL : target;
+    }
+
+    if (target->type == NODE_CALL) {
+        int old = target->call.arg_count;
+        ASTNode** new_args = arena_new(p->arena, ASTNode*, old + 1);
+        new_args[0] = value;
+        for (int i = 0; i < old; i++) new_args[i + 1] = target->call.args[i];
+        target->call.args = new_args;
+        /* Keep args[i] <-> arg_names[i] aligned: the threaded value is a
+         * positional argument (a null-start name token) in slot 0. */
+        if (target->call.arg_names != NULL) {
+            Token* new_names = arena_new(p->arena, Token, old + 1);
+            memset(&new_names[0], 0, sizeof(Token));
+            for (int i = 0; i < old; i++) new_names[i + 1] = target->call.arg_names[i];
+            target->call.arg_names = new_names;
+        }
+        target->call.arg_count = old + 1;
+        return target;
+    }
+
+    if (target->type == NODE_IDENTIFIER || target->type == NODE_MEMBER) {
+        ASTNode* call_node = arena_new(p->arena, ASTNode, 1);
+        call_node->type = NODE_CALL;
+        call_node->line = target->line;
+        call_node->column = target->column;
+        ASTNode** args = arena_new(p->arena, ASTNode*, 1);
+        args[0] = value;
+        call_node->call.callee = target;
+        call_node->call.args = args;
+        call_node->call.arg_count = 1;
+        call_node->call.arg_names = NULL;
+        return call_node;
+    }
+
+    error_at(p, &p->previous, "the right side of '|>' must be a function call or a name, pup!");
+    return NULL;
+}
+
+/* Infix rule for the pipe operator `|>`. Desugars `left |> rhs` into a plain
+ * NODE_CALL by threading `left` in as the first positional argument, so the
+ * checker, compiler, and VM treat it as an ordinary call (full arity/named-arg/
+ * method-dispatch correctness for free). The RHS is parsed at PREC_CALL so it
+ * binds just the immediate call/name chain (incl. a trailing snag); trailing
+ * binary operators apply to the pipe result. Left-associative:
+ * `a |> f |> g` -> `g(f(a))`. */
+static ASTNode* pipe_infix(Parser* p, ASTNode* left) {
+    ASTNode* rhs = parse_expression(p, PREC_CALL);
+    if (rhs == NULL) return left;  /* parse error already reported */
+    ASTNode* threaded = pipe_thread(p, rhs, left);
+    return threaded == NULL ? left : threaded;
+}
+
 static ASTNode* call(Parser* p, ASTNode* left) {
     int line = p->previous.line;
     int col = p->previous.column;
@@ -1034,6 +1104,9 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_AND]           = { NULL,      binary,     PREC_AND },
     [TOKEN_OR]            = { NULL,      or_infix,   PREC_OR },
     [TOKEN_NOT]           = { unary,     NULL,       PREC_NONE },
+
+    /* Pipe: left-to-right call threading */
+    [TOKEN_PIPE_ARROW]    = { NULL,      pipe_infix, PREC_PIPE },
 
     /* Error-handling constructors and the snag postfix operator */
     [TOKEN_GOOD]          = { constructor_expr, NULL, PREC_NONE },

@@ -17,7 +17,8 @@ ROOT="$(cd "$DIR/.." && pwd)"
 GOLDEN="$DIR/golden"
 
 EXAMPLES="hello fizzbuzz primes fibonacci sorting breeds closures demo \
-nqueens knapsack lcs edit_distance graph_bfs astar dijkstra error_handling"
+nqueens knapsack lcs edit_distance graph_bfs astar dijkstra error_handling \
+pipeline"
 
 mkdir -p "$GOLDEN"
 fail=0
