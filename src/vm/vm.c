@@ -456,6 +456,67 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
+    /* sum() -> int|float: sum of a numeric array (0 if empty) */
+    if (method_name->length == 3 && memcmp(method_name->chars, "sum", 3) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "sum() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n == 0) { vm->stack_top[-1] = INT_VAL(0); return INTERPRET_OK; }
+        Value first = ARRAY_GET(arr->elements, Value, 0);
+        if (IS_INT(first)) {
+            int64_t total = 0;
+            for (int i = 0; i < n; i++) {
+                Value e = ARRAY_GET(arr->elements, Value, i);
+                if (!IS_INT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                if (int_add_overflow(total, AS_INT(e))) { runtime_error(vm, "Ruh-roh! That sum is too big for this pup, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                total += AS_INT(e);
+            }
+            vm->stack_top[-1] = INT_VAL(total);
+            return INTERPRET_OK;
+        }
+        if (IS_FLOAT(first)) {
+            double total = 0.0;
+            for (int i = 0; i < n; i++) {
+                Value e = ARRAY_GET(arr->elements, Value, i);
+                if (!IS_FLOAT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                total += AS_FLOAT(e);
+            }
+            vm->stack_top[-1] = FLOAT_VAL(total);
+            return INTERPRET_OK;
+        }
+        runtime_error(vm, "Ruh-roh! sum() needs an array of int or float, pup!");
+        return INTERPRET_RUNTIME_ERROR;
+    }
+
+    /* min() / max() -> element: smallest/largest of a non-empty comparable array */
+    if (method_name->length == 3 &&
+        (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {
+        bool want_min = (method_name->chars[1] == 'i');
+        if (arg_count != 0) {
+            runtime_error(vm, "min()/max() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n == 0) {
+            runtime_error(vm, "Ruh-roh! min()/max() needs a non-empty array, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value best = ARRAY_GET(arr->elements, Value, 0);
+        if (!IS_INT(best) && !IS_FLOAT(best) && !IS_STRING(best)) {
+            runtime_error(vm, "Ruh-roh! min()/max() needs an array of int, float, or str, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        for (int i = 1; i < n; i++) {
+            Value e = ARRAY_GET(arr->elements, Value, i);
+            int cmp = compare_values_asc(&e, &best);
+            if ((want_min && cmp < 0) || (!want_min && cmp > 0)) best = e;
+        }
+        vm->stack_top[-1] = best;
+        return INTERPRET_OK;
+    }
+
     runtime_error(vm, "Array has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;

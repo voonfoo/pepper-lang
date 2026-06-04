@@ -376,6 +376,18 @@ void test_string_find(void) {
     TEST_ASSERT_EQUAL_STRING("6\n-1\n", captured_output);
 }
 
+void test_array_sum(void) {
+    InterpretResult r = run_program("let a: [int] = [5, 2, 8, 1]\nbark(a.sum())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("16\n", captured_output);
+}
+
+void test_array_min_max(void) {
+    InterpretResult r = run_program("let a: [int] = [5, 2, 8, 1]\nbark(a.min())\nbark(a.max())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n8\n", captured_output);
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -424,6 +436,8 @@ int main(void) {
     RUN_TEST(test_array_sort_str);
     RUN_TEST(test_array_reverse);
     RUN_TEST(test_string_find);
+    RUN_TEST(test_array_sum);
+    RUN_TEST(test_array_min_max);
 
     return UNITY_END();
 }

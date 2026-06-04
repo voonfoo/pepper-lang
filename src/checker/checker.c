@@ -1441,6 +1441,40 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return recv_type;  /* reverses in place, returns the array */
         }
+        if (method_name.length == 3 && memcmp(method_name.start, "sum", 3) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "sum() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek == TYPE_INT) return TYPE_INT_VAL;
+                if (ek == TYPE_FLOAT) return TYPE_FLOAT_VAL;
+                if (ek != TYPE_ERROR) {
+                    type_error(c, node, "sum() needs an array of int or float, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_ERROR_VAL;
+        }
+        if (method_name.length == 3 &&
+            (memcmp(method_name.start, "min", 3) == 0 || memcmp(method_name.start, "max", 3) == 0)) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "min()/max() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek == TYPE_INT || ek == TYPE_FLOAT || ek == TYPE_STR) {
+                    return *recv_type.array.element_type;
+                }
+                if (ek != TYPE_ERROR) {
+                    type_error(c, node, "min()/max() needs an array of int, float, or str, pup!");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_ERROR_VAL;
+        }
         if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
             if (node->call.arg_count != 0) {
                 type_error(c, node, "pop() takes no arguments, pup!");
