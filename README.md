@@ -110,6 +110,23 @@ let nums: [int] = [1, 2, 3]
 let pair: (int, str) = (42, "answer")
 ```
 
+Arrays and strings carry useful methods, e.g. `arr.sort()`, `arr.sum()`,
+`arr.min()`/`max()`, `arr.reverse()`, `arr.join(sep)`, and `str.find(sub)`.
+
+### Operators
+
+Arithmetic (`+ - * / %`), comparison (`== != < > <= >=`), and logical
+(`and or not`) operators behave conventionally. In addition:
+
+- **Bitwise** (on `int`): `&`, `|`, `^`, `~`, `<<`, `>>`.
+- **Compound assignment**: `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+
+```poodle
+mut flags: int = 0
+flags |= 1 << 3      # set bit 3
+flags <<= 1
+```
+
 ### Functions and closures
 
 ```poodle
@@ -182,9 +199,10 @@ bark(read_file("out.txt"))
 
 | Module | Functions / constants |
 |---|---|
-| `"math"` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `sin`, `cos`, `tan`, `clamp`, `random`, `PI`, `E` |
+| `"math"` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `clamp`, `random`, `PI`, `E` |
 | `"str"` | `trim`, `upper`, `lower`, `contains`, `starts_with`, `ends_with`, `replace`, `repeat`, `to_int`, `to_float`, `is_numeric`, `pad_left`, `pad_right` |
 | `"io"` | `read_file`, `write_file`, `open`, `read`, `write`, `close`, `read_line` |
+| `"os"` | `args`, `getenv`, `exit`, `clock` |
 
 **Built-in functions** (no import needed): `bark(expr)`, `input(prompt: str): str`.
 
@@ -195,10 +213,12 @@ bark(read_file("out.txt"))
 ```
 build/pepper file.poodle              # run a script
 build/pepper run file.poodle          # explicit run subcommand
+build/pepper file.poodle arg1 arg2    # arguments after the script reach os.args()
 build/pepper file.poodle --disassemble  # print bytecode then run
 build/pepper file.poodle --debug        # trace execution
 build/pepper check file.poodle        # type-check only, no execution
 build/pepper                          # interactive REPL
+build/pepper --version
 build/pepper --help
 ```
 
