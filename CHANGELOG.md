@@ -9,6 +9,16 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Pipe Operator
+
+- **`|>`** threads a value into the next call as its first positional argument:
+  `x |> f(a)` means `f(x, a)`, `x |> obj.m(a)` means `obj.m(x, a)` (the receiver
+  is unchanged), and chains (`a |> f |> g`) are left-associative and read
+  top-to-bottom. The right side must be a function call or a name. It desugars to
+  an ordinary call in the parser, so it inherits all call semantics, and it
+  composes with error handling (`path |> read_file_result snag |> try_int snag`).
+  Bitwise `|` is unaffected. Example: `examples/pipeline.poodle`.
+
 ### Added — Error Handling
 
 Value-based error handling with two first-class types and no exceptions:

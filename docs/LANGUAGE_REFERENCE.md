@@ -268,7 +268,8 @@ let (a, b) = (10, "hello")
 | Comparison    | `<`, `>`, `<=`, `>=`          | left          |
 | Equality      | `==`, `!=`                    | left          |
 | Logical AND   | `and`                         | left          |
-| Logical OR    | `or`                          | left          |
+| Pipe          | `\|>`                         | left          |
+| Logical OR    | `or`, `or else`               | left          |
 
 ### 4.2 Arithmetic Operators
 
@@ -380,6 +381,40 @@ Collection methods are also accessed with `.`:
 let arr: [int] = [1, 2, 3]
 bark(arr.length())     # 3
 ```
+
+### 4.9 Pipe Operator `|>`
+
+`x |> f` threads `x` into the next call as its **first positional argument**, so
+deeply nested calls can be written as a straight left-to-right pipeline:
+
+```poodle
+x |> f              # f(x)
+x |> f(a, b)        # f(x, a, b)
+x |> obj.method(a)  # obj.method(x, a)   -- obj stays the receiver
+a |> f |> g         # g(f(a))            -- left-associative
+```
+
+The right side must be a function call or a name (a bare name is a one-argument
+call); anything else is a compile error. `|>` binds looser than every
+arithmetic, comparison, and bitwise operator but tighter than `or`/`or else`, so
+operators *before* the pipe bind into its left side and operators *after* the
+target apply to the result:
+
+```poodle
+let a: int  = x + 1 |> f        # f(x + 1)
+let ok: bool = (n |> double) == 10   # parenthesize: == is not part of the target
+```
+
+It composes with error handling — `snag` stays outermost, so a failure
+propagates out of the pipeline:
+
+```poodle
+fn read_count(path: str): result[int]:
+    fetch path |> read_file_result snag |> str.trim |> try_int snag
+```
+
+Only `|` immediately followed by `>` forms the operator, so bitwise `|`
+(`12 | 10`) is unaffected.
 
 ---
 

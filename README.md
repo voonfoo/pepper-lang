@@ -126,11 +126,15 @@ Arithmetic (`+ - * / %`), comparison (`== != < > <= >=`), and logical
 
 - **Bitwise** (on `int`): `&`, `|`, `^`, `~`, `<<`, `>>`.
 - **Compound assignment**: `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+- **Pipe** `|>`: threads a value into the next call as its first argument —
+  `x |> f(a)` means `f(x, a)`, and chains read top-to-bottom.
 
 ```poodle
 mut flags: int = 0
 flags |= 1 << 3      # set bit 3
 flags <<= 1
+
+let name: str = "  woof  " |> str.trim |> str.upper   # "WOOF"
 ```
 
 ### Functions and closures
@@ -289,6 +293,7 @@ The [`examples/`](examples/) directory contains runnable programs:
 | `astar.poodle` | Dicts, arrays, algorithms |
 | `primes.poodle` | Sieve of Eratosthenes |
 | `error_handling.poodle` | `result[T]`, `maybe[T]`, `snag`, `or else`, `dig` |
+| `pipeline.poodle` | `\|>` pipe operator, left-to-right call threading |
 
 ---
 

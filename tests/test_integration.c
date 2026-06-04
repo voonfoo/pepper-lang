@@ -3179,6 +3179,83 @@ void test_eh_duplicate_nothing_arm_rejected(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== Pipe operator |> ========== */
+
+void test_pipe_basic_thread(void) {
+    InterpretResult r = run_program(
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+        "bark(5 |> double)\n");        /* double(5) */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+}
+
+void test_pipe_prepends_first_arg(void) {
+    InterpretResult r = run_program(
+        "fn add(a: int, b: int): int:\n"
+        "    fetch a + b\n"
+        "bark(3 |> add(4))\n");        /* add(3, 4) */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+}
+
+void test_pipe_chain(void) {
+    InterpretResult r = run_program(
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+        "bark(5 |> double |> double)\n");  /* double(double(5)) */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("20\n", captured_output);
+}
+
+void test_pipe_into_stdlib_member(void) {
+    InterpretResult r = run_program(
+        "retrieve trim from \"str\"\n"
+        "bark(\"  hi  \" |> trim)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("hi\n", captured_output);
+}
+
+void test_pipe_trailing_operator(void) {
+    InterpretResult r = run_program(
+        "fn double(x: int): int:\n"
+        "    fetch x * 2\n"
+        "bark(5 |> double == 10)\n");   /* (5 |> double) == 10 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
+}
+
+/* Pipe composes with error handling: snag stays outermost. */
+void test_pipe_with_snag(void) {
+    InterpretResult r = run_program(
+        "retrieve trim, try_int from \"str\"\n"
+        "fn parse_doubled(s: str): result[int]:\n"
+        "    let n: int = s |> trim |> try_int snag\n"
+        "    fetch good(n * 2)\n"
+        "dig parse_doubled(\"  21  \"):\n"
+        "    bone good(v):\n"
+        "        bark(f\"doubled {v}\")\n"
+        "    bone bad(m):\n"
+        "        bark(f\"err {m}\")\n"
+        "    else:\n"
+        "        bark(\"x\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("doubled 42\n", captured_output);
+}
+
+/* Regression: bitwise | is untouched by the |> lexer change. */
+void test_pipe_bitwise_or_preserved(void) {
+    InterpretResult r = run_program("bark(12 | 10)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("14\n", captured_output);
+}
+
+/* A non-call/name on the right of |> is a parse (compile) error. */
+void test_pipe_bad_rhs_rejected(void) {
+    InterpretResult r = run_program("bark(5 |> 3)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3479,6 +3556,16 @@ int main(void) {
     RUN_TEST(test_eh_stdlib_result_correct_ok);
     RUN_TEST(test_eh_duplicate_good_arm_rejected);
     RUN_TEST(test_eh_duplicate_nothing_arm_rejected);
+
+    /* Pipe operator |> */
+    RUN_TEST(test_pipe_basic_thread);
+    RUN_TEST(test_pipe_prepends_first_arg);
+    RUN_TEST(test_pipe_chain);
+    RUN_TEST(test_pipe_into_stdlib_member);
+    RUN_TEST(test_pipe_trailing_operator);
+    RUN_TEST(test_pipe_with_snag);
+    RUN_TEST(test_pipe_bitwise_or_preserved);
+    RUN_TEST(test_pipe_bad_rhs_rejected);
 
     return UNITY_END();
 }
