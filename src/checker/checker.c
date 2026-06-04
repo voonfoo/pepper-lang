@@ -3667,7 +3667,9 @@ static bool is_stdlib_module(const char* name, int len) {
 /* Known names for each stdlib module. Used for compile-time validation. */
 static const char* math_names[] = {
     "abs", "min", "max", "pow", "sqrt", "floor", "ceil",
-    "sin", "cos", "tan", "PI", "E", "random", "clamp", NULL
+    "sin", "cos", "tan", "PI", "E", "random", "clamp",
+    "round", "sign", "exp", "log", "log2", "log10",
+    "asin", "acos", "atan", "atan2", NULL
 };
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
@@ -3704,6 +3706,16 @@ static const StdlibTypeSig math_sigs[] = {
     {"tan",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
     {"clamp",  3, {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT}, TYPE_INT,   false},
     {"random", 0, {0},                                 TYPE_FLOAT, false},
+    {"round",  1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"sign",   1, {TYPE_FLOAT},                        TYPE_INT,   false},
+    {"exp",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log",    1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log2",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"log10",  1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"asin",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false},
+    {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false},
     {"PI",     0, {0},                                 TYPE_FLOAT, true},
     {"E",      0, {0},                                 TYPE_FLOAT, true},
     {NULL,     0, {0},                                 0,          false}

@@ -155,6 +155,128 @@ static Value native_random(VM* vm, int arg_count, Value* args) {
     return FLOAT_VAL((double)rand() / ((double)RAND_MAX + 1.0));
 }
 
+static Value native_round(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("round", "expected a number, pup!");
+        return INT_VAL(0);
+    }
+    return INT_VAL((int64_t)round(x));
+}
+
+static Value native_sign(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("sign", "expected a number, pup!");
+        return INT_VAL(0);
+    }
+    return INT_VAL(x > 0 ? 1 : (x < 0 ? -1 : 0));
+}
+
+static Value native_exp(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("exp", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(exp(x));
+}
+
+/* Natural / base-2 / base-10 logarithms. Require a positive argument. */
+static Value native_log(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("log", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    if (x <= 0) {
+        native_error("log", "logarithm needs a positive number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(log(x));
+}
+
+static Value native_log2(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("log2", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    if (x <= 0) {
+        native_error("log2", "logarithm needs a positive number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(log2(x));
+}
+
+static Value native_log10(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("log10", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    if (x <= 0) {
+        native_error("log10", "logarithm needs a positive number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(log10(x));
+}
+
+/* Inverse trig. asin/acos require |x| <= 1. */
+static Value native_asin(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("asin", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    if (x < -1.0 || x > 1.0) {
+        native_error("asin", "asin needs a number between -1 and 1, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(asin(x));
+}
+
+static Value native_acos(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("acos", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    if (x < -1.0 || x > 1.0) {
+        native_error("acos", "acos needs a number between -1 and 1, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(acos(x));
+}
+
+static Value native_atan(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x;
+    if (!to_double(args[0], &x)) {
+        native_error("atan", "expected a number, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(atan(x));
+}
+
+static Value native_atan2(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double y, x;
+    if (!to_double(args[0], &y) || !to_double(args[1], &x)) {
+        native_error("atan2", "expected numbers, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(atan2(y, x));
+}
+
 /* --- Math module entries --- */
 
 static NativeEntry math_entries[] = {
@@ -170,6 +292,16 @@ static NativeEntry math_entries[] = {
     { "tan",    native_tan,    1, false, {0} },
     { "clamp",  native_clamp,  3, false, {0} },
     { "random", native_random, 0, false, {0} },
+    { "round",  native_round,  1, false, {0} },
+    { "sign",   native_sign,   1, false, {0} },
+    { "exp",    native_exp,    1, false, {0} },
+    { "log",    native_log,    1, false, {0} },
+    { "log2",   native_log2,   1, false, {0} },
+    { "log10",  native_log10,  1, false, {0} },
+    { "asin",   native_asin,   1, false, {0} },
+    { "acos",   native_acos,   1, false, {0} },
+    { "atan",   native_atan,   1, false, {0} },
+    { "atan2",  native_atan2,  2, false, {0} },
     /* Constants: is_constant=true, function=NULL */
     { "PI", NULL, 0, true, { .type = VAL_FLOAT, .as = { .floating = 3.14159265358979323846 } } },
     { "E",  NULL, 0, true, { .type = VAL_FLOAT, .as = { .floating = 2.71828182845904523536 } } },
