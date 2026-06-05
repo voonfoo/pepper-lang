@@ -625,6 +625,25 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
+    /* enumerate() -> [(int, T)] : pair each element with its index */
+    if (method_name->length == 9 && memcmp(method_name->chars, "enumerate", 9) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "enumerate() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        /* Tuples are objects; an array of them is tagged ELEM_INT like any
+         * object-element array literal (the tag is a placeholder there). */
+        ObjArray* result = new_array(ELEM_INT);
+        for (int i = 0; i < arr->elements.count; i++) {
+            Value pair[2] = { INT_VAL(i), ARRAY_GET(arr->elements, Value, i) };
+            ObjTuple* t = new_tuple(pair, 2);  /* retains the element */
+            ARRAY_PUSH(result->elements, Value, OBJ_VAL(t));  /* result owns its birth ref */
+        }
+        vm->stack_top -= arg_count + 1;  /* pop the receiver */
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
     /* min() / max() -> element: smallest/largest of a non-empty comparable array */
     if (method_name->length == 3 &&
         (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {

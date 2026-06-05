@@ -3516,6 +3516,45 @@ void test_if_statement_still_works(void) {
     TEST_ASSERT_EQUAL_STRING("neg\n", captured_output);
 }
 
+/* ========== Array method: enumerate ========== */
+
+void test_arr_enumerate(void) {
+    InterpretResult r = run_program(
+        "let words: [str] = [\"a\", \"b\", \"c\"]\n"
+        "loop p in words.enumerate():\n"
+        "    bark(f\"{p[0]}:{p[1]}\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0:a\n1:b\n2:c\n", captured_output);
+}
+
+void test_arr_enumerate_value(void) {
+    InterpretResult r = run_program(
+        "let nums: [int] = [10, 20]\n"
+        "bark(nums.enumerate())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[(0, 10), (1, 20)]\n", captured_output);
+}
+
+void test_arr_enumerate_empty(void) {
+    InterpretResult r = run_program(
+        "let xs: [int] = []\n"
+        "bark(xs.enumerate())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[]\n", captured_output);
+}
+
+void test_arr_enumerate_type(void) {
+    /* the result element is a (int, T) tuple -- indexing yields the right types */
+    InterpretResult r = run_program(
+        "let words: [str] = [\"x\", \"y\"]\n"
+        "let pairs: [(int, str)] = words.enumerate()\n"
+        "let i: int = pairs[1][0]\n"
+        "let s: str = pairs[1][1]\n"
+        "bark(f\"{i}{s}\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1y\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3866,6 +3905,12 @@ int main(void) {
     RUN_TEST(test_conditional_type_mismatch_errors);
     RUN_TEST(test_conditional_non_bool_condition_errors);
     RUN_TEST(test_if_statement_still_works);
+
+    /* Array method: enumerate */
+    RUN_TEST(test_arr_enumerate);
+    RUN_TEST(test_arr_enumerate_value);
+    RUN_TEST(test_arr_enumerate_empty);
+    RUN_TEST(test_arr_enumerate_type);
 
     return UNITY_END();
 }

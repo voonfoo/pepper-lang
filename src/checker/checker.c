@@ -1709,6 +1709,25 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return recv_type;  /* same array type [T] */
         }
+        if (method_name.length == 9 && memcmp(method_name.start, "enumerate", 9) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "enumerate() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            /* enumerate() -> [(int, T)] : array of (index, element) tuples. */
+            PepperType* tup = arena_new(c->arena, PepperType, 2);
+            tup[0] = TYPE_INT_VAL;
+            tup[1] = (recv_type.array.element_type != NULL)
+                     ? *recv_type.array.element_type : TYPE_ERROR_VAL;
+            PepperType* tuple_t = arena_new(c->arena, PepperType, 1);
+            tuple_t->kind = TYPE_TUPLE;
+            tuple_t->tuple.element_types = tup;
+            tuple_t->tuple.count = 2;
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = tuple_t;
+            return result;
+        }
         if (method_name.length == 3 &&
             (memcmp(method_name.start, "min", 3) == 0 || memcmp(method_name.start, "max", 3) == 0)) {
             if (node->call.arg_count != 0) {
