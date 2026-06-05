@@ -129,6 +129,9 @@ Arithmetic (`+ - * / %`), comparison (`== != < > <= >=`), and logical
 - **Compound assignment**: `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
 - **Pipe** `|>`: threads a value into the next call as its first argument —
   `x |> f(a)` means `f(x, a)`, and chains read top-to-bottom.
+- **Conditional expression** `then sniff cond else otherwise`: evaluates to
+  `then` if `cond` else `otherwise` (both branches same type) —
+  `let label: str = "even" sniff n % 2 == 0 else "odd"`.
 
 ```poodle
 mut flags: int = 0

@@ -2601,6 +2601,21 @@ static void emit_or_else(Compiler* c, ASTNode* node) {
     patch_jump(c, skip);
 }
 
+/* Conditional expression: leaves exactly one branch's value on the stack.
+ * OP_JUMP_IF_FALSE does not pop the condition, so pop it on both paths. */
+static void emit_ternary(Compiler* c, ASTNode* node) {
+    int line = node->line, col = node->column;
+    emit_node(c, node->ternary.condition);
+    int else_jump = emit_jump(c, OP_JUMP_IF_FALSE, line, col);
+    emit_byte(c, OP_POP, line, col);   /* discard condition (true path) */
+    emit_node(c, node->ternary.then_expr);
+    int end_jump = emit_jump(c, OP_JUMP, line, col);
+    patch_jump(c, else_jump);
+    emit_byte(c, OP_POP, line, col);   /* discard condition (false path) */
+    emit_node(c, node->ternary.else_expr);
+    patch_jump(c, end_jump);
+}
+
 static void emit_node(Compiler* c, ASTNode* node) {
     if (node == NULL || c->had_error) return;
 
@@ -2655,6 +2670,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
             break;
         case NODE_OR_ELSE:
             emit_or_else(c, node);
+            break;
+        case NODE_TERNARY:
+            emit_ternary(c, node);
             break;
 
         /* Statements */

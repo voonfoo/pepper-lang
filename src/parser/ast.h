@@ -25,6 +25,7 @@ typedef enum {
     NODE_CONSTRUCTOR_EXPR, /* good(v) / bad(msg) / something(v) / nothing */
     NODE_SNAG_EXPR,        /* expr snag (postfix result propagation) */
     NODE_OR_ELSE,          /* maybe_expr or else default_expr */
+    NODE_TERNARY,          /* then_expr sniff cond else else_expr */
 
     /* Statements */
     NODE_EXPRESSION_STMT,  /* expr at statement level */
@@ -91,6 +92,7 @@ struct ASTNode {
         struct { TokenType variant_token; ASTNode* payload; } constructor_expr;
         struct { ASTNode* operand; } snag_expr;
         struct { ASTNode* maybe_expr; ASTNode* default_expr; } or_else;
+        struct { ASTNode* then_expr; ASTNode* condition; ASTNode* else_expr; } ternary;
         struct {
             Token name; ASTNode* type_ann;
             ASTNode* initializer; bool is_mutable;

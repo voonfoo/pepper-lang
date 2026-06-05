@@ -448,6 +448,16 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
         string_buffer_append_char(buf, ')');
         break;
 
+    case NODE_TERNARY:
+        string_buffer_append(buf, "(ternary ", 9);
+        ast_print(node->ternary.condition, buf);
+        string_buffer_append_char(buf, ' ');
+        ast_print(node->ternary.then_expr, buf);
+        string_buffer_append_char(buf, ' ');
+        ast_print(node->ternary.else_expr, buf);
+        string_buffer_append_char(buf, ')');
+        break;
+
     } /* end switch */
 }
 

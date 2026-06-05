@@ -53,6 +53,23 @@ void test_arrow_lambda_no_params(void) {
     TEST_ASSERT_EQUAL_INT(0, n->fn_def.param_count);
 }
 
+void test_conditional_expression(void) {
+    /* a sniff c else b  ->  NODE_TERNARY{then=a, cond=c, else=b} */
+    ASTNode* n = parse_expr("a sniff c else b");
+    TEST_ASSERT_EQUAL_INT(NODE_TERNARY, n->type);
+    TEST_ASSERT_NOT_NULL(n->ternary.then_expr);
+    TEST_ASSERT_NOT_NULL(n->ternary.condition);
+    TEST_ASSERT_NOT_NULL(n->ternary.else_expr);
+    TEST_ASSERT_EQUAL_INT(NODE_IDENTIFIER, n->ternary.then_expr->type);
+}
+
+void test_conditional_right_associative(void) {
+    /* a sniff c1 else b sniff c2 else d  ->  a sniff c1 else (b sniff c2 else d) */
+    ASTNode* n = parse_expr("a sniff c1 else b sniff c2 else d");
+    TEST_ASSERT_EQUAL_INT(NODE_TERNARY, n->type);
+    TEST_ASSERT_EQUAL_INT(NODE_TERNARY, n->ternary.else_expr->type);
+}
+
 void test_float_literal(void) {
     ASTNode* n = parse_expr("3.14");
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->type);
@@ -471,6 +488,8 @@ int main(void) {
     RUN_TEST(test_integer_literal);
     RUN_TEST(test_arrow_lambda);
     RUN_TEST(test_arrow_lambda_no_params);
+    RUN_TEST(test_conditional_expression);
+    RUN_TEST(test_conditional_right_associative);
     RUN_TEST(test_float_literal);
     RUN_TEST(test_string_literal);
     RUN_TEST(test_bool_true);

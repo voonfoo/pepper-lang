@@ -418,6 +418,32 @@ Only `|` immediately followed by `>` forms the operator, so bitwise `|`
 
 ---
 
+### 4.10 Conditional Expression `sniff` / `else`
+
+`then sniff cond else otherwise` is an expression that evaluates to `then` when
+`cond` is true and to `otherwise` otherwise — the expression form of an
+if/else:
+
+```poodle
+let label: str = "even" sniff n % 2 == 0 else "odd"
+bark(100 + (5 sniff n > 5 else 0))     # the branch value is an ordinary operand
+```
+
+Both branches are single expressions and **must have the same type**, which is
+the type of the whole expression; `cond` must be `bool`. The operator is looser
+than every arithmetic/comparison operator, and chains are **right-associative**,
+so they read as if/elif/else:
+
+```poodle
+let sign: int = 1 sniff n > 0 else (-1 sniff n < 0 else 0)
+```
+
+This is distinct from the **statement** form `sniff cond:` … `else:` (§6.1); the
+conditional expression appears wherever a value is expected. For multi-statement
+branches, use the statement form.
+
+---
+
 ## 5. Statements
 
 ### 5.1 `bark` — Print

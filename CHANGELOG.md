@@ -9,6 +9,15 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Conditional expression
+
+- `then sniff cond else otherwise` is an expression that evaluates to `then`
+  when `cond` is true and `otherwise` when it is false (i.e. "then if cond else
+  otherwise"). Both branches are single expressions and must have the same type;
+  the condition must be `bool`. Chains are right-associative
+  (`a sniff c1 else b sniff c2 else d`), so they read as if/elif/else. The
+  statement form of `sniff` (`sniff cond:` … `else:`) is unchanged.
+
 ### Added — String methods `count`, `reverse`, `char_at`
 
 - `s.count(sub)` returns the number of non-overlapping occurrences of `sub`.
