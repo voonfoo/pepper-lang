@@ -784,6 +784,40 @@ bark(parts[0])        # "one"
 
 ---
 
+### `s.count(sub: str) -> int`
+
+Returns the number of non-overlapping occurrences of `sub` in `s`.
+
+```poodle
+bark("hello world".count("o"))  # 2
+bark("aaa".count("aa"))         # 1 (non-overlapping)
+```
+
+---
+
+### `s.reverse() -> str`
+
+Returns `s` reversed by Unicode code point (multi-byte characters stay intact).
+
+```poodle
+bark("hello".reverse())   # "olleh"
+bark("café".reverse())    # "éfac"
+```
+
+---
+
+### `s.char_at(i: int) -> str`
+
+Returns the `i`-th Unicode code point of `s` as a one-character string. Raises a
+runtime error if `i` is out of range.
+
+```poodle
+bark("hello".char_at(1))  # "e"
+bark("café".char_at(3))   # "é"
+```
+
+---
+
 ## Array Methods
 
 These methods are called with dot notation on any `[T]` array value. No import is required.
