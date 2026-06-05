@@ -1324,6 +1324,7 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 | `[T]` | `index_of` | `arr.index_of(val)` | `int` (or -1) |
 | `[T]` | `count` | `arr.count(val)` | `int` (occurrences of `val`) |
 | `[T]` | `unique` | `arr.unique()` | `[T]` (duplicates removed, first-seen order) |
+| `[T]` | `enumerate` | `arr.enumerate()` | `[(int, T)]` (each element paired with its index) |
 | `[T]` | `join` | `arr.join(delim)` | `str` |
 | `[T]` | `elements` | `arr.elements()` | `[T]` |
 | `dict[K,V]` | `has` | `d.has(key)` | `bool` |

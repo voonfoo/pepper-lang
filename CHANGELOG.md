@@ -9,6 +9,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Array method `enumerate`
+
+- `arr.enumerate()` returns `[(int, T)]`, pairing each element with its index, so
+  you can iterate with both: `loop p in arr.enumerate():` then `p[0]`/`p[1]`.
+
 ### Added — Conditional expression
 
 - `then sniff cond else otherwise` is an expression that evaluates to `then`
