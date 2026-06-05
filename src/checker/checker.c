@@ -4073,7 +4073,8 @@ static const char* math_names[] = {
     "abs", "min", "max", "pow", "sqrt", "floor", "ceil",
     "sin", "cos", "tan", "PI", "E", "random", "clamp",
     "round", "sign", "exp", "log", "log2", "log10",
-    "asin", "acos", "atan", "atan2", NULL
+    "asin", "acos", "atan", "atan2",
+    "gcd", "lcm", "factorial", "hypot", NULL
 };
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
@@ -4129,6 +4130,10 @@ static const StdlibTypeSig math_sigs[] = {
     {"acos",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
     {"atan",   1, {TYPE_FLOAT},                        TYPE_FLOAT, false, 0},
     {"atan2",  2, {TYPE_FLOAT, TYPE_FLOAT},             TYPE_FLOAT, false, 0},
+    {"gcd",       2, {TYPE_INT, TYPE_INT},              TYPE_INT,   false, 0},
+    {"lcm",       2, {TYPE_INT, TYPE_INT},              TYPE_INT,   false, 0},
+    {"factorial", 1, {TYPE_INT},                        TYPE_INT,   false, 0},
+    {"hypot",     2, {TYPE_FLOAT, TYPE_FLOAT},          TYPE_FLOAT, false, 0},
     {"PI",     0, {0},                                 TYPE_FLOAT, true,  0},
     {"E",      0, {0},                                 TYPE_FLOAT, true,  0},
     {NULL,     0, {0},                                 0,          false, 0}
@@ -4274,9 +4279,12 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
                     fsig->required_param_count = sig->param_count;
                     fsig->has_default = NULL;
                     fsig->accepts_any = false;
-                    /* math functions accept int OR float args (natives convert);
-                     * arity and numeric-ness are still enforced. */
-                    fsig->numeric_args = is_math;
+                    /* Most math functions accept int OR float args (natives
+                     * convert), which the sig encodes with TYPE_FLOAT params.
+                     * Functions declared with int params (gcd/lcm/factorial) are
+                     * int-strict, so don't relax their argument types. */
+                    fsig->numeric_args = is_math && sig->param_count > 0 &&
+                                         sig->param_types[0] == TYPE_FLOAT;
                     fsig->decl_line = name.line;
                     fsig->decl_column = name.column;
 
