@@ -9,6 +9,13 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — String methods `count`, `reverse`, `char_at`
+
+- `s.count(sub)` returns the number of non-overlapping occurrences of `sub`.
+  `s.reverse()` reverses `s` by Unicode code point (multi-byte characters stay
+  intact). `s.char_at(i)` returns the `i`-th code point as a one-character string
+  (runtime error if out of range).
+
 ### Added — Array methods `count` and `unique`
 
 - `arr.count(x)` returns the number of elements equal to `x` (its argument must

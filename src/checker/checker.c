@@ -1563,6 +1563,41 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             result.array.element_type = clone_type(&TYPE_STR_VAL, c->arena);
             return result;
         }
+        if (method_name.length == 5 && memcmp(method_name.start, "count", 5) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "count() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0],
+                           "count() argument must be str, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "reverse() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_STR_VAL;
+        }
+        if (method_name.length == 7 && memcmp(method_name.start, "char_at", 7) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "char_at() takes exactly 1 argument, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[0],
+                           "char_at() index must be int, got %s",
+                           type_name(arg_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_STR_VAL;
+        }
         if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
             type_error(c, node, "join() is not available on strings, pup! (use on arrays)");
             return TYPE_ERROR_VAL;

@@ -308,6 +308,78 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
+    /* count(sub) -> int : number of non-overlapping occurrences of sub */
+    if (method_name->length == 5 && memcmp(method_name->chars, "count", 5) == 0) {
+        CHECK_ARGS(vm, "count", arg_count, 1);
+        Value sub_val = peek(vm, 0);
+        if (!IS_STRING(sub_val)) {
+            runtime_error(vm, "count() argument must be a string, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* sub = AS_STRING(sub_val);
+        int64_t n = 0;
+        if (sub->length > 0 && sub->length <= str->length) {
+            int i = 0;
+            while (i + sub->length <= str->length) {
+                if (memcmp(str->chars + i, sub->chars, (size_t)sub->length) == 0) {
+                    n++;
+                    i += sub->length;  /* non-overlapping */
+                } else {
+                    i++;
+                }
+            }
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(n));
+        return INTERPRET_OK;
+    }
+
+    /* reverse() -> str : reverse by code points (UTF-8 aware) */
+    if (method_name->length == 7 && memcmp(method_name->chars, "reverse", 7) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "reverse() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int len = str->length;
+        char* buf = ALLOC(char, len + 1);
+        int out_pos = len;
+        int i = 0;
+        while (i < len) {
+            uint32_t cp;
+            int clen = utf8_decode(str->chars + i, len - i, &cp);
+            if (clen <= 0) clen = 1;
+            out_pos -= clen;
+            memcpy(buf + out_pos, str->chars + i, (size_t)clen);  /* code point bytes stay in order; code points reversed */
+            i += clen;
+        }
+        buf[len] = '\0';
+        ObjString* rev = take_string(buf, len);
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(rev));
+        return INTERPRET_OK;
+    }
+
+    /* char_at(i) -> str : the i-th code point as a one-character string */
+    if (method_name->length == 7 && memcmp(method_name->chars, "char_at", 7) == 0) {
+        CHECK_ARGS(vm, "char_at", arg_count, 1);
+        Value idx_val = peek(vm, 0);
+        if (!IS_INT(idx_val)) {
+            runtime_error(vm, "char_at() index must be an int, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        int cp_count = utf8_codepoint_count(str->chars, str->length);
+        if (idx < 0 || idx >= cp_count) {
+            runtime_error(vm, "char_at() index %lld out of range [0, %d), pup!",
+                          (long long)idx, cp_count);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjString* ch = utf8_codepoint_at(str->chars, str->length, (int)idx);
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(ch));
+        return INTERPRET_OK;
+    }
+
     runtime_error(vm, "String has no method '%.*s', pup!",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;

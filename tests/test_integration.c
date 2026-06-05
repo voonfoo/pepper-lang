@@ -3411,6 +3411,47 @@ void test_arr_count_type_enforced(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== String methods: count / reverse / char_at ========== */
+
+void test_str_count(void) {
+    InterpretResult r = run_program(
+        "bark(\"hello world\".count(\"o\"))\n"   /* 2 */
+        "bark(\"aaa\".count(\"aa\"))\n");        /* 1, non-overlapping */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n1\n", captured_output);
+}
+
+void test_str_reverse(void) {
+    InterpretResult r = run_program("bark(\"hello\".reverse())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("olleh\n", captured_output);
+}
+
+void test_str_reverse_utf8(void) {
+    /* reverse is code-point aware: the multi-byte é stays intact ("café"->"éfac"). */
+    InterpretResult r = run_program("bark(\"caf\\u00e9\".reverse())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("éfac\n", captured_output);
+}
+
+void test_str_char_at(void) {
+    InterpretResult r = run_program(
+        "bark(\"hello\".char_at(0))\n"   /* h */
+        "bark(\"hello\".char_at(4))\n"); /* o */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("h\no\n", captured_output);
+}
+
+void test_str_char_at_out_of_range(void) {
+    InterpretResult r = run_program("bark(\"hi\".char_at(5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_str_count_type_enforced(void) {
+    InterpretResult r = run_program("bark(\"hi\".count(3))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3744,6 +3785,14 @@ int main(void) {
     RUN_TEST(test_arr_unique);
     RUN_TEST(test_arr_unique_strings);
     RUN_TEST(test_arr_count_type_enforced);
+
+    /* String methods */
+    RUN_TEST(test_str_count);
+    RUN_TEST(test_str_reverse);
+    RUN_TEST(test_str_reverse_utf8);
+    RUN_TEST(test_str_char_at);
+    RUN_TEST(test_str_char_at_out_of_range);
+    RUN_TEST(test_str_count_type_enforced);
 
     return UNITY_END();
 }
