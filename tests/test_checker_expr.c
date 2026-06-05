@@ -322,6 +322,40 @@ void test_poison_suppresses_cascading(void) {
     TEST_ASSERT_NOT_NULL(strstr(r.errors[0].message, "undefined variable"));
 }
 
+/* ---------- "did you mean?" identifier suggestions ---------- */
+
+void test_did_you_mean_variable(void) {
+    CheckResult r = check_source("let count: int = 10\nbark(cont)\n");
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_NOT_NULL(strstr(r.errors[0].message, "did you mean 'count'?"));
+}
+
+void test_did_you_mean_function(void) {
+    CheckResult r = check_source(
+        "fn calculate(x: int): int:\n"
+        "    fetch x * 2\n"
+        "bark(calculat(5))\n");
+    TEST_ASSERT_TRUE(r.had_error);
+    /* the undefined-function error should suggest the close name */
+    int found = 0;
+    for (int i = 0; i < r.error_count; i++) {
+        if (strstr(r.errors[i].message, "did you mean 'calculate'?")) found = 1;
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
+void test_did_you_mean_assignment_target(void) {
+    CheckResult r = check_source("mut total: int = 0\ntotl = 5\n");
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_NOT_NULL(strstr(r.errors[0].message, "did you mean 'total'?"));
+}
+
+void test_no_suggestion_when_far(void) {
+    CheckResult r = check_source("let count: int = 10\nbark(zzzzzz)\n");
+    TEST_ASSERT_TRUE(r.had_error);
+    TEST_ASSERT_NULL(strstr(r.errors[0].message, "did you mean"));
+}
+
 void test_poison_in_binary(void) {
     /* y and z are both undefined -- each identifier lookup produces an error.
      * But the + operation itself produces no additional error (both operands are poison). */
@@ -558,6 +592,10 @@ int main(void) {
 
     /* Variable scope tests */
     RUN_TEST(test_undefined_variable);
+    RUN_TEST(test_did_you_mean_variable);
+    RUN_TEST(test_did_you_mean_function);
+    RUN_TEST(test_did_you_mean_assignment_target);
+    RUN_TEST(test_no_suggestion_when_far);
     RUN_TEST(test_redeclaration_same_scope);
 
     /* Immutability tests */

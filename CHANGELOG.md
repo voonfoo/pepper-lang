@@ -9,6 +9,14 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — "Did you mean?" diagnostics
+
+- When an identifier (variable, function, or assignment target) is undefined, the
+  type error now suggests the closest defined name by edit distance, e.g.
+  `undefined variable 'cont' -- did you mean 'count'?`. Suggestions appear only
+  for genuinely close names (within ~1/3 of the name's length) and are computed
+  with a bounded Levenshtein distance over the in-scope variables and functions.
+
 ### Added — Pipe Operator
 
 - **`|>`** threads a value into the next call as its first positional argument:
