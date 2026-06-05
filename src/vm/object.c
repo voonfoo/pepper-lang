@@ -270,7 +270,9 @@ ObjString* copy_string(const char* chars, int length) {
     /* Allocate new chars and copy. */
     char* heap_chars = ALLOC(char, length + 1);
     if (heap_chars == NULL) return NULL;
-    memcpy(heap_chars, chars, (size_t)length);
+    /* Guard the zero-length case: memcpy(dst, NULL, 0) is undefined behaviour
+     * (UBSan flags the null source), and an empty string copies nothing. */
+    if (length > 0) memcpy(heap_chars, chars, (size_t)length);
     heap_chars[length] = '\0';
 
     return allocate_string(heap_chars, length, hash);

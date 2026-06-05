@@ -1099,6 +1099,8 @@ static ASTNode* lambda_expr(Parser* p) {
     ASTNode* node = arena_new(p->arena, ASTNode, 1);
     node->type = NODE_FN_DEF; node->line = line; node->column = col;
     memset(&node->fn_def.name, 0, sizeof(Token));  /* anonymous: length 0 */
+    node->fn_def.name.start = "";  /* non-NULL so downstream copy_string(name, 0)
+                                    * never passes NULL to memcpy/hash (UBSan) */
     node->fn_def.params = arena_params;
     node->fn_def.param_count = count;
     node->fn_def.defaults = NULL;
