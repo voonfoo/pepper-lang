@@ -1333,6 +1333,7 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 | `dict[K,V]` | `length` | `d.length()` | `int` |
 | `dict[K,V]` | `keys` | `d.keys()` | `[K]` |
 | `dict[K,V]` | `values` | `d.values()` | `[V]` |
+| `dict[K,V]` | `items` | `d.items()` | `[(K, V)]` (key/value pairs) |
 | `dict[K,V]` | `merge` | `d.merge(other)` | `dict[K,V]` |
 | `set[T]` | `add` | `s.add(val)` | (void) |
 | `set[T]` | `remove` | `s.remove(val)` | (void) |

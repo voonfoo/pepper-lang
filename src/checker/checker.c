@@ -1894,6 +1894,26 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             result.array.element_type = recv_type.dict.value_type;
             return result;
         }
+        /* items() -> [(K, V)] : array of (key, value) tuples */
+        if (method_name.length == 5 && memcmp(method_name.start, "items", 5) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "items() takes no arguments, pup!");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType* tup = arena_new(c->arena, PepperType, 2);
+            tup[0] = (recv_type.dict.key_type != NULL)
+                     ? *recv_type.dict.key_type : TYPE_ERROR_VAL;
+            tup[1] = (recv_type.dict.value_type != NULL)
+                     ? *recv_type.dict.value_type : TYPE_ERROR_VAL;
+            PepperType* tuple_t = arena_new(c->arena, PepperType, 1);
+            tuple_t->kind = TYPE_TUPLE;
+            tuple_t->tuple.element_types = tup;
+            tuple_t->tuple.count = 2;
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = tuple_t;
+            return result;
+        }
         /* merge(other) -> dict[K, V] */
         if (method_name.length == 5 && memcmp(method_name.start, "merge", 5) == 0) {
             if (node->call.arg_count != 1) {

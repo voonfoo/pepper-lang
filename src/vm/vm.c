@@ -796,6 +796,26 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
         return INTERPRET_OK;
     }
 
+    /* items() -> [(K, V)] : array of (key, value) pairs */
+    if (method_name->length == 5 && memcmp(method_name->chars, "items", 5) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "items() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* arr = new_array(ELEM_INT);  /* array of tuples (object elements) */
+        int found = 0;
+        ValueEntry* entry;
+        VALUE_TABLE_FOREACH(&dict->table, entry) {
+            Value pair[2] = { entry->key, entry->value };
+            ObjTuple* t = new_tuple(pair, 2);  /* retains key and value */
+            ARRAY_PUSH(arr->elements, Value, OBJ_VAL(t));
+            if (++found == dict->table.count) break;
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
     /* merge(other) -> dict[K, V] */
     if (method_name == vm->str_merge) {
         CHECK_ARGS(vm, "merge", arg_count, 1);

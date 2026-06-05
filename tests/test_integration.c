@@ -3555,6 +3555,48 @@ void test_arr_enumerate_type(void) {
     TEST_ASSERT_EQUAL_STRING("1y\n", captured_output);
 }
 
+/* ========== Dict method: items ========== */
+
+void test_dict_items_sum(void) {
+    /* iteration order is unspecified, so sum the values rather than asserting text */
+    InterpretResult r = run_program(
+        "let ages: dict[str, int] = {\"alice\": 30, \"bob\": 25}\n"
+        "mut total: int = 0\n"
+        "loop pair in ages.items():\n"
+        "    total = total + pair[1]\n"
+        "bark(total)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("55\n", captured_output);
+}
+
+void test_dict_items_count(void) {
+    InterpretResult r = run_program(
+        "let d: dict[str, int] = {\"a\": 1, \"b\": 2, \"c\": 3}\n"
+        "bark(d.items().length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
+}
+
+void test_dict_items_empty(void) {
+    InterpretResult r = run_program(
+        "let d: dict[str, int] = {}\n"
+        "bark(d.items())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[]\n", captured_output);
+}
+
+void test_dict_items_type(void) {
+    /* result element is (K, V); indexing yields the declared key/value types */
+    InterpretResult r = run_program(
+        "let d: dict[str, int] = {\"x\": 9}\n"
+        "let pairs: [(str, int)] = d.items()\n"
+        "let k: str = pairs[0][0]\n"
+        "let v: int = pairs[0][1]\n"
+        "bark(f\"{k}={v}\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("x=9\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3911,6 +3953,12 @@ int main(void) {
     RUN_TEST(test_arr_enumerate_value);
     RUN_TEST(test_arr_enumerate_empty);
     RUN_TEST(test_arr_enumerate_type);
+
+    /* Dict method: items */
+    RUN_TEST(test_dict_items_sum);
+    RUN_TEST(test_dict_items_count);
+    RUN_TEST(test_dict_items_empty);
+    RUN_TEST(test_dict_items_type);
 
     return UNITY_END();
 }

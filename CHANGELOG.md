@@ -9,6 +9,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Dict method `items`
+
+- `d.items()` returns `[(K, V)]`, the dictionary's key/value pairs, so you can
+  iterate both at once: `loop pair in d.items():` then `pair[0]`/`pair[1]`.
+
 ### Added — Array method `enumerate`
 
 - `arr.enumerate()` returns `[(int, T)]`, pairing each element with its index, so
