@@ -33,6 +33,26 @@ void test_integer_literal(void) {
     TEST_ASSERT_EQUAL_INT(0, strncmp("42", n->literal.value.start, 2));
 }
 
+void test_arrow_lambda(void) {
+    /* fn(x: int): int => x * 2  parses to an anonymous (name length 0) fn def
+     * whose body is a block with a single fetch. */
+    ASTNode* n = parse_expr("fn(x: int): int => x * 2");
+    TEST_ASSERT_EQUAL_INT(NODE_FN_DEF, n->type);
+    TEST_ASSERT_EQUAL_INT(0, n->fn_def.name.length);   /* anonymous */
+    TEST_ASSERT_EQUAL_INT(1, n->fn_def.param_count);
+    TEST_ASSERT_NOT_NULL(n->fn_def.return_type);
+    TEST_ASSERT_NOT_NULL(n->fn_def.body);
+    TEST_ASSERT_EQUAL_INT(NODE_BLOCK, n->fn_def.body->type);
+    TEST_ASSERT_EQUAL_INT(1, n->fn_def.body->block.stmt_count);
+    TEST_ASSERT_EQUAL_INT(NODE_RETURN, n->fn_def.body->block.stmts[0]->type);
+}
+
+void test_arrow_lambda_no_params(void) {
+    ASTNode* n = parse_expr("fn(): int => 42");
+    TEST_ASSERT_EQUAL_INT(NODE_FN_DEF, n->type);
+    TEST_ASSERT_EQUAL_INT(0, n->fn_def.param_count);
+}
+
 void test_float_literal(void) {
     ASTNode* n = parse_expr("3.14");
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->type);
@@ -449,6 +469,8 @@ int main(void) {
 
     /* Literals */
     RUN_TEST(test_integer_literal);
+    RUN_TEST(test_arrow_lambda);
+    RUN_TEST(test_arrow_lambda_no_params);
     RUN_TEST(test_float_literal);
     RUN_TEST(test_string_literal);
     RUN_TEST(test_bool_true);

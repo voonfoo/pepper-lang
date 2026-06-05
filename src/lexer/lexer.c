@@ -673,6 +673,7 @@ scan_restart:
 
         case '=':
             if (match(s, '=')) return make_token(s, TOKEN_EQUAL_EQUAL);
+            if (match(s, '>')) return make_token(s, TOKEN_FAT_ARROW);
             return make_token(s, TOKEN_EQUAL);
 
         case '!':

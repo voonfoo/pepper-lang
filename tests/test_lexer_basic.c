@@ -346,6 +346,16 @@ void test_equal_equal(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
+/* => (lambda arrow) must not cannibalize = or ==. */
+void test_fat_arrow(void) {
+    Lexer l; init_lexer(&l, "= == =>");
+    expect_token(&l, TOKEN_EQUAL);
+    expect_token(&l, TOKEN_EQUAL_EQUAL);
+    expect_token(&l, TOKEN_FAT_ARROW);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
 void test_pipe_arrow(void) {
     Lexer l; init_lexer(&l, "|>");
     expect_token(&l, TOKEN_PIPE_ARROW);
@@ -632,6 +642,7 @@ int main(void) {
 
     /* Two-char operators */
     RUN_TEST(test_equal_equal);
+    RUN_TEST(test_fat_arrow);
     RUN_TEST(test_pipe_arrow);
     RUN_TEST(test_pipe_disambiguation);
     RUN_TEST(test_bang_equal);

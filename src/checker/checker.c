@@ -2706,6 +2706,26 @@ static PepperType check_fn_def(Checker* c, ASTNode* node) {
     c->current_fn_return = saved_return;
     c->in_function = saved_in_function;
 
+    /* An anonymous fn (arrow lambda) is an expression: return its function type
+     * so it can be bound, passed, and called. Named fn defs are statements. */
+    if (node->fn_def.name.length == 0) {
+        int pc = node->fn_def.param_count;
+        PepperType* param_types = NULL;
+        if (pc > 0) {
+            param_types = arena_new(c->arena, PepperType, pc);
+            for (int i = 0; i < pc; i++) {
+                param_types[i] = resolve_type(c, node->fn_def.params[i]->param.type_ann);
+            }
+        }
+        PepperType fn_type;
+        fn_type.kind = TYPE_FUNCTION;
+        fn_type.function.param_types = param_types;
+        fn_type.function.param_count = pc;
+        fn_type.function.return_type = (return_type.kind != TYPE_VOID)
+            ? clone_type(&return_type, c->arena) : NULL;
+        return fn_type;
+    }
+
     return TYPE_VOID_VAL;
 }
 

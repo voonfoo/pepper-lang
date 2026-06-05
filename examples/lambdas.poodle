@@ -1,0 +1,35 @@
+# Arrow lambdas - anonymous functions
+#
+# `fn(params): RetType => expr` is an anonymous function whose body is a single
+# expression. Lambdas are first-class values: bind them, pass them to other
+# functions, return them, and they capture surrounding variables (closures).
+
+# Bind a lambda to a variable and call it.
+let double: fn(int): int = fn(x: int): int => x * 2
+bark(double(9))                 # 18
+
+# Pass a lambda to a higher-order function.
+fn apply_twice(f: fn(int): int, x: int): int:
+    fetch f(f(x))
+
+bark(apply_twice(fn(n: int): int => n + 3, 10))   # 16
+
+# Closures: a lambda captures variables from the enclosing scope.
+let base: int = 100
+let shift: fn(int): int = fn(x: int): int => x + base
+bark(shift(5))                  # 105
+
+# A function that returns a lambda (a closure factory).
+fn multiplier(factor: int): fn(int): int:
+    fetch fn(x: int): int => x * factor
+
+let triple: fn(int): int = multiplier(3)
+let tenx: fn(int): int = multiplier(10)
+bark(triple(7))                 # 21
+bark(tenx(7))                   # 70
+
+# Lambdas compose with the pipe operator.
+fn inc(x: int): int:
+    fetch x + 1
+let inc_then_double: fn(int): int = fn(x: int): int => x |> inc |> double
+bark(inc_then_double(20))       # 42

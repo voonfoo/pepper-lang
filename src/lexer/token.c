@@ -44,6 +44,7 @@ static const char* token_names[] = {
     [TOKEN_LESS_EQUAL]      = "<=",
     [TOKEN_GREATER]         = ">",
     [TOKEN_GREATER_EQUAL]   = ">=",
+    [TOKEN_FAT_ARROW]       = "=>",
     [TOKEN_DOT_DOT]         = "..",
 
     /* Literals */

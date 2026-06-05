@@ -61,6 +61,7 @@ static ASTNode* nothing_literal(Parser* p);    /* nothing */
 static ASTNode* snag_postfix(Parser* p, ASTNode* left);
 static ASTNode* or_infix(Parser* p, ASTNode* left);  /* `or` and `or else` */
 static ASTNode* pipe_infix(Parser* p, ASTNode* left); /* `|>` */
+static ASTNode* lambda_expr(Parser* p);              /* fn(params): T => expr */
 static bool check_identifier(Parser* p, const char* text);
 
 static ParseRule* get_rule(TokenType type);
@@ -1045,6 +1046,71 @@ static ASTNode* member(Parser* p, ASTNode* left) {
     return node;
 }
 
+/* Prefix rule for an arrow lambda: `fn(params): RetType => expr`. Desugars to an
+ * anonymous NODE_FN_DEF (name length 0) whose body is `BLOCK[ fetch expr ]`, so
+ * the checker/compiler reuse the existing function machinery and the closure is
+ * left on the stack as a value. Single-expression body only -- this sidesteps
+ * indented-block-in-expression parsing entirely. */
+static ASTNode* lambda_expr(Parser* p) {
+    int line = p->previous.line;   /* the 'fn' token */
+    int col = p->previous.column;
+
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after 'fn' in a lambda, pup!");
+
+    DynArray params;
+    ARRAY_INIT(params, ASTNode*);
+    if (!check(p, TOKEN_RIGHT_PAREN)) {
+        do {
+            consume(p, TOKEN_IDENTIFIER, "expected a parameter name in the lambda, pup!");
+            Token pname = p->previous;
+            consume(p, TOKEN_COLON, "expected ':' and a type after the parameter name, pup!");
+            ASTNode* ptype = parse_type_annotation(p);
+            ASTNode* param = make_node(p, NODE_PARAM);
+            param->param.name = pname;
+            param->param.type_ann = ptype;
+            ARRAY_PUSH(params, ASTNode*, param);
+        } while (match(p, TOKEN_COMMA));
+    }
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after lambda parameters, pup!");
+    consume(p, TOKEN_COLON, "expected ':' and a return type in the lambda, pup!");
+    ASTNode* ret_type = parse_type_annotation(p);
+    consume(p, TOKEN_FAT_ARROW, "expected '=>' before the lambda body, pup!");
+    ASTNode* body_expr = expression(p);
+
+    int count = params.count;
+    ASTNode** arena_params = NULL;
+    if (count > 0) {
+        arena_params = arena_new(p->arena, ASTNode*, count);
+        for (int i = 0; i < count; i++) arena_params[i] = ARRAY_GET(params, ASTNode*, i);
+    }
+    ARRAY_FREE(params);
+
+    /* body: { fetch body_expr } */
+    ASTNode* ret_stmt = arena_new(p->arena, ASTNode, 1);
+    ret_stmt->type = NODE_RETURN; ret_stmt->line = line; ret_stmt->column = col;
+    ret_stmt->return_stmt.value = body_expr;
+    ASTNode** stmts = arena_new(p->arena, ASTNode*, 1);
+    stmts[0] = ret_stmt;
+    ASTNode* body = arena_new(p->arena, ASTNode, 1);
+    body->type = NODE_BLOCK; body->line = line; body->column = col;
+    body->block.stmts = stmts;
+    body->block.stmt_count = 1;
+
+    ASTNode* node = arena_new(p->arena, ASTNode, 1);
+    node->type = NODE_FN_DEF; node->line = line; node->column = col;
+    memset(&node->fn_def.name, 0, sizeof(Token));  /* anonymous: length 0 */
+    node->fn_def.name.start = "";  /* non-NULL so downstream copy_string(name, 0)
+                                    * never passes NULL to memcpy/hash (UBSan) */
+    node->fn_def.params = arena_params;
+    node->fn_def.param_count = count;
+    node->fn_def.defaults = NULL;
+    node->fn_def.default_count = 0;
+    node->fn_def.return_type = ret_type;
+    node->fn_def.body = body;
+    node->fn_def.is_override = false;
+    return node;
+}
+
 /* ================================================================
  *  Parse rule table
  * ================================================================ */
@@ -1107,6 +1173,9 @@ static ParseRule rules[TOKEN_COUNT] = {
 
     /* Pipe: left-to-right call threading */
     [TOKEN_PIPE_ARROW]    = { NULL,      pipe_infix, PREC_PIPE },
+
+    /* Arrow lambda: fn(params): T => expr (anonymous function expression) */
+    [TOKEN_FN]            = { lambda_expr, NULL,     PREC_NONE },
 
     /* Error-handling constructors and the snag postfix operator */
     [TOKEN_GOOD]          = { constructor_expr, NULL, PREC_NONE },

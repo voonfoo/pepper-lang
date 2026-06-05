@@ -1731,6 +1731,12 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
                                     node->fn_def.defaults, pnames);
     }
 
+    /* An anonymous fn (arrow lambda) is an expression value: OP_CLOSURE already
+     * left it on the stack, so don't bind it to a name. */
+    if (node->fn_def.name.length == 0) {
+        return;
+    }
+
     if (c->scope_depth == 0 && c->repl_globals != NULL) {
         /* REPL top-level: define function as immutable global */
         Token name = node->fn_def.name;
