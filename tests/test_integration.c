@@ -3322,6 +3322,60 @@ void test_math_gcd_float_rejected(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== Arrow lambdas (anonymous functions) ========== */
+
+void test_lambda_assign_and_call(void) {
+    InterpretResult r = run_program(
+        "let double: fn(int): int = fn(x: int): int => x * 2\n"
+        "bark(double(5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+}
+
+void test_lambda_higher_order(void) {
+    InterpretResult r = run_program(
+        "fn apply(f: fn(int): int, x: int): int:\n"
+        "    fetch f(x)\n"
+        "bark(apply(fn(y: int): int => y + 1, 10))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("11\n", captured_output);
+}
+
+void test_lambda_closure_capture(void) {
+    InterpretResult r = run_program(
+        "let n: int = 100\n"
+        "let addn: fn(int): int = fn(x: int): int => x + n\n"
+        "bark(addn(5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("105\n", captured_output);
+}
+
+void test_lambda_returned_from_fn(void) {
+    InterpretResult r = run_program(
+        "fn make_adder(n: int): fn(int): int:\n"
+        "    fetch fn(x: int): int => x + n\n"
+        "let add10: fn(int): int = make_adder(10)\n"
+        "bark(add10(7))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("17\n", captured_output);
+}
+
+void test_lambda_two_params(void) {
+    InterpretResult r = run_program(
+        "let add: fn(int, int): int = fn(a: int, b: int): int => a + b\n"
+        "bark(add(3, 4))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+}
+
+/* A lambda body that violates its declared return type is a compile error. */
+void test_lambda_return_type_enforced(void) {
+    InterpretResult r = run_program(
+        "let f: fn(int): int = fn(x: int): int => \"nope\"\n"
+        "bark(f(1))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3641,6 +3695,14 @@ int main(void) {
     RUN_TEST(test_math_factorial_negative_guarded);
     RUN_TEST(test_math_hypot);
     RUN_TEST(test_math_gcd_float_rejected);
+
+    /* Arrow lambdas */
+    RUN_TEST(test_lambda_assign_and_call);
+    RUN_TEST(test_lambda_higher_order);
+    RUN_TEST(test_lambda_closure_capture);
+    RUN_TEST(test_lambda_returned_from_fn);
+    RUN_TEST(test_lambda_two_params);
+    RUN_TEST(test_lambda_return_type_enforced);
 
     return UNITY_END();
 }

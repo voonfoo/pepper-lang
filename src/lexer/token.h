@@ -48,6 +48,7 @@ typedef enum {
     TOKEN_LESS_EQUAL,       /* <= */
     TOKEN_GREATER,          /* > */
     TOKEN_GREATER_EQUAL,    /* >= */
+    TOKEN_FAT_ARROW,        /* => (arrow-lambda body) */
     TOKEN_DOT_DOT,          /* .. (range operator) */
 
     /* Literals */

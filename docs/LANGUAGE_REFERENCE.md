@@ -709,6 +709,37 @@ fn double(x: int): int:
 bark(apply(double, 5))    # 10
 ```
 
+### 7.5a Arrow Lambdas (Anonymous Functions)
+
+An anonymous function is written `fn(params): RetType => expr`, where the body
+is a **single expression**. The return type is required, as with named
+functions. Lambdas are first-class values — bind them, pass them, return them —
+and they capture surrounding variables (closures):
+
+```poodle
+let double: fn(int): int = fn(x: int): int => x * 2
+bark(double(9))                              # 18
+
+# passed inline to a higher-order function
+bark(apply(fn(x: int): int => x + 1, 41))    # 42
+
+# a closure: captures `base` from the enclosing scope
+let base: int = 100
+let shift: fn(int): int = fn(x: int): int => x + base
+bark(shift(5))                               # 105
+
+# returning a lambda (a closure factory)
+fn multiplier(factor: int): fn(int): int:
+    fetch fn(x: int): int => x * factor
+let triple: fn(int): int = multiplier(3)
+bark(triple(7))                              # 21
+```
+
+A lambda whose body doesn't match its declared return type is a compile error.
+For multi-statement function values, use a named nested `fn` (see 7.4). Lambdas
+appear only in expression position; a statement beginning with `fn` is a named
+definition.
+
 ### 7.6 Recursion
 
 Recursive calls work as expected. Mutual recursion is supported at the

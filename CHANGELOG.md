@@ -9,6 +9,14 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Arrow lambdas (anonymous functions)
+
+- `fn(params): RetType => expr` is an anonymous function whose body is a single
+  expression. Lambdas are first-class values — bind them, pass them to
+  higher-order functions, and return them — and they capture surrounding
+  variables (closures), reusing the existing closure/`OP_CLOSURE` machinery.
+  Example: `examples/lambdas.poodle`.
+
 ### Added — Math module functions
 
 - `math.gcd(a, b)`, `math.lcm(a, b)`, `math.factorial(n)` (int-typed, with

@@ -154,6 +154,18 @@ fn make_counter(): fn(): int:
     fetch increment
 ```
 
+Anonymous functions (arrow lambdas) are first-class values — bind them, pass
+them, return them, and they capture surrounding variables:
+
+```poodle
+let double: fn(int): int = fn(x: int): int => x * 2
+
+fn apply(f: fn(int): int, x: int): int:
+    fetch f(x)
+
+bark(apply(double, 21))          # 42
+```
+
 ### Breeds (classes) and inheritance
 
 ```poodle
@@ -294,6 +306,7 @@ The [`examples/`](examples/) directory contains runnable programs:
 | `primes.poodle` | Sieve of Eratosthenes |
 | `error_handling.poodle` | `result[T]`, `maybe[T]`, `snag`, `or else`, `dig` |
 | `pipeline.poodle` | `\|>` pipe operator, left-to-right call threading |
+| `lambdas.poodle` | arrow lambdas `fn(x): T => expr`, closures, higher-order fns |
 
 ---
 
