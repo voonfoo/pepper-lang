@@ -974,6 +974,72 @@ static PepperType check_literal(Checker* c, ASTNode* node) {
 
 /* ---------- Identifier type checking ---------- */
 
+/* Levenshtein edit distance between two strings (lengths capped for safety). */
+static int levenshtein(const char* a, int alen, const char* b, int blen) {
+    if (alen > 64) alen = 64;
+    if (blen > 64) blen = 64;
+    if (alen == 0) return blen;
+    if (blen == 0) return alen;
+
+    int prev[65], curr[65];
+    for (int j = 0; j <= blen; j++) prev[j] = j;
+    for (int i = 1; i <= alen; i++) {
+        curr[0] = i;
+        for (int j = 1; j <= blen; j++) {
+            int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            int del = prev[j] + 1;
+            int ins = curr[j - 1] + 1;
+            int sub = prev[j - 1] + cost;
+            int m = del < ins ? del : ins;
+            if (sub < m) m = sub;
+            curr[j] = m;
+        }
+        for (int j = 0; j <= blen; j++) prev[j] = curr[j];
+    }
+    return prev[blen];
+}
+
+/* Consider every live key in `scope` as a correction candidate for `name`. */
+static void suggest_from_table(Table* scope, const char* name, int len,
+                               const char** best, int* best_len, int* best_dist) {
+    if (scope->entries == NULL) return;
+    for (int i = 0; i < scope->capacity; i++) {
+        Entry* e = &scope->entries[i];
+        if (!e->is_occupied || e->is_tombstone || e->key == NULL) continue;
+        int d = levenshtein(name, len, e->key, e->key_length);
+        if (d < *best_dist) {
+            *best_dist = d;
+            *best = e->key;
+            *best_len = e->key_length;
+        }
+    }
+}
+
+/* Write " -- did you mean 'X'?" into `out` when a defined name (variable or
+ * function) is a close edit-distance match for the undefined `name`; otherwise
+ * write the empty string. */
+static void name_suggestion(Checker* c, const char* name, int len,
+                            char* out, size_t out_size) {
+    out[0] = '\0';
+    const char* best = NULL;
+    int best_len = 0;
+    int best_dist = 1 << 30;
+
+    for (int s = c->symbols.scope_count - 1; s >= 0; s--) {
+        suggest_from_table(&c->symbols.scopes[s], name, len, &best, &best_len, &best_dist);
+    }
+    suggest_from_table(&c->functions, name, len, &best, &best_len, &best_dist);
+
+    /* Only suggest a genuinely close name: at most a third of its length, and
+     * never an exact match (the name is, by definition, undefined). */
+    int threshold = len / 3;
+    if (threshold < 1) threshold = 1;
+    if (threshold > 3) threshold = 3;
+    if (best != NULL && best_dist > 0 && best_dist <= threshold) {
+        snprintf(out, out_size, " -- did you mean '%.*s'?", best_len, best);
+    }
+}
+
 static PepperType check_identifier(Checker* c, ASTNode* node) {
     Token name = node->identifier.name;
 
@@ -1016,7 +1082,9 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
 
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
     if (sym == NULL) {
-        type_error(c, node, "undefined variable '%.*s'", name.length, name.start);
+        char sugg[128];
+        name_suggestion(c, name.start, name.length, sugg, sizeof(sugg));
+        type_error(c, node, "undefined variable '%.*s'%s", name.length, name.start, sugg);
         return TYPE_ERROR_VAL;
     }
     return sym->type;
@@ -1370,7 +1438,9 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
 
     if (sym == NULL) {
-        type_error(c, node, "undefined variable '%.*s'", name.length, name.start);
+        char sugg[128];
+        name_suggestion(c, name.start, name.length, sugg, sizeof(sugg));
+        type_error(c, node, "undefined variable '%.*s'%s", name.length, name.start, sugg);
         return TYPE_ERROR_VAL;
     }
 
@@ -2466,7 +2536,9 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             }
             return TYPE_VOID_VAL;
         }
-        type_error(c, node, "undefined function '%.*s'", fn_name_len, fn_name);
+        char sugg[128];
+        name_suggestion(c, fn_name, fn_name_len, sugg, sizeof(sugg));
+        type_error(c, node, "undefined function '%.*s'%s", fn_name_len, fn_name, sugg);
         return TYPE_ERROR_VAL;
     }
 
