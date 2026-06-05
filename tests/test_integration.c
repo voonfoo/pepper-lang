@@ -3452,6 +3452,70 @@ void test_str_count_type_enforced(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== Conditional expression: a sniff cond else b ========== */
+
+void test_conditional_basic(void) {
+    InterpretResult r = run_program(
+        "let n: int = 7\n"
+        "bark(\"positive\" sniff n > 0 else \"non-positive\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("positive\n", captured_output);
+}
+
+void test_conditional_false_branch(void) {
+    InterpretResult r = run_program(
+        "let n: int = 4\n"
+        "bark(\"even\" sniff n % 2 == 0 else \"odd\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("even\n", captured_output);
+}
+
+void test_conditional_in_arithmetic(void) {
+    InterpretResult r = run_program(
+        "let n: int = 10\n"
+        "bark(100 + (5 sniff n > 5 else 0))\n");   /* 105 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("105\n", captured_output);
+}
+
+void test_conditional_nested(void) {
+    /* right-associative chain acting as if/elif/else */
+    InterpretResult r = run_program(
+        "fn sign_of(n: int): int:\n"
+        "    fetch 1 sniff n > 0 else (-1 sniff n < 0 else 0)\n"
+        "bark(sign_of(42))\n"
+        "bark(sign_of(-3))\n"
+        "bark(sign_of(0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n-1\n0\n", captured_output);
+}
+
+void test_conditional_type_mismatch_errors(void) {
+    InterpretResult r = run_program("let x: int = 1 sniff true else \"nope\"\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_conditional_non_bool_condition_errors(void) {
+    InterpretResult r = run_program("bark(1 sniff 5 else 2)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+/* The if-statement (sniff/esniff/else) must still parse after adding the
+ * conditional-expression infix use of `sniff`. */
+void test_if_statement_still_works(void) {
+    InterpretResult r = run_program(
+        "fn classify(n: int): str:\n"
+        "    sniff n > 0:\n"
+        "        fetch \"pos\"\n"
+        "    esniff n < 0:\n"
+        "        fetch \"neg\"\n"
+        "    else:\n"
+        "        fetch \"zero\"\n"
+        "bark(classify(-5))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("neg\n", captured_output);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3793,6 +3857,15 @@ int main(void) {
     RUN_TEST(test_str_char_at);
     RUN_TEST(test_str_char_at_out_of_range);
     RUN_TEST(test_str_count_type_enforced);
+
+    /* Conditional expression */
+    RUN_TEST(test_conditional_basic);
+    RUN_TEST(test_conditional_false_branch);
+    RUN_TEST(test_conditional_in_arithmetic);
+    RUN_TEST(test_conditional_nested);
+    RUN_TEST(test_conditional_type_mismatch_errors);
+    RUN_TEST(test_conditional_non_bool_condition_errors);
+    RUN_TEST(test_if_statement_still_works);
 
     return UNITY_END();
 }

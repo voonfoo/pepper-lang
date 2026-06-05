@@ -62,6 +62,7 @@ static ASTNode* snag_postfix(Parser* p, ASTNode* left);
 static ASTNode* or_infix(Parser* p, ASTNode* left);  /* `or` and `or else` */
 static ASTNode* pipe_infix(Parser* p, ASTNode* left); /* `|>` */
 static ASTNode* lambda_expr(Parser* p);              /* fn(params): T => expr */
+static ASTNode* ternary_infix(Parser* p, ASTNode* left); /* a sniff cond else b */
 static bool check_identifier(Parser* p, const char* text);
 
 static ParseRule* get_rule(TokenType type);
@@ -1111,6 +1112,24 @@ static ASTNode* lambda_expr(Parser* p) {
     return node;
 }
 
+/* Infix rule for a conditional expression: `then_expr sniff cond else else_expr`
+ * (i.e. "then_expr if cond else else_expr"). `then_expr` is the already-parsed
+ * left operand; `sniff` has just been consumed. The condition is parsed at
+ * PREC_OR (so it includes or/and/comparisons and stops at `else`), and the
+ * else branch at PREC_OR makes chains right-associative. Single expressions on
+ * both branches -- no blocks -- so it sidesteps the value-producing-block issue. */
+static ASTNode* ternary_infix(Parser* p, ASTNode* left) {
+    /* TOKEN_SNIFF already consumed by the Pratt loop. */
+    ASTNode* node = make_node(p, NODE_TERNARY);
+    ASTNode* cond = parse_expression(p, PREC_OR);
+    consume(p, TOKEN_ELSE, "expected 'else' in a conditional expression (a sniff cond else b), pup!");
+    ASTNode* else_expr = parse_expression(p, PREC_OR);
+    node->ternary.then_expr = left;
+    node->ternary.condition = cond;
+    node->ternary.else_expr = else_expr;
+    return node;
+}
+
 /* ================================================================
  *  Parse rule table
  * ================================================================ */
@@ -1176,6 +1195,9 @@ static ParseRule rules[TOKEN_COUNT] = {
 
     /* Arrow lambda: fn(params): T => expr (anonymous function expression) */
     [TOKEN_FN]            = { lambda_expr, NULL,     PREC_NONE },
+
+    /* Conditional expression: then sniff cond else otherwise */
+    [TOKEN_SNIFF]         = { NULL,      ternary_infix, PREC_OR },
 
     /* Error-handling constructors and the snag postfix operator */
     [TOKEN_GOOD]          = { constructor_expr, NULL, PREC_NONE },

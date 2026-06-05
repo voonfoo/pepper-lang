@@ -4520,6 +4520,29 @@ static PepperType check_or_else(Checker* c, ASTNode* node) {
     return elem;
 }
 
+/* Conditional expression: then_expr sniff cond else else_expr. The condition
+ * must be bool, and both branches must have the same type (which the expression
+ * yields). The `expected` hint flows into both branches for literal inference. */
+static PepperType check_ternary(Checker* c, ASTNode* node, const PepperType* expected) {
+    PepperType cond = check_node(c, node->ternary.condition, NULL);
+    if (cond.kind != TYPE_BOOL && cond.kind != TYPE_ERROR) {
+        type_error(c, node->ternary.condition,
+                   "condition of a conditional expression must be bool, got %s, pup!",
+                   type_name_full(&cond));
+        return TYPE_ERROR_VAL;
+    }
+    PepperType then_t = check_node(c, node->ternary.then_expr, expected);
+    PepperType else_t = check_node(c, node->ternary.else_expr, expected);
+    if (then_t.kind == TYPE_ERROR || else_t.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    if (!types_equal(&then_t, &else_t)) {
+        type_error(c, node,
+                   "both branches of a conditional expression must have the same type; got %s and %s, pup!",
+                   type_name_full(&then_t), type_name_full(&else_t));
+        return TYPE_ERROR_VAL;
+    }
+    return then_t;
+}
+
 /* ---------- Main dispatch ---------- */
 
 static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
@@ -4612,6 +4635,8 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
             return check_snag(c, node);
         case NODE_OR_ELSE:
             return check_or_else(c, node);
+        case NODE_TERNARY:
+            return check_ternary(c, node, expected);
 
         /* Nodes not yet type-checked (Phase 6+) */
         case NODE_PARAM:
