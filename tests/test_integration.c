@@ -3267,6 +3267,61 @@ void test_pipe_bad_rhs_rejected(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== Math module additions: gcd / lcm / factorial / hypot ========== */
+
+void test_math_gcd_lcm(void) {
+    InterpretResult r = run_program(
+        "retrieve gcd, lcm from \"math\"\n"
+        "bark(gcd(48, 36))\n"   /* 12 */
+        "bark(lcm(4, 6))\n");   /* 12 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("12\n12\n", captured_output);
+}
+
+void test_math_gcd_edges(void) {
+    InterpretResult r = run_program(
+        "retrieve gcd from \"math\"\n"
+        "bark(gcd(0, 7))\n"     /* 7 */
+        "bark(gcd(-12, 8))\n"); /* 4 (sign-independent) */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n4\n", captured_output);
+}
+
+void test_math_factorial(void) {
+    InterpretResult r = run_program(
+        "retrieve factorial from \"math\"\n"
+        "bark(factorial(0))\n"  /* 1 */
+        "bark(factorial(6))\n");/* 720 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n720\n", captured_output);
+}
+
+void test_math_factorial_negative_guarded(void) {
+    /* factorial(-1) reports a native error (to stderr) and returns the 0 default
+     * without crashing -- the stdlib's non-fatal native-error convention. */
+    InterpretResult r = run_program(
+        "retrieve factorial from \"math\"\n"
+        "bark(factorial(-1))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n", captured_output);
+}
+
+void test_math_hypot(void) {
+    InterpretResult r = run_program(
+        "retrieve hypot from \"math\"\n"
+        "bark(hypot(3.0, 4.0))\n");  /* 5.0 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5.0\n", captured_output);
+}
+
+/* gcd/lcm/factorial are int-typed: a float argument is a compile error. */
+void test_math_gcd_float_rejected(void) {
+    InterpretResult r = run_program(
+        "retrieve gcd from \"math\"\n"
+        "bark(gcd(4.0, 6.0))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3578,6 +3633,14 @@ int main(void) {
     RUN_TEST(test_pipe_named_arg_alignment);
     RUN_TEST(test_pipe_bitwise_or_preserved);
     RUN_TEST(test_pipe_bad_rhs_rejected);
+
+    /* Math module additions */
+    RUN_TEST(test_math_gcd_lcm);
+    RUN_TEST(test_math_gcd_edges);
+    RUN_TEST(test_math_factorial);
+    RUN_TEST(test_math_factorial_negative_guarded);
+    RUN_TEST(test_math_hypot);
+    RUN_TEST(test_math_gcd_float_rejected);
 
     return UNITY_END();
 }

@@ -297,6 +297,73 @@ static Value native_atan2(VM* vm, int arg_count, Value* args) {
 
 /* --- Math module entries --- */
 
+/* Greatest common divisor of two ints (Euclid). Sign-independent. */
+static Value native_gcd(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_INT(args[0]) || !IS_INT(args[1])) {
+        native_error("gcd", "expected two ints, pup!");
+        return INT_VAL(0);
+    }
+    int64_t a = AS_INT(args[0]); if (a < 0) a = -a;
+    int64_t b = AS_INT(args[1]); if (b < 0) b = -b;
+    while (b != 0) { int64_t t = b; b = a % b; a = t; }
+    return INT_VAL(a);
+}
+
+/* Least common multiple of two ints. Returns 0 if either is 0; guards overflow. */
+static Value native_lcm(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_INT(args[0]) || !IS_INT(args[1])) {
+        native_error("lcm", "expected two ints, pup!");
+        return INT_VAL(0);
+    }
+    int64_t a = AS_INT(args[0]); if (a < 0) a = -a;
+    int64_t b = AS_INT(args[1]); if (b < 0) b = -b;
+    if (a == 0 || b == 0) return INT_VAL(0);
+    int64_t x = a, y = b;
+    while (y != 0) { int64_t t = y; y = x % y; x = t; }  /* x = gcd(a, b) */
+    int64_t q = a / x;
+    if (q > INT64_MAX / b) {
+        native_error("lcm", "that least common multiple is too big for this pup!");
+        return INT_VAL(0);
+    }
+    return INT_VAL(q * b);
+}
+
+/* n! for n >= 0, with overflow protection. */
+static Value native_factorial(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_INT(args[0])) {
+        native_error("factorial", "expected an int, pup!");
+        return INT_VAL(0);
+    }
+    int64_t n = AS_INT(args[0]);
+    if (n < 0) {
+        native_error("factorial", "factorial isn't defined for negative numbers, pup!");
+        return INT_VAL(0);
+    }
+    int64_t result = 1;
+    for (int64_t i = 2; i <= n; i++) {
+        if (result > INT64_MAX / i) {
+            native_error("factorial", "that factorial is too big for this pup!");
+            return INT_VAL(0);
+        }
+        result *= i;
+    }
+    return INT_VAL(result);
+}
+
+/* Euclidean distance sqrt(x*x + y*y), computed without intermediate overflow. */
+static Value native_hypot(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    double x, y;
+    if (!to_double(args[0], &x) || !to_double(args[1], &y)) {
+        native_error("hypot", "expected numbers, pup!");
+        return FLOAT_VAL(0.0);
+    }
+    return FLOAT_VAL(hypot(x, y));
+}
+
 static NativeEntry math_entries[] = {
     { "abs",    native_abs,    1, false, {0} },
     { "min",    native_min,    2, false, {0} },
@@ -320,6 +387,10 @@ static NativeEntry math_entries[] = {
     { "acos",   native_acos,   1, false, {0} },
     { "atan",   native_atan,   1, false, {0} },
     { "atan2",  native_atan2,  2, false, {0} },
+    { "gcd",       native_gcd,       2, false, {0} },
+    { "lcm",       native_lcm,       2, false, {0} },
+    { "factorial", native_factorial, 1, false, {0} },
+    { "hypot",     native_hypot,     2, false, {0} },
     /* Constants: is_constant=true, function=NULL */
     { "PI", NULL, 0, true, { .type = VAL_FLOAT, .as = { .floating = 3.14159265358979323846 } } },
     { "E",  NULL, 0, true, { .type = VAL_FLOAT, .as = { .floating = 2.71828182845904523536 } } },

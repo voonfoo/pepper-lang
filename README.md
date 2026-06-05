@@ -239,7 +239,7 @@ bark(read_file("out.txt"))
 
 | Module | Functions / constants |
 |---|---|
-| `"math"` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `clamp`, `random`, `PI`, `E` |
+| `"math"` | `abs`, `min`, `max`, `pow`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `clamp`, `random`, `gcd`, `lcm`, `factorial`, `hypot`, `PI`, `E` |
 | `"str"` | `trim`, `upper`, `lower`, `contains`, `starts_with`, `ends_with`, `replace`, `repeat`, `to_int`, `to_float`, `try_int`, `try_float`, `is_numeric`, `pad_left`, `pad_right` |
 | `"io"` | `read_file`, `write_file`, `read_file_result`, `write_file_result`, `open`, `read`, `write`, `close`, `read_line` |
 | `"os"` | `args`, `getenv`, `exit`, `clock` |

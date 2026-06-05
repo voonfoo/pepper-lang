@@ -9,6 +9,13 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Math module functions
+
+- `math.gcd(a, b)`, `math.lcm(a, b)`, `math.factorial(n)` (int-typed, with
+  overflow/domain guards), and `math.hypot(x, y)` (Euclidean distance). The
+  integer functions reject `float` arguments at compile time, while the existing
+  numeric functions continue to accept `int` or `float`.
+
 ### Added — "Did you mean?" diagnostics
 
 - When an identifier (variable, function, or assignment target) is undefined, the

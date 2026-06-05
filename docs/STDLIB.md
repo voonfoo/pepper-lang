@@ -294,6 +294,55 @@ bark(atan2(1.0, 1.0))   # ~0.785 (PI / 4)
 
 ---
 
+### `gcd(a: int, b: int) -> int`
+
+Greatest common divisor of two integers (sign-independent). `gcd(0, n)` is `n`.
+
+```poodle
+retrieve gcd from "math"
+bark(gcd(48, 36))   # 12
+```
+
+---
+
+### `lcm(a: int, b: int) -> int`
+
+Least common multiple of two integers. Returns `0` if either argument is `0`;
+raises a native error if the result overflows.
+
+```poodle
+retrieve lcm from "math"
+bark(lcm(4, 6))   # 12
+```
+
+---
+
+### `factorial(n: int) -> int`
+
+`n!` for `n >= 0`. Raises a native error for negative `n` or on overflow.
+
+```poodle
+retrieve factorial from "math"
+bark(factorial(6))   # 720
+```
+
+---
+
+### `hypot(x: int | float, y: int | float) -> float`
+
+Euclidean distance `sqrt(x*x + y*y)`, computed without intermediate overflow.
+
+```poodle
+retrieve hypot from "math"
+bark(hypot(3.0, 4.0))   # 5.0
+```
+
+> `gcd`, `lcm`, and `factorial` require `int` arguments (a `float` is a
+> compile-time error); `hypot` accepts `int` or `float` like the other numeric
+> math functions.
+
+---
+
 ## Str Module
 
 Import individual functions from the `"str"` module:
