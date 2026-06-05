@@ -117,7 +117,8 @@ let pair: (int, str) = (42, "answer")
 ```
 
 Arrays and strings carry useful methods, e.g. `arr.sort()`, `arr.sum()`,
-`arr.min()`/`max()`, `arr.reverse()`, `arr.join(sep)`, and `str.find(sub)`.
+`arr.min()`/`max()`, `arr.reverse()`, `arr.count(x)`, `arr.unique()`,
+`arr.join(sep)`, and `str.find(sub)`.
 
 ### Operators
 

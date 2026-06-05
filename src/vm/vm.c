@@ -516,6 +516,43 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
+    /* count(x) -> int : number of elements equal to x */
+    if (method_name->length == 5 && memcmp(method_name->chars, "count", 5) == 0) {
+        CHECK_ARGS(vm, "count", arg_count, 1);
+        Value target = peek(vm, 0);
+        int64_t n = 0;
+        for (int i = 0; i < arr->elements.count; i++) {
+            if (values_equal(ARRAY_GET(arr->elements, Value, i), target)) n++;
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, INT_VAL(n));
+        return INTERPRET_OK;
+    }
+
+    /* unique() -> [T] : a new array with duplicate elements removed,
+     * preserving first-seen order. */
+    if (method_name->length == 6 && memcmp(method_name->chars, "unique", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "unique() takes no arguments, pup!");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* result = new_array(arr->element_type);
+        for (int i = 0; i < arr->elements.count; i++) {
+            Value e = ARRAY_GET(arr->elements, Value, i);
+            bool seen = false;
+            for (int j = 0; j < result->elements.count; j++) {
+                if (values_equal(ARRAY_GET(result->elements, Value, j), e)) { seen = true; break; }
+            }
+            if (!seen) {
+                value_retain(e);
+                ARRAY_PUSH(result->elements, Value, e);
+            }
+        }
+        vm->stack_top -= arg_count + 1;  /* pop the receiver */
+        push(vm, OBJ_VAL(result));
+        return INTERPRET_OK;
+    }
+
     /* min() / max() -> element: smallest/largest of a non-empty comparable array */
     if (method_name->length == 3 &&
         (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {

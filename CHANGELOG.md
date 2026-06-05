@@ -9,6 +9,12 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Array methods `count` and `unique`
+
+- `arr.count(x)` returns the number of elements equal to `x` (its argument must
+  match the element type). `arr.unique()` returns a new array with duplicates
+  removed, preserving first-seen order.
+
 ### Added — Arrow lambdas (anonymous functions)
 
 - `fn(params): RetType => expr` is an anonymous function whose body is a single

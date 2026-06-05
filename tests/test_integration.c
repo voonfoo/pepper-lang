@@ -3376,6 +3376,41 @@ void test_lambda_return_type_enforced(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== Array methods: count / unique ========== */
+
+void test_arr_count(void) {
+    InterpretResult r = run_program(
+        "let nums: [int] = [3, 1, 3, 2, 3]\n"
+        "bark(nums.count(3))\n"   /* 3 */
+        "bark(nums.count(9))\n"); /* 0 */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n0\n", captured_output);
+}
+
+void test_arr_unique(void) {
+    InterpretResult r = run_program(
+        "let nums: [int] = [3, 1, 3, 2, 1]\n"
+        "bark(nums.unique())\n");   /* first-seen order preserved */
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[3, 1, 2]\n", captured_output);
+}
+
+void test_arr_unique_strings(void) {
+    InterpretResult r = run_program(
+        "let words: [str] = [\"a\", \"b\", \"a\", \"c\"]\n"
+        "bark(words.unique())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("[\"a\", \"b\", \"c\"]\n", captured_output);
+}
+
+/* count's argument must match the element type. */
+void test_arr_count_type_enforced(void) {
+    InterpretResult r = run_program(
+        "let nums: [int] = [1, 2, 3]\n"
+        "bark(nums.count(\"x\"))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3703,6 +3738,12 @@ int main(void) {
     RUN_TEST(test_lambda_returned_from_fn);
     RUN_TEST(test_lambda_two_params);
     RUN_TEST(test_lambda_return_type_enforced);
+
+    /* Array methods */
+    RUN_TEST(test_arr_count);
+    RUN_TEST(test_arr_unique);
+    RUN_TEST(test_arr_unique_strings);
+    RUN_TEST(test_arr_count_type_enforced);
 
     return UNITY_END();
 }
