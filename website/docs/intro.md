@@ -58,7 +58,7 @@ woof!
 => 30
 ```
 
-Exit with Ctrl+D or Ctrl+C. See the [REPL guide](./repl.md).
+Exit with Ctrl+D or Ctrl+C. See the [REPL guide](./repl.mdx).
 
 ## Where next
 

@@ -656,7 +656,7 @@ bark(content)
 => 4.0
 ```
 
-Persistent state, compile-time type checking, per-input rollback on errors. Details in the [REPL guide](./repl.md).
+Persistent state, compile-time type checking, per-input rollback on errors. Details in the [REPL guide](./repl.mdx).
 
 ## 15. CLI Reference
 

@@ -219,7 +219,7 @@ Run `build/pepper` with no arguments. Definitions persist across inputs, you get
 42
 ```
 
-More in the [REPL guide](./repl.md).
+More in the [REPL guide](./repl.mdx).
 
 ## Where next
 
