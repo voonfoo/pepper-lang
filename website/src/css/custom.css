@@ -1,0 +1,146 @@
+/* Pepper docs — warm amber theme, ALL corners sharp. */
+
+:root {
+  --ifm-color-primary: #b45309;
+  --ifm-color-primary-dark: #a34908;
+  --ifm-color-primary-darker: #9a4508;
+  --ifm-color-primary-darkest: #7f3906;
+  --ifm-color-primary-light: #c65e0b;
+  --ifm-color-primary-lighter: #d2680f;
+  --ifm-color-primary-lightest: #e97e1f;
+  --ifm-code-font-size: 90%;
+  --ifm-font-family-base: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, Helvetica, Arial, sans-serif;
+  --ifm-heading-font-weight: 700;
+
+  --pepper-bg-subtle: #f7f6f3;
+  --pepper-border: #e7e5e4;
+}
+
+[data-theme="dark"] {
+  --ifm-color-primary: #f59e0b;
+  --ifm-color-primary-dark: #dd8f0a;
+  --ifm-color-primary-darker: #d08709;
+  --ifm-color-primary-darkest: #ab6f08;
+  --ifm-color-primary-light: #f7ad2c;
+  --ifm-color-primary-lighter: #f9b64d;
+  --ifm-color-primary-lightest: #fccb80;
+
+  --pepper-bg-subtle: #1f1a15;
+  --pepper-border: #2e2820;
+}
+
+/* ---------- sharp corners everywhere ---------- */
+
+*,
+*::before,
+*::after {
+  border-radius: 0 !important;
+}
+
+/* ---------- homepage ---------- */
+
+.hero-banner {
+  padding: 4rem 0;
+  text-align: left;
+  background: var(--pepper-bg-subtle);
+  border-bottom: 1px solid var(--pepper-border);
+}
+
+.hero-inner {
+  display: flex;
+  align-items: center;
+  gap: 2.5rem;
+}
+
+.hero-mark {
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .hero-inner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.5rem;
+  }
+}
+
+.hero-banner h1 {
+  font-size: 3rem;
+  margin-bottom: 0.75rem;
+}
+
+.hero-tagline {
+  font-size: 1.15rem;
+  max-width: 38rem;
+  color: var(--ifm-font-color-base);
+  opacity: 0.85;
+}
+
+.hero-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.home-section {
+  padding: 3rem 0;
+}
+
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.feature-card {
+  border: 1px solid var(--pepper-border);
+  background: var(--pepper-bg-subtle);
+  padding: 1rem 1.1rem;
+}
+
+.feature-card .emoji {
+  font-size: 1.35rem;
+}
+
+.feature-card h3 {
+  margin: 0.4rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.feature-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  opacity: 0.8;
+}
+
+.kw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 0.55rem;
+  margin-top: 1.25rem;
+}
+
+.kw-chip {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--pepper-border);
+  font-size: 0.88rem;
+}
+
+.kw-chip code {
+  color: var(--ifm-color-primary);
+  font-weight: 700;
+  background: none;
+  padding: 0;
+}
+
+.kw-chip .equiv {
+  opacity: 0.65;
+  font-size: 0.82rem;
+}

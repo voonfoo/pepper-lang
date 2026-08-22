@@ -284,6 +284,7 @@ build/pepper --help
 
 | Document | Description |
 |---|---|
+| [**Documentation website**](https://voonfoo.github.io/pepper-lang/) | Docusaurus docs site — tutorials, references, and examples with syntax highlighting ([source](website/)) |
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | Hands-on getting-started walkthrough |
 | [docs/LANGUAGE_REFERENCE.md](docs/LANGUAGE_REFERENCE.md) | Full language specification |
 | [docs/STDLIB.md](docs/STDLIB.md) | Standard library reference |
