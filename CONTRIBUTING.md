@@ -264,11 +264,11 @@ Source text
 
 ## Contribution Workflow
 
-1. Fork the repository and create a feature branch off `master`.
+1. Fork the repository and create a feature branch off `main`.
 2. Make your changes, following the coding standards above.
 3. Run the full test suite against a Release build (`ctest --test-dir build-rel`). All 17 suites must pass.
 4. If you have a Linux toolchain available, also run against a Debug build to catch sanitizer errors.
-5. Open a pull request against `master`. Include a short description of what changed and why.
+5. Open a pull request against `main`. Include a short description of what changed and why.
 
 **Before adding a new keyword:** The lexer (`src/lexer/lexer.c`) uses a hand-written trie for keyword recognition. New keywords need entries in `token.h` (the `TokenType` enum), `lexer.c` (the trie), and `token.c` (the name table). Then add parsing support in `parser.c`, type-checking in `checker.c`, and compilation in `compiler.c`.
 
