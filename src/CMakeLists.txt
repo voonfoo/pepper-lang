@@ -1,5 +1,7 @@
-# Linenoise: third-party line editing library (compiled without -Werror)
-if(NOT WIN32)
+# Linenoise: third-party line editing library (compiled without -Werror).
+# Not used on Windows (no termios) or Emscripten (no terminal; the web REPL
+# page owns line editing and repl.c compiles with stubs instead).
+if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_library(linenoise_lib STATIC repl/linenoise.c)
     target_include_directories(linenoise_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     # No PEPPER_WARNINGS for third-party code.
@@ -40,8 +42,8 @@ add_library(pepper_lib STATIC
 target_include_directories(pepper_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(pepper_lib PRIVATE ${PEPPER_WARNINGS})
 
-# Link linenoise on non-Windows platforms (linenoise requires POSIX termios)
-if(NOT WIN32)
+# Link linenoise on platforms where it is available (requires POSIX termios)
+if(NOT WIN32 AND NOT EMSCRIPTEN)
     target_link_libraries(pepper_lib PUBLIC linenoise_lib)
 endif()
 

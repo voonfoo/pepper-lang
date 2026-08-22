@@ -17,12 +17,43 @@ website/
 │   ├── examples.md          # Runnable sample programs
 │   ├── language-reference.md# Full language spec
 │   ├── stdlib.md            # Every stdlib function/method
-│   └── repl.md              # Interactive REPL guide
+│   └── repl.mdx             # Interactive REPL guide + embedded live REPL
 ├── src/
 │   ├── pages/index.jsx      # React homepage (hero, features, keyword chips)
+│   ├── components/
+│   │   └── PepperRepl/      # Live WebAssembly REPL (xterm.js + WASM module)
 │   ├── css/custom.css       # Amber theme + sharp corners everywhere
 │   └── clientModules/prism-poodle.js  # Custom Prism grammar for .poodle code
+├── static/
+│   └── repl/                # Built WASM module (gitignored, see below)
 ```
+
+## The live WebAssembly REPL
+
+The `/docs/repl` page embeds the real Pepper interpreter — parser, type checker,
+compiler, and VM compiled to WASM with [Emscripten](https://emscripten.org) and
+driven from an xterm.js terminal. It is the same pipeline as the native binary:
+state persists across inputs, multi-line blocks work, and errors roll back.
+
+**Build it locally** (requires [Emscripten](https://emscripten.org/docs/getting_started/downloads.html)):
+
+```sh
+# from the repo root
+emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release -DPEPPER_ENABLE_SANITIZERS=OFF -G Ninja
+cmake --build build-wasm --target pepper_wasm
+# outputs website/static/repl/pepper-repl.js + .wasm (gitignored)
+
+bun run dev        # then open http://localhost:3000/docs/repl
+```
+
+Without a local build, `website/static/repl/` is empty and the page shows a
+"could not load" notice instead of the terminal. CI builds the module fresh on
+every deploy (`mymindstorm/setup-emsdk` in `deploy-docs.yml`, which also smoke-tests
+it via Node).
+
+The C-side API lives in `src/repl/repl.c` under `__EMSCRIPTEN__`
+(`web_repl_init` / `web_repl_eval` / `web_repl_input_incomplete` /
+`web_repl_completions`) with link flags in the root `CMakeLists.txt`.
 
 ## Commands (run inside `website/`)
 

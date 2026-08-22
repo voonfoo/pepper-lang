@@ -23,3 +23,7 @@ CMakeFiles/
 # Pepper
 pepper
 !src/pepper
+
+# WASM REPL build artifacts (built fresh in CI by deploy-docs.yml;
+# locally: emcmake cmake -B build-wasm && cmake --build build-wasm --target pepper_wasm)
+website/static/repl/

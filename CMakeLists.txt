@@ -50,6 +50,37 @@ target_compile_definitions(pepper_exe PRIVATE PEPPER_VERSION="${PROJECT_VERSION}
 include(GNUInstallDirs)
 install(TARGETS pepper_exe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+# ---- Web REPL (WASM): served by the Docusaurus site on GitHub Pages ----
+# Build with:
+#   emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release -DPEPPER_ENABLE_SANITIZERS=OFF
+#   cmake --build build-wasm --target pepper_wasm
+# Outputs website/static/repl/pepper-repl.js + .wasm, loaded by
+# website/src/components/PepperRepl.
+if(EMSCRIPTEN)
+    add_executable(pepper_wasm src/repl/web_main.c)
+    target_link_libraries(pepper_wasm PRIVATE pepper_lib)
+    target_compile_options(pepper_wasm PRIVATE ${PEPPER_WARNINGS})
+    set_target_properties(pepper_wasm PROPERTIES
+        OUTPUT_NAME "pepper-repl"
+        SUFFIX ".js"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/website/static/repl")
+    target_link_options(pepper_wasm PRIVATE
+        # Modular JS factory: window.createPepperRepl() from the web page.
+        "-sMODULARIZE=1"
+        "-sEXPORT_NAME=createPepperRepl"
+        # Keep the runtime + persistent VM alive across ccall invocations.
+        "-sINVOKE_RUN=0"
+        "-sEXIT_RUNTIME=0"
+        "-sALLOW_MEMORY_GROWTH=1"
+        # Headroom so deeply nested user expressions don't blow the C stack.
+        "-sSTACK_SIZE=2097152"
+        # 'node' additionally allows running smoke tests of the module from CI.
+        "-sENVIRONMENT=web,node"
+        "-sEXPORTED_FUNCTIONS=[\"_web_repl_init\",\"_web_repl_eval\",\"_web_repl_input_incomplete\",\"_web_repl_completions\",\"_web_repl_shutdown\",\"_pepper_wasm_abi_version\",\"_free\"]"
+        "-sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"UTF8ToString\"]"
+    )
+endif()
+
 # Tests
 include(CTest)
 if(BUILD_TESTING)

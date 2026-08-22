@@ -25,8 +25,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* On Windows, linenoise is not available (no termios).
- * Provide a minimal fallback using fgets. */
+/* Line-editing backends. Linenoise needs termios, which exists neither on
+ * Windows nor in a browser build:
+ *   - _WIN32:     minimal fallback reading whole lines with fgets.
+ *   - __EMSCRIPTEN__: the host page owns all line editing; run_repl() is never
+ *                 called there -- web_repl_init/web_repl_eval below drive the
+ *                 same pipeline one input at a time. Stubs keep the rest of
+ *                 this file compiling unchanged.
+ *   - otherwise:  real linenoise. */
 #ifdef _WIN32
 
 static char repl_buf[4096];
@@ -59,9 +65,34 @@ static void linenoiseAddCompletion(linenoiseCompletions* lc, const char* s) {
     (void)lc; (void)s;
 }
 
+#elif defined(__EMSCRIPTEN__)
+
+static char* linenoise(const char* prompt) { (void)prompt; return NULL; }
+static void linenoiseFree(void* ptr) { (void)ptr; }
+static int linenoiseHistoryAdd(const char* line) { (void)line; return 0; }
+static void linenoiseSetMultiLine(int ml) { (void)ml; }
+static int linenoiseHistorySetMaxLen(int len) { (void)len; return 0; }
+
+typedef struct { size_t len; char** cvec; } linenoiseCompletions;
+typedef void(linenoiseCompletionCallback)(const char*, linenoiseCompletions*);
+static void linenoiseSetCompletionCallback(linenoiseCompletionCallback* fn) { (void)fn; }
+static void linenoiseAddCompletion(linenoiseCompletions* lc, const char* s) {
+    (void)lc; (void)s;
+}
+
 #else
 #include "repl/linenoise.h"
 #endif
+
+/* ---- Tab-completion keyword list ---- */
+
+/* Shared by the linenoise callback and the WASM completion API. */
+static const char* const repl_keywords[] = {
+    "let", "mut", "fn", "bark", "sniff", "esniff", "else",
+    "loop", "while", "in", "fetch", "sit", "stay", "breed",
+    "trick", "paw", "true", "false", "not", "and", "or",
+    "retrieve", "from", "input", NULL
+};
 
 /* ---- Tab completion ---- */
 
@@ -69,13 +100,6 @@ static void linenoiseAddCompletion(linenoiseCompletions* lc, const char* s) {
 static VM* repl_vm = NULL;
 
 static void completion_callback(const char* buf, linenoiseCompletions* lc) {
-    static const char* keywords[] = {
-        "let", "mut", "fn", "bark", "sniff", "esniff", "else",
-        "loop", "while", "in", "fetch", "sit", "stay", "breed",
-        "trick", "paw", "true", "false", "not", "and", "or",
-        "retrieve", "from", "input", NULL
-    };
-
     int len = (int)strlen(buf);
     if (len == 0) return;
 
@@ -91,11 +115,11 @@ static void completion_callback(const char* buf, linenoiseCompletions* lc) {
     if (word_len == 0) return;
 
     /* 1. Complete keywords */
-    for (int i = 0; keywords[i] != NULL; i++) {
-        if (strncmp(word, keywords[i], (size_t)word_len) == 0) {
+    for (int i = 0; repl_keywords[i] != NULL; i++) {
+        if (strncmp(word, repl_keywords[i], (size_t)word_len) == 0) {
             char completion[512];
             snprintf(completion, sizeof(completion), "%.*s%s",
-                     (int)(word - buf), buf, keywords[i]);
+                     (int)(word - buf), buf, repl_keywords[i]);
             linenoiseAddCompletion(lc, completion);
         }
     }
@@ -122,19 +146,18 @@ static void completion_callback(const char* buf, linenoiseCompletions* lc) {
 
 /* ---- Multi-line detection ---- */
 
-/* Check if the input requires continuation lines.
- * Returns a malloc'd string with the full (possibly multi-line) input.
- * Caller must free the returned string. */
-static char* check_multiline(char* first_line) {
-    int len = (int)strlen(first_line);
-
-    /* Count unbalanced brackets/parens/braces */
+/* String-aware scan shared by check_multiline() and the WASM REPL API.
+ * Returns true when at least one '(', '[' or '{' is left unclosed at the end
+ * of s. out_trailing_colon (may be NULL) receives whether the last non-blank
+ * character is ':' (block opener). Strings are skipped so quotes containing
+ * brackets or colons do not trigger continuation. */
+static bool scan_continuation(const char* s, int len, bool* out_trailing_colon) {
     int open_parens = 0, open_brackets = 0, open_braces = 0;
     bool in_string = false;
 
     for (int i = 0; i < len; i++) {
-        char ch = first_line[i];
-        if (ch == '"' && (i == 0 || first_line[i - 1] != '\\')) {
+        char ch = s[i];
+        if (ch == '"' && (i == 0 || s[i - 1] != '\\')) {
             in_string = !in_string;
             continue;
         }
@@ -147,20 +170,32 @@ static char* check_multiline(char* first_line) {
             case ']': open_brackets--; break;
             case '{': open_braces++; break;
             case '}': open_braces--; break;
+            default: break;
         }
     }
 
-    /* Check for trailing colon (block opener) */
+    if (out_trailing_colon != NULL) {
+        *out_trailing_colon = false;
+        if (!in_string) {
+            for (int i = len - 1; i >= 0; i--) {
+                if (s[i] == ' ' || s[i] == '\t') continue;
+                if (s[i] == ':') *out_trailing_colon = true;
+                break;
+            }
+        }
+    }
+
+    return open_parens > 0 || open_brackets > 0 || open_braces > 0;
+}
+
+/* Check if the input requires continuation lines.
+ * Returns a malloc'd string with the full (possibly multi-line) input.
+ * Caller must free the returned string. */
+static char* check_multiline(char* first_line) {
+    int len = (int)strlen(first_line);
+
     bool trailing_colon = false;
-    if (!in_string) {
-        for (int i = len - 1; i >= 0; i--) {
-            if (first_line[i] == ' ' || first_line[i] == '\t') continue;
-            if (first_line[i] == ':') trailing_colon = true;
-            break;
-        }
-    }
-
-    bool needs_more = (open_parens > 0 || open_brackets > 0 || open_braces > 0 || trailing_colon);
+    bool needs_more = scan_continuation(first_line, len, &trailing_colon);
 
     if (!needs_more) {
         /* Single line: return a copy */
@@ -205,31 +240,9 @@ static char* check_multiline(char* first_line) {
         used += (size_t)cont_len;
 
         /* Re-check balance for bracket continuation */
-        if (!trailing_colon) {
-            in_string = false;
-            open_parens = 0;
-            open_brackets = 0;
-            open_braces = 0;
-            for (size_t i = 0; i < used; i++) {
-                char ch = result[i];
-                if (ch == '"' && (i == 0 || result[i - 1] != '\\')) {
-                    in_string = !in_string;
-                    continue;
-                }
-                if (in_string) continue;
-                switch (ch) {
-                    case '(': open_parens++; break;
-                    case ')': open_parens--; break;
-                    case '[': open_brackets++; break;
-                    case ']': open_brackets--; break;
-                    case '{': open_braces++; break;
-                    case '}': open_braces--; break;
-                }
-            }
-            if (open_parens <= 0 && open_brackets <= 0 && open_braces <= 0) {
-                linenoiseFree(cont);
-                break;
-            }
+        if (!trailing_colon && !scan_continuation(result, (int)used, NULL)) {
+            linenoiseFree(cont);
+            break;
         }
 
         linenoiseFree(cont);
@@ -483,3 +496,145 @@ void run_repl(void) {
     vm_free(&vm);
     intern_table_free();
 }
+
+/* ---- Web REPL API (WASM build only) ----
+ *
+ * The docs site's live REPL loads this module and drives the exact same
+ * pipeline as run_repl() from JavaScript, one complete input at a time:
+ *
+ *   web_repl_init()                 once per page load; prints the banner
+ *   web_repl_eval(input)            evaluate one input (multi-line inputs are
+ *                                   joined with '\n' by the host)
+ *   web_repl_input_incomplete(buf)  0 when buf is a complete input, otherwise
+ *                                   bit flags: 1 = unbalanced brackets,
+ *                                   2 = trailing colon opens a block
+ *   web_repl_completions(prefix)    JSON array of candidates; valid until the
+ *                                   next call
+ *   web_repl_shutdown()             release everything (page reload does too)
+ *
+ * Program output goes through stdout/stderr, which the Emscripten runtime
+ * forwards to Module.print / Module.printErr on the JS side. */
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+static VM g_web_vm;
+static CompilerGlobals g_web_compiler_globals;
+static CheckerState g_web_checker_state;
+static bool g_web_initialized = false;
+
+EMSCRIPTEN_KEEPALIVE
+int web_repl_init(void) {
+    if (g_web_initialized) return 1;
+    diagnostic_init();
+
+    intern_table_init();
+
+    vm_init(&g_web_vm);
+    register_builtin_natives(&g_web_vm);
+    register_all_stdlib();
+
+    compiler_globals_init(&g_web_compiler_globals);
+    compiler_globals_preregister_natives(&g_web_compiler_globals);
+
+    checker_state_init(&g_web_checker_state);
+    checker_state_preregister_natives(&g_web_checker_state);
+
+    g_web_initialized = true;
+    printf("Pepper REPL v0.1.0 -- Type expressions to evaluate\n");
+    fflush(stdout);
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void web_repl_eval(const char* input) {
+    if (!g_web_initialized || input == NULL) return;
+    repl_execute(&g_web_vm, input, &g_web_compiler_globals, &g_web_checker_state);
+    fflush(stdout);
+    fflush(stderr);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int web_repl_input_incomplete(const char* input) {
+    if (input == NULL || input[0] == '\0') return 0;
+    bool trailing_colon = false;
+    int flags = 0;
+    if (scan_continuation(input, (int)strlen(input), &trailing_colon)) flags |= 1;
+    if (trailing_colon) flags |= 2;
+    return flags;
+}
+
+/* Append one JSON string entry ("name",) at pos, honoring cap.
+ * Returns the new position; leaves dst untouched when out of room. */
+static size_t web_append_json_entry(char* dst, size_t cap, size_t pos,
+                                    const char* name, int name_len) {
+    if (pos + (size_t)name_len + 4 >= cap) return pos;
+    dst[pos++] = '"';
+    memcpy(dst + pos, name, (size_t)name_len);
+    pos += (size_t)name_len;
+    dst[pos++] = '"';
+    dst[pos++] = ',';
+    return pos;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char* web_repl_completions(const char* buf) {
+    static char json[8192];
+    size_t pos = 0;
+    json[pos++] = '[';
+
+    if (buf != NULL && buf[0] != '\0') {
+        int len = (int)strlen(buf);
+        /* Find the last word (after space, paren, comma, etc.) -- mirrors
+         * completion_callback above so native and web behave identically. */
+        const char* word = buf;
+        for (int i = len - 1; i >= 0; i--) {
+            if (buf[i] == ' ' || buf[i] == '(' || buf[i] == ',' || buf[i] == '.') {
+                word = buf + i + 1;
+                break;
+            }
+        }
+        int word_len = (int)(buf + len - word);
+
+        if (word_len > 0) {
+            for (int i = 0; repl_keywords[i] != NULL; i++) {
+                if (strncmp(word, repl_keywords[i], (size_t)word_len) == 0) {
+                    pos = web_append_json_entry(json, sizeof(json), pos,
+                                                repl_keywords[i],
+                                                (int)strlen(repl_keywords[i]));
+                }
+            }
+
+            if (g_web_initialized && g_web_vm.globals.entries != NULL) {
+                for (int i = 0; i < g_web_vm.globals.capacity; i++) {
+                    Entry* entry = &g_web_vm.globals.entries[i];
+                    if (entry->is_occupied && !entry->is_tombstone &&
+                        entry->key != NULL && entry->key_length > 0 &&
+                        entry->key_length >= word_len &&
+                        strncmp(word, entry->key, (size_t)word_len) == 0) {
+                        pos = web_append_json_entry(json, sizeof(json), pos,
+                                                    entry->key, entry->key_length);
+                    }
+                }
+            }
+        }
+    }
+
+    /* Replace trailing comma with closing bracket */
+    if (pos > 1 && json[pos - 1] == ',') pos--;
+    json[pos++] = ']';
+    json[pos] = '\0';
+    return json;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void web_repl_shutdown(void) {
+    if (!g_web_initialized) return;
+    compiler_cleanup_repl_registries();
+    compiler_globals_free(&g_web_compiler_globals);
+    checker_state_free(&g_web_checker_state);
+    vm_free(&g_web_vm);
+    intern_table_free();
+    g_web_initialized = false;
+}
+
+#endif /* __EMSCRIPTEN__ */

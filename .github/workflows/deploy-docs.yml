@@ -20,6 +20,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Build the WebAssembly REPL into website/static/repl/ so Docusaurus
+      # ships it with the rest of the static assets.
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "3.1.64"
+
+      - name: Build WASM REPL
+        run: |
+          emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release -DPEPPER_ENABLE_SANITIZERS=OFF -G Ninja
+          cmake --build build-wasm --target pepper_wasm
+          test -f website/static/repl/pepper-repl.wasm
+
+      # The module is built for web,node so this needs no browser.
+      - name: Smoke test WASM REPL
+        run: |
+          node -e "
+          const createPepperRepl = require('./website/static/repl/pepper-repl.js');
+          createPepperRepl({ print: () => {}, printErr: () => {} }).then((mod) => {
+            if (mod.ccall('pepper_wasm_abi_version', 'number', [], []) !== 1) throw new Error('ABI mismatch');
+            mod.ccall('web_repl_init', null, [], []);
+            mod.ccall('web_repl_eval', null, ['string'], ['let x: int = 40']);
+            mod.ccall('web_repl_eval', null, ['string'], ['x + 2']);
+            if (mod.ccall('web_repl_input_incomplete', 'number', ['string'], ['fn f():']) !== 2) throw new Error('incomplete flags');
+            console.log('WASM REPL smoke test OK');
+          }).catch((e) => { console.error(e); process.exit(1); });
+          "
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
