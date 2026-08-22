@@ -1,0 +1,278 @@
+# Stress Test: Numeric Edge Cases
+# Tests: large integers, float precision, integer division,
+# modulo, deep precedence, chained comparisons, negation
+
+# --- Test 1: Large integer arithmetic ---
+bark("=== Test 1: Large integer arithmetic ===")
+let big1: int = 1000000
+let big2: int = 999999
+let big_sum: int = big1 + big2
+bark(f"1000000 + 999999 = {big_sum}")
+sniff big_sum == 1999999:
+    bark("PASS: large addition")
+else:
+    bark("FAIL: large addition")
+
+let big_prod: int = 10000 * 10000
+bark(f"10000 * 10000 = {big_prod}")
+sniff big_prod == 100000000:
+    bark("PASS: large multiplication")
+else:
+    bark("FAIL: large multiplication")
+
+# Chain of multiplications
+let chain: int = 2 * 3 * 5 * 7 * 11 * 13
+bark(f"2*3*5*7*11*13 = {chain}")
+sniff chain == 30030:
+    bark("PASS: multiplication chain")
+else:
+    bark("FAIL: multiplication chain")
+
+# --- Test 2: Float precision ---
+bark("")
+bark("=== Test 2: Float precision ===")
+let f1: float = 0.1
+let f2: float = 0.2
+let f_sum: float = f1 + f2
+bark(f"0.1 + 0.2 = {f_sum}")
+# Classic float imprecision: 0.1+0.2 != 0.3 exactly
+# Just verify it's close (not testing equality bug, testing that floats work)
+let f3: float = 0.3
+bark(f"0.3 = {f3}")
+
+# Float multiplication
+let pi_approx: float = 3.14159
+let radius: float = 10.0
+let area: float = pi_approx * radius * radius
+bark(f"circle area (r=10): {area}")
+
+# Float subtraction
+let f_diff: float = 1.0 - 0.7
+bark(f"1.0 - 0.7 = {f_diff}")
+
+# Float division
+let f_div: float = 22.0 / 7.0
+bark(f"22.0 / 7.0 = {f_div}")
+
+bark("PASS: float operations completed")
+
+# --- Test 3: Integer division truncation ---
+bark("")
+bark("=== Test 3: Integer division ===")
+let div1: int = 7 / 2
+bark(f"7 / 2 = {div1}")
+sniff div1 == 3:
+    bark("PASS: 7/2 = 3")
+else:
+    bark(f"FAIL: 7/2 expected 3, got {div1}")
+
+let div2: int = 10 / 3
+bark(f"10 / 3 = {div2}")
+sniff div2 == 3:
+    bark("PASS: 10/3 = 3")
+else:
+    bark(f"FAIL: 10/3 expected 3, got {div2}")
+
+let div3: int = 1 / 2
+bark(f"1 / 2 = {div3}")
+sniff div3 == 0:
+    bark("PASS: 1/2 = 0")
+else:
+    bark(f"FAIL: 1/2 expected 0, got {div3}")
+
+let div4: int = 100 / 100
+bark(f"100 / 100 = {div4}")
+sniff div4 == 1:
+    bark("PASS: 100/100 = 1")
+else:
+    bark("FAIL: 100/100")
+
+# --- Test 4: Modulo operations ---
+bark("")
+bark("=== Test 4: Modulo ===")
+let mod1: int = 17 % 5
+bark(f"17 % 5 = {mod1}")
+sniff mod1 == 2:
+    bark("PASS: 17%5 = 2")
+else:
+    bark("FAIL: 17%5")
+
+let mod2: int = 10 % 2
+bark(f"10 % 2 = {mod2}")
+sniff mod2 == 0:
+    bark("PASS: 10%2 = 0")
+else:
+    bark("FAIL: 10%2")
+
+let mod3: int = 7 % 7
+bark(f"7 % 7 = {mod3}")
+sniff mod3 == 0:
+    bark("PASS: 7%7 = 0")
+else:
+    bark("FAIL: 7%7")
+
+let mod4: int = 1 % 3
+bark(f"1 % 3 = {mod4}")
+sniff mod4 == 1:
+    bark("PASS: 1%3 = 1")
+else:
+    bark("FAIL: 1%3")
+
+# --- Test 5: Deep operator precedence nesting ---
+bark("")
+bark("=== Test 5: Operator precedence ===")
+# Standard precedence: * and / before + and -
+let prec1: int = 2 + 3 * 4
+bark(f"2 + 3 * 4 = {prec1}")
+sniff prec1 == 14:
+    bark("PASS: mul before add")
+else:
+    bark("FAIL: mul before add")
+
+let prec2: int = 10 - 6 / 3
+bark(f"10 - 6 / 3 = {prec2}")
+sniff prec2 == 8:
+    bark("PASS: div before sub")
+else:
+    bark("FAIL: div before sub")
+
+# Parenthesized override
+let prec3: int = (2 + 3) * 4
+bark(f"(2 + 3) * 4 = {prec3}")
+sniff prec3 == 20:
+    bark("PASS: parenthesized precedence")
+else:
+    bark("FAIL: parenthesized precedence")
+
+# Deep nesting
+let prec4: int = ((1 + 2) * (3 + 4)) - ((5 - 6) * (7 - 8))
+# (3 * 7) - ((-1) * (-1)) = 21 - 1 = 20
+bark(f"((1+2)*(3+4))-((5-6)*(7-8)) = {prec4}")
+sniff prec4 == 20:
+    bark("PASS: deep nested precedence")
+else:
+    bark("FAIL: deep nested precedence")
+
+# Mixed modulo and multiplication
+let prec5: int = 10 + 20 % 7 * 3
+# 20%7 = 6, 6*3 = 18, 10+18 = 28
+bark(f"10 + 20 % 7 * 3 = {prec5}")
+sniff prec5 == 28:
+    bark("PASS: mixed modulo/mul precedence")
+else:
+    bark(f"FAIL: expected 28, got {prec5}")
+
+# --- Test 6: Chained comparisons via and/or ---
+bark("")
+bark("=== Test 6: Chained comparisons ===")
+let val: int = 50
+sniff val > 10 and val < 100:
+    bark("PASS: 10 < 50 < 100")
+else:
+    bark("FAIL: range check")
+
+sniff val >= 50 and val <= 50:
+    bark("PASS: 50 >= 50 and 50 <= 50")
+else:
+    bark("FAIL: equality via >=, <=")
+
+sniff val == 99 or val == 50:
+    bark("PASS: or short-circuit to true")
+else:
+    bark("FAIL: or check")
+
+sniff val == 99 or val == 98 or val == 50:
+    bark("PASS: triple or chain")
+else:
+    bark("FAIL: triple or chain")
+
+sniff not (val == 99):
+    bark("PASS: not operator")
+else:
+    bark("FAIL: not operator")
+
+# --- Test 7: Negation edge cases ---
+bark("")
+bark("=== Test 7: Negation ===")
+let neg1: int = 0 - 1
+bark(f"0 - 1 = {neg1}")
+sniff neg1 == 0 - 1:
+    bark("PASS: negative one")
+else:
+    bark("FAIL: negative one")
+
+let neg_product: int = (0 - 5) * (0 - 3)
+bark(f"(-5) * (-3) = {neg_product}")
+sniff neg_product == 15:
+    bark("PASS: negative * negative = positive")
+else:
+    bark("FAIL: negative multiplication")
+
+let neg_add: int = (0 - 10) + (0 - 20)
+bark(f"(-10) + (-20) = {neg_add}")
+sniff neg_add == 0 - 30:
+    bark("PASS: negative addition")
+else:
+    bark("FAIL: negative addition")
+
+# --- Test 8: Arithmetic in loop accumulation ---
+bark("")
+bark("=== Test 8: Arithmetic accumulation ===")
+# Compute sum of squares 1^2 + 2^2 + ... + 20^2
+mut sum_sq: int = 0
+loop i in 1..21:
+    sum_sq = sum_sq + i * i
+# Formula: n(n+1)(2n+1)/6 = 20*21*41/6 = 2870
+bark(f"sum of squares 1..20 = {sum_sq}")
+sniff sum_sq == 2870:
+    bark("PASS: sum of squares")
+else:
+    bark("FAIL: sum of squares")
+
+# Compute factorial of 12
+mut factorial: int = 1
+loop i in 1..13:
+    factorial = factorial * i
+bark(f"12! = {factorial}")
+sniff factorial == 479001600:
+    bark("PASS: factorial 12")
+else:
+    bark("FAIL: factorial 12")
+
+# --- Test 9: Boolean logic truth table ---
+bark("")
+bark("=== Test 9: Boolean logic ===")
+# AND truth table
+sniff true and true:
+    bark("PASS: T and T = T")
+else:
+    bark("FAIL")
+sniff not (true and false):
+    bark("PASS: T and F = F")
+else:
+    bark("FAIL")
+sniff not (false and true):
+    bark("PASS: F and T = F")
+else:
+    bark("FAIL")
+sniff not (false and false):
+    bark("PASS: F and F = F")
+else:
+    bark("FAIL")
+
+# OR truth table
+sniff true or false:
+    bark("PASS: T or F = T")
+else:
+    bark("FAIL")
+sniff false or true:
+    bark("PASS: F or T = T")
+else:
+    bark("FAIL")
+sniff not (false or false):
+    bark("PASS: F or F = F")
+else:
+    bark("FAIL")
+
+bark("")
+bark("=== Arithmetic stress tests complete ===")

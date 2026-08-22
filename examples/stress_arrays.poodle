@@ -1,0 +1,270 @@
+# Stress Test: Array Edge Cases
+# Tests: empty arrays, large arrays, nested simulation, pass-by-reference,
+# push/pop to empty, stack/queue patterns
+
+# --- Test 1: Empty array operations ---
+bark("=== Test 1: Empty array operations ===")
+let empty: [int] = []
+bark(f"empty length: {empty.length()}")
+sniff empty.length() == 0:
+    bark("PASS: empty array length")
+else:
+    bark("FAIL: empty array length")
+
+# Join on empty
+let empty_str: [str] = []
+let joined: str = empty_str.join(", ")
+bark(f"empty join: '{joined}'")
+sniff joined == "":
+    bark("PASS: empty join")
+else:
+    bark("FAIL: empty join")
+
+# Iterate over empty (should not execute body)
+mut empty_iters: int = 0
+loop i in 0..empty.length():
+    empty_iters = empty_iters + 1
+sniff empty_iters == 0:
+    bark("PASS: loop over empty array")
+else:
+    bark("FAIL: loop over empty array")
+
+# --- Test 2: Large array construction (1000 elements) ---
+bark("")
+bark("=== Test 2: Large array (1000 elements) ===")
+mut big: [int] = []
+loop i in 0..1000:
+    big.push(i)
+bark(f"big array length: {big.length()}")
+sniff big.length() == 1000:
+    bark("PASS: 1000-element array")
+else:
+    bark("FAIL: 1000-element array")
+
+# Verify first, middle, last
+sniff big[0] == 0 and big[499] == 499 and big[999] == 999:
+    bark("PASS: indexed access")
+else:
+    bark("FAIL: indexed access")
+
+# Sum all elements (0+1+...+999 = 499500)
+mut big_sum: int = 0
+loop i in 0..big.length():
+    big_sum = big_sum + big[i]
+bark(f"sum of 0..999 = {big_sum}")
+sniff big_sum == 499500:
+    bark("PASS: large array sum")
+else:
+    bark("FAIL: large array sum")
+
+# --- Test 3: 2D matrix (using matrix type) ---
+bark("")
+bark("=== Test 3: Matrix type ===")
+let mat: matrix = Matrix(10, 10)
+
+# Fill with multiplication table: mat.set(r,c, val)
+loop r in 0..10:
+    loop c in 0..10:
+        mat.set(r, c, (r + 1) * (c + 1))
+
+# Verify corners and center
+sniff mat.get(0, 0) == 1.0:
+    bark("PASS: top-left = 1")
+else:
+    bark("FAIL: top-left")
+
+sniff mat.get(9, 9) == 100.0:
+    bark("PASS: bottom-right = 100")
+else:
+    bark("FAIL: bottom-right")
+
+sniff mat.get(4, 4) == 25.0:
+    bark("PASS: center = 25")
+else:
+    bark("FAIL: center")
+
+# Sum of entire multiplication table
+mut mat_sum: float = 0.0
+loop r in 0..10:
+    loop c in 0..10:
+        mat_sum = mat_sum + mat.get(r, c)
+# Sum = (sum 1..10)^2 = 55^2 = 3025
+bark(f"matrix sum: {mat_sum}")
+sniff mat_sum == 3025.0:
+    bark("PASS: matrix sum")
+else:
+    bark("FAIL: matrix sum")
+
+# Matrix arithmetic
+let scaled: matrix = mat * 2.0
+sniff scaled.get(2, 3) == 24.0:
+    bark("PASS: scalar multiply")
+else:
+    bark("FAIL: scalar multiply")
+
+# Identity and transpose
+let id3: matrix = Matrix.identity(3)
+sniff id3.get(0, 0) == 1.0 and id3.get(1, 1) == 1.0 and id3.get(0, 1) == 0.0:
+    bark("PASS: identity matrix")
+else:
+    bark("FAIL: identity matrix")
+
+let small: matrix = [[1, 2, 3], [4, 5, 6]]
+let t: matrix = small.transpose()
+sniff t.rows() == 3 and t.cols() == 2:
+    bark("PASS: transpose dimensions")
+else:
+    bark("FAIL: transpose dimensions")
+sniff t.get(0, 0) == 1.0 and t.get(0, 1) == 4.0 and t.get(2, 0) == 3.0:
+    bark("PASS: transpose values")
+else:
+    bark("FAIL: transpose values")
+
+# --- Test 4: Array passed to function, mutated, changes visible ---
+bark("")
+bark("=== Test 4: Array pass-by-reference mutation ===")
+fn fill_ascending(arr: [int], n: int):
+    loop i in 0..n:
+        arr.push(i * i)
+
+fn double_all(arr: [int]):
+    loop i in 0..arr.length():
+        arr[i] = arr[i] * 2
+
+mut shared_arr: [int] = []
+fill_ascending(shared_arr, 5)
+bark(f"after fill: {shared_arr.join(", ")}")
+double_all(shared_arr)
+bark(f"after double: {shared_arr.join(", ")}")
+# 0, 1, 4, 9, 16 -> doubled: 0, 2, 8, 18, 32
+sniff shared_arr[0] == 0 and shared_arr[1] == 2 and shared_arr[4] == 32:
+    bark("PASS: pass-by-reference mutation")
+else:
+    bark("FAIL: pass-by-reference mutation")
+
+# --- Test 5: Pop down to empty, then push back up ---
+bark("")
+bark("=== Test 5: Pop to empty, push back ===")
+mut shrink: [int] = [10, 20, 30, 40, 50]
+mut popped_sum: int = 0
+loop i in 0..5:
+    let val: int = shrink.pop()
+    popped_sum = popped_sum + val
+
+bark(f"popped sum: {popped_sum}")
+bark(f"array length after pops: {shrink.length()}")
+sniff popped_sum == 150 and shrink.length() == 0:
+    bark("PASS: pop to empty")
+else:
+    bark("FAIL: pop to empty")
+
+# Push back
+loop i in 0..5:
+    shrink.push((i + 1) * 100)
+bark(f"after repush: {shrink.join(", ")}")
+sniff shrink.length() == 5 and shrink[0] == 100 and shrink[4] == 500:
+    bark("PASS: push after empty")
+else:
+    bark("FAIL: push after empty")
+
+# --- Test 6: Array as stack (push/pop) ---
+bark("")
+bark("=== Test 6: Array as stack ===")
+mut stack: [int] = []
+
+# Push 1..10
+loop i in 1..11:
+    stack.push(i)
+
+# Pop and verify LIFO order
+mut lifo_ok: bool = true
+mut expected: int = 10
+loop i in 0..10:
+    let top: int = stack.pop()
+    sniff top != expected:
+        lifo_ok = false
+    expected = expected - 1
+
+sniff lifo_ok and stack.length() == 0:
+    bark("PASS: stack LIFO order")
+else:
+    bark("FAIL: stack LIFO order")
+
+# --- Test 7: Array as queue (front pointer pattern) ---
+bark("")
+bark("=== Test 7: Array as queue ===")
+mut queue: [int] = []
+mut front: int = 0
+
+# Enqueue 1..10
+loop i in 1..11:
+    queue.push(i)
+
+# Dequeue and verify FIFO order
+mut fifo_ok: bool = true
+mut fifo_expected: int = 1
+loop while front < queue.length():
+    sniff queue[front] != fifo_expected:
+        fifo_ok = false
+    front = front + 1
+    fifo_expected = fifo_expected + 1
+
+sniff fifo_ok:
+    bark("PASS: queue FIFO order")
+else:
+    bark("FAIL: queue FIFO order")
+
+# --- Test 8: Array index manipulation (reverse in-place) ---
+bark("")
+bark("=== Test 8: In-place array reverse ===")
+mut rev_arr: [int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+mut lo: int = 0
+mut hi: int = rev_arr.length() - 1
+loop while lo < hi:
+    let tmp: int = rev_arr[lo]
+    rev_arr[lo] = rev_arr[hi]
+    rev_arr[hi] = tmp
+    lo = lo + 1
+    hi = hi - 1
+
+bark(f"reversed: {rev_arr.join(", ")}")
+sniff rev_arr[0] == 10 and rev_arr[9] == 1 and rev_arr[4] == 6:
+    bark("PASS: in-place reverse")
+else:
+    bark("FAIL: in-place reverse")
+
+# --- Test 9: Nested array operations via functions ---
+bark("")
+bark("=== Test 9: Array manipulation chain ===")
+fn make_range(start: int, end: int): [int]:
+    mut result: [int] = []
+    loop i in start..end:
+        result.push(i)
+    fetch result
+
+fn filter_even(arr: [int]): [int]:
+    mut result: [int] = []
+    loop i in 0..arr.length():
+        sniff arr[i] % 2 == 0:
+            result.push(arr[i])
+    fetch result
+
+fn sum_array(arr: [int]): int:
+    mut total: int = 0
+    loop i in 0..arr.length():
+        total = total + arr[i]
+    fetch total
+
+let range_arr: [int] = make_range(1, 21)
+let evens: [int] = filter_even(range_arr)
+let even_sum: int = sum_array(evens)
+bark(f"even numbers 1..20: {evens.join(", ")}")
+bark(f"sum of evens: {even_sum}")
+# 2+4+6+8+10+12+14+16+18+20 = 110
+sniff even_sum == 110:
+    bark("PASS: array manipulation chain")
+else:
+    bark("FAIL: array manipulation chain")
+
+bark("")
+bark("=== Array stress tests complete ===")

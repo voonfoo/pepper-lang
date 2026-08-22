@@ -1,0 +1,244 @@
+# Stress Test: Breed/Object Edge Cases
+# Tests: many fields, method chaining, mutation via functions,
+# inter-method calls, breed in array, linked list simulation
+
+# --- Test 1: Breed with many fields (8+) ---
+bark("=== Test 1: Breed with many fields ===")
+breed BigBreed:
+    a: int
+    b: int
+    c: int
+    d: int
+    e: int
+    f: int
+    g: int
+    h: int
+    trick sum(): int:
+        fetch paw.a + paw.b + paw.c + paw.d + paw.e + paw.f + paw.g + paw.h
+    trick product_first_four(): int:
+        fetch paw.a * paw.b * paw.c * paw.d
+
+let big: BigBreed = BigBreed(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8)
+bark(f"sum of fields 1..8: {big.sum()}")
+bark(f"product of first 4: {big.product_first_four()}")
+sniff big.sum() == 36:
+    bark("PASS: 8-field sum")
+else:
+    bark("FAIL: 8-field sum")
+sniff big.product_first_four() == 24:
+    bark("PASS: product of first 4")
+else:
+    bark("FAIL: product of first 4")
+
+# --- Test 2: Method returns new instance (chaining pattern) ---
+bark("")
+bark("=== Test 2: Method chaining (new instances) ===")
+breed Vec2:
+    x: int
+    y: int
+    trick add(other: Vec2): Vec2:
+        fetch Vec2(x: paw.x + other.x, y: paw.y + other.y)
+    trick scale(s: int): Vec2:
+        fetch Vec2(x: paw.x * s, y: paw.y * s)
+    trick to_str(): str:
+        fetch f"({paw.x}, {paw.y})"
+
+let v1: Vec2 = Vec2(x: 1, y: 2)
+let v2: Vec2 = Vec2(x: 3, y: 4)
+
+# Chain: v1.add(v2).scale(2) = (1+3, 2+4) * 2 = (8, 12)
+let chained: Vec2 = v1.add(v2).scale(2)
+bark(f"chained result: {chained.to_str()}")
+sniff chained.x == 8 and chained.y == 12:
+    bark("PASS: method chaining")
+else:
+    bark("FAIL: method chaining")
+
+# Deeper chain
+let deep_chain: Vec2 = v1.add(v2).add(v1).scale(3)
+# (1+3+1, 2+4+2) * 3 = (5, 8) * 3 = (15, 24)
+bark(f"deep chain: {deep_chain.to_str()}")
+sniff deep_chain.x == 15 and deep_chain.y == 24:
+    bark("PASS: deep method chain")
+else:
+    bark("FAIL: deep method chain")
+
+# --- Test 3: Breed instance passed to function and mutated ---
+bark("")
+bark("=== Test 3: Breed mutation via function ===")
+breed MutableBox:
+    value: int
+    trick get(): int:
+        fetch paw.value
+    trick put(v: int):
+        paw.value = v
+
+fn increment_box(box: MutableBox, amount: int):
+    box.value = box.value + amount
+
+fn double_box(box: MutableBox):
+    box.value = box.value * 2
+
+mut mybox: MutableBox = MutableBox(value: 5)
+increment_box(mybox, 10)
+bark(f"after +10: {mybox.get()}")
+double_box(mybox)
+bark(f"after double: {mybox.get()}")
+sniff mybox.get() == 30:
+    bark("PASS: breed mutation via function")
+else:
+    bark("FAIL: breed mutation via function")
+
+# --- Test 4: Method calling other methods on same instance ---
+bark("")
+bark("=== Test 4: Inter-method calls ===")
+breed Calculator:
+    result: int
+    trick reset():
+        paw.result = 0
+    trick add(n: int):
+        paw.result = paw.result + n
+    trick multiply(n: int):
+        paw.result = paw.result * n
+    trick add_then_multiply(a: int, m: int):
+        paw.add(a)
+        paw.multiply(m)
+    trick get(): int:
+        fetch paw.result
+
+mut calc: Calculator = Calculator(result: 0)
+calc.add(5)
+calc.add_then_multiply(3, 2)
+# 0 + 5 = 5, then add 3 -> 8, multiply 2 -> 16
+bark(f"calculator result: {calc.get()}")
+sniff calc.get() == 16:
+    bark("PASS: inter-method calls")
+else:
+    bark("FAIL: inter-method calls")
+
+calc.reset()
+sniff calc.get() == 0:
+    bark("PASS: reset method")
+else:
+    bark("FAIL: reset method")
+
+# --- Test 5: Breed instances stored in array ---
+bark("")
+bark("=== Test 5: Breeds in array ===")
+breed Point:
+    x: int
+    y: int
+    trick distance_sq(): int:
+        fetch paw.x * paw.x + paw.y * paw.y
+    trick to_str(): str:
+        fetch f"({paw.x}, {paw.y})"
+
+mut points: [Point] = []
+loop i in 0..5:
+    points.push(Point(x: i, y: i * 2))
+
+# Verify stored values
+mut points_ok: bool = true
+loop i in 0..5:
+    sniff points[i].x != i:
+        points_ok = false
+    sniff points[i].y != i * 2:
+        points_ok = false
+
+sniff points_ok:
+    bark("PASS: breeds stored in array")
+else:
+    bark("FAIL: breeds stored in array")
+
+# Find the point with greatest distance
+mut max_dist: int = 0
+mut max_idx: int = 0
+loop i in 0..points.length():
+    let d: int = points[i].distance_sq()
+    sniff d > max_dist:
+        max_dist = d
+        max_idx = i
+
+bark(f"farthest point: {points[max_idx].to_str()} dist^2={max_dist}")
+# Point(4, 8): 16+64 = 80
+sniff max_dist == 80:
+    bark("PASS: breed method on array element")
+else:
+    bark("FAIL: breed method on array element")
+
+# --- Test 6: Linked list simulation using breed + array ---
+bark("")
+bark("=== Test 6: Linked list via breed + array ===")
+breed Node:
+    value: int
+    next_idx: int
+
+# Build a linked list in an array: 10 -> 20 -> 30 -> 40 -> 50
+mut nodes: [Node] = []
+nodes.push(Node(value: 10, next_idx: 1))
+nodes.push(Node(value: 20, next_idx: 2))
+nodes.push(Node(value: 30, next_idx: 3))
+nodes.push(Node(value: 40, next_idx: 4))
+nodes.push(Node(value: 50, next_idx: 0 - 1))
+
+# Traverse the list, summing values
+mut current: int = 0
+mut list_sum: int = 0
+mut list_str: str = ""
+mut steps: int = 0
+loop while current != 0 - 1:
+    sniff steps > 0:
+        list_str = list_str + " -> "
+    list_str = list_str + f"{nodes[current].value}"
+    list_sum = list_sum + nodes[current].value
+    current = nodes[current].next_idx
+    steps = steps + 1
+
+bark(f"linked list: {list_str}")
+bark(f"list sum: {list_sum}")
+bark(f"list length: {steps}")
+sniff list_sum == 150 and steps == 5:
+    bark("PASS: linked list traversal")
+else:
+    bark("FAIL: linked list traversal")
+
+# --- Test 7: Breed with string field ---
+bark("")
+bark("=== Test 7: Breed with string field ===")
+breed NamedValue:
+    name: str
+    value: int
+    trick to_str(): str:
+        fetch f"{paw.name}={paw.value}"
+
+mut items: [NamedValue] = []
+items.push(NamedValue(name: "alpha", value: 1))
+items.push(NamedValue(name: "beta", value: 2))
+items.push(NamedValue(name: "gamma", value: 3))
+
+mut catalog: str = ""
+loop i in 0..items.length():
+    sniff i > 0:
+        catalog = catalog + ", "
+    catalog = catalog + items[i].to_str()
+bark(f"catalog: {catalog}")
+sniff catalog == "alpha=1, beta=2, gamma=3":
+    bark("PASS: breed with string fields")
+else:
+    bark("FAIL: breed with string fields")
+
+# --- Test 8: Mutate breed field from within loop ---
+bark("")
+bark("=== Test 8: Breed field mutation in loop ===")
+mut accumulator: MutableBox = MutableBox(value: 0)
+loop i in 1..11:
+    accumulator.put(accumulator.get() + i)
+# Sum 1..10 = 55
+bark(f"accumulated: {accumulator.get()}")
+sniff accumulator.get() == 55:
+    bark("PASS: breed mutation in loop")
+else:
+    bark("FAIL: breed mutation in loop")
+
+bark("")
+bark("=== Breed stress tests complete ===")

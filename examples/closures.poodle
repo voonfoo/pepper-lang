@@ -1,0 +1,41 @@
+# Closure demonstrations - nested functions capturing variables
+
+# Counter using closure over mutable variable
+fn counter_demo(): int:
+    mut count: int = 0
+    fn increment(): int:
+        count = count + 1
+        fetch count
+    bark(f"count: {increment()}")
+    bark(f"count: {increment()}")
+    bark(f"count: {increment()}")
+    fetch count
+
+let final: int = counter_demo()
+bark(f"final count: {final}")
+
+# Two closures sharing the same variable
+fn shared_variable():
+    mut x: int = 10
+    fn reader(): int:
+        fetch x
+    fn writer(n: int):
+        x = x + n
+    bark(f"x = {reader()}")
+    writer(5)
+    bark(f"after +5: x = {reader()}")
+    writer(20)
+    bark(f"after +20: x = {reader()}")
+
+shared_variable()
+
+# Transitive capture - grandchild accesses grandparent
+fn deep_capture(): int:
+    let secret: int = 42
+    fn middle(): int:
+        fn inner(): int:
+            fetch secret
+        fetch inner()
+    fetch middle()
+
+bark(f"deep capture: {deep_capture()}")

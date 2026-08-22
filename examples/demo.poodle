@@ -1,0 +1,19 @@
+# Pepper demo program
+let name = "Pepper"
+let version = 1
+mut counter = 0
+
+bark(name)
+bark(version)
+
+counter = counter + 10
+bark(counter)
+
+let pi = 3.1415913322
+bark(pi)
+
+let awesome = true
+bark(awesome)
+
+bark("Woof woof!")
+bark("hello")

@@ -1,0 +1,40 @@
+# Breed (class) demonstrations
+
+breed Vector2:
+    x: int
+    y: int
+    trick magnitude_squared(): int:
+        fetch paw.x * paw.x + paw.y * paw.y
+    trick add(other: Vector2): Vector2:
+        fetch Vector2(x: paw.x + other.x, y: paw.y + other.y)
+    trick scale(factor: int): Vector2:
+        fetch Vector2(x: paw.x * factor, y: paw.y * factor)
+    trick to_str(): str:
+        fetch f"({paw.x}, {paw.y})"
+
+let a: Vector2 = Vector2(x: 3, y: 4)
+let b: Vector2 = Vector2(x: 1, y: 2)
+
+bark(f"a = {a.to_str()}")
+bark(f"b = {b.to_str()}")
+bark(f"a + b = {a.add(b).to_str()}")
+bark(f"a * 3 = {a.scale(3).to_str()}")
+bark(f"|a|^2 = {a.magnitude_squared()}")
+
+# Counter with state
+breed Counter:
+    value: int
+    trick increment(): int:
+        paw.value = paw.value + 1
+        fetch paw.value
+    trick decrement(): int:
+        paw.value = paw.value - 1
+        fetch paw.value
+    trick reset():
+        paw.value = 0
+
+mut c: Counter = Counter(value: 0)
+bark(f"Counter: {c.increment()}")
+bark(f"Counter: {c.increment()}")
+bark(f"Counter: {c.increment()}")
+bark(f"Counter: {c.decrement()}")
