@@ -1,6 +1,6 @@
 # Contributing to Pepper
 
-Welcome, and thanks for your interest in contributing to Pepper — a statically-typed, compiled language with Python-like indentation, dog-themed keywords, and a custom bytecode VM written in C.
+Welcome, and thanks for your interest in contributing to Pepper — a statically typed, compiled language with Python-like indentation and a custom bytecode VM written in C.
 
 This guide covers how to build from source, run the test suite, navigate the codebase, and understand the architecture well enough to make changes confidently.
 

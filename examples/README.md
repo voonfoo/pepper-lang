@@ -34,8 +34,9 @@ These programs are the best starting point for learning the language.
 | [`fizzbuzz.poodle`](#fizzbuzzpoodle) | `sniff`/`esniff`/`else` chains, modulo operator, range `loop` |
 | [`primes.poodle`](#primespoodle) | `loop while`, arrays with `.push`/`.length`, `fetch` (return) |
 | [`sorting.poodle`](#sortingpoodle) | In-place array mutation, array indexing, `loop while` |
-| `stdlib_tour.poodle` | Bitwise operators, compound assignment (`+=`/`\|=`/`<<=`), `arr.sort`/`sum`/`min`/`max`, `str.find`, the `math` and `os` modules |
-| [`breeds.poodle`](#breedspoodle) | `breed` (class), `trick` (method), `paw` (self), named-argument constructors |
+| `stdlib_tour.poodle` | Nested block comments, exponentiation, compound assignment, new array/string methods, and the `math` and `os` modules |
+| [`breeds.poodle`](#breedspoodle) | `breed`, instance and `static trick` methods, `paw`, and named-argument constructors |
+| [`enums.poodle`](#enumspoodle) | Typed enums, explicit values, comparisons, and enum dictionary keys |
 | [`closures.poodle`](#closurespoodle) | Nested `fn`, shared and deep upvalue capture, mutable closures |
 
 ### hello.poodle
@@ -106,7 +107,7 @@ nested `loop while` / range loops, and swapping values via a `let temp` binding.
 ### breeds.poodle
 
 Defines two `breed` types — a 2D vector and a stateful counter — to demonstrate named-argument
-construction, `trick` methods, `paw` (self-reference), and mutable fields.
+construction, instance and static `trick` methods, `paw` (self-reference), and mutable fields.
 
 ```poodle
 breed Vector2:
@@ -120,6 +121,21 @@ breed Vector2:
 let a: Vector2 = Vector2(x: 3, y: 4)
 let b: Vector2 = Vector2(x: 1, y: 2)
 bark(f"a + b = {a.add(b).to_str()}")
+```
+
+### enums.poodle
+
+Declares a typed workflow enum with implicit and explicit integer values, then uses its
+variants in comparisons and as dictionary keys.
+
+```poodle
+enum Status:
+    Pending
+    Running = 10
+    Done
+
+let current: Status = Status.Running
+bark(current == Status.Running)
 ```
 
 ### closures.poodle
@@ -215,7 +231,7 @@ time build/pepper examples/stress_astar.poodle
 | `stress_astar_xl.poodle` | A* on even larger grids (up to 700×700) for heavier array-allocation pressure |
 | `stress_breeds.poodle` | Breeds with many fields, method chaining, inter-method calls, breed-in-array, linked-list simulation |
 | `stress_closures.poodle` | Shared mutable upvalues, deep transitive capture, closure returned after scope exit, loop-variable capture |
-| `stress_control_flow.poodle` | Deeply nested `sniff`/`esniff`/`else`, `sit`/`stay` in nested loops, early `fetch`, zero-length ranges |
+| `stress_control_flow.poodle` | Deeply nested conditionals, stepped/descending ranges, labeled `sit`/`stay`, early `fetch`, zero-length ranges |
 | `stress_dijkstra.poodle` | Dijkstra on dense grid graphs of increasing size |
 | `stress_recursion.poodle` | Deep recursion, mutual recursion via dispatcher, Tower of Hanoi, Ackermann function |
 | `stress_strings.poodle` | Empty strings, f-strings with expressions, long concatenation, `split`/`join` round-trips |

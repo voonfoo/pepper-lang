@@ -331,9 +331,9 @@ void value_to_string(Value value, StringBuffer* buf) {
             } else if (OBJ_TYPE(value) == OBJ_RESULT) {
                 ObjVariant* variant = AS_VARIANT(value);
                 if (variant->flag) {
-                    string_buffer_append(buf, "good(", 5);
+                    string_buffer_append(buf, "ok(", 3);
                 } else {
-                    string_buffer_append(buf, "bad(", 4);
+                    string_buffer_append(buf, "err(", 4);
                 }
                 if (IS_STRING(variant->payload)) {
                     string_buffer_append(buf, "\"", 1);

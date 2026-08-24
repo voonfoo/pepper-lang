@@ -39,7 +39,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
 
 #define CHECK_ARGS(vm, name, arg_count, expected) \
     if ((arg_count) != (expected)) { \
-        runtime_error(vm, name "() takes exactly %d argument(s), pup!", (expected)); \
+        runtime_error(vm, name "() takes exactly %d argument(s).", (expected)); \
         return INTERPRET_RUNTIME_ERROR; \
     }
 
@@ -49,19 +49,22 @@ static bool push(VM* vm, Value value) {
     if (vm->stack_top >= vm->stack + STACK_MAX) {
         /* Use runtime_error for formatted output if we have a frame */
         if (vm->frame_count > 0) {
-            runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!");
+            runtime_error(vm, "Stack overflow: too many nested calls.");
         } else {
-            fprintf(stderr, "runtime error: Ruh-roh! Stack overflow -- too many bones piled up!\n");
+            fprintf(stderr, "runtime error: Stack overflow: too many nested calls.\n");
         }
         return false;
     }
     *vm->stack_top = value;
     vm->stack_top++;
-    /* Track peak stack depth */
+#ifdef PEPPER_TRACK_STACK_DEPTH
+    /* Track peak stack depth (diagnostics only; disabled by default so the
+     * hot path does not maintain a high-water mark on every push). */
     int depth = (int)(vm->stack_top - vm->stack);
     if (depth > vm->peak_stack_depth) {
         vm->peak_stack_depth = depth;
     }
+#endif
     return true;
 }
 
@@ -150,12 +153,12 @@ static bool int_mul_overflow(int64_t a, int64_t b) {
  * total element-count cap is enforced inside new_matrix (which returns NULL). */
 static bool check_matrix_dims(VM* vm, int64_t rows, int64_t cols) {
     if (rows <= 0 || cols <= 0) {
-        runtime_error(vm, "Ruh-roh! Matrix dimensions must be positive, got %lldx%lld, pup!",
+        runtime_error(vm, "Matrix dimensions must be positive, got %lldx%lld.",
                       (long long)rows, (long long)cols);
         return false;
     }
     if (rows > INT32_MAX || cols > INT32_MAX) {
-        runtime_error(vm, "Ruh-roh! Matrix dimensions are too big for this pup to handle, pup!");
+        runtime_error(vm, "Matrix dimensions are too large.");
         return false;
     }
     return true;
@@ -186,10 +189,10 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
     /* length() -> int */
     if (method_name == vm->str_length) {
         if (arg_count != 0) {
-            runtime_error(vm, "length() takes no arguments, pup!");
+            runtime_error(vm, "length() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
-        int count = utf8_codepoint_count(str->chars, str->length);
+        int count = string_codepoint_count(str);
         vm->stack_top[-1] = INT_VAL(count);
         return INTERPRET_OK;
     }
@@ -199,7 +202,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         CHECK_ARGS(vm, "contains", arg_count, 1);
         Value arg = peek(vm, 0);
         if (!IS_STRING(arg)) {
-            runtime_error(vm, "contains() argument must be a string, pup!");
+            runtime_error(vm, "contains() argument must be a string.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjString* substr = AS_STRING(arg);
@@ -215,12 +218,12 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         Value end_val = peek(vm, 0);
         Value start_val = peek(vm, 1);
         if (!IS_INT(start_val) || !IS_INT(end_val)) {
-            runtime_error(vm, "slice() arguments must be int, pup!");
+            runtime_error(vm, "slice() arguments must be int.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int64_t start = AS_INT(start_val);
         int64_t end = AS_INT(end_val);
-        int cp_count = utf8_codepoint_count(str->chars, str->length);
+        int cp_count = string_codepoint_count(str);
 
         /* Clamp to valid range */
         if (start < 0) start = 0;
@@ -240,12 +243,28 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
+    /* chars() -> [str]: single-codepoint strings */
+    if (method_name->length == 5 && memcmp(method_name->chars, "chars", 5) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "chars() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* out = new_array(ELEM_STR);
+        int cp_count = string_codepoint_count(str);
+        for (int i = 0; i < cp_count; i++) {
+            ObjString* ch = utf8_codepoint_at(str->chars, str->length, i);
+            ARRAY_PUSH(out->elements, Value, OBJ_VAL(ch));
+        }
+        vm->stack_top[-1] = OBJ_VAL(out);
+        return INTERPRET_OK;
+    }
+
     /* split(delim) -> [str] */
     if (method_name == vm->str_split) {
         CHECK_ARGS(vm, "split", arg_count, 1);
         Value arg = peek(vm, 0);
         if (!IS_STRING(arg)) {
-            runtime_error(vm, "split() argument must be a string, pup!");
+            runtime_error(vm, "split() argument must be a string.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjString* delim = AS_STRING(arg);
@@ -255,7 +274,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
 
         if (delim->length == 0) {
             /* Empty delimiter: split into individual characters */
-            int cp_count = utf8_codepoint_count(str->chars, str->length);
+            int cp_count = string_codepoint_count(str);
             for (int i = 0; i < cp_count; i++) {
                 ObjString* ch = utf8_codepoint_at(str->chars, str->length, i);
                 ARRAY_PUSH(arr->elements, Value, OBJ_VAL(ch));
@@ -287,7 +306,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         CHECK_ARGS(vm, "find", arg_count, 1);
         Value sub_val = peek(vm, 0);
         if (!IS_STRING(sub_val)) {
-            runtime_error(vm, "find() argument must be a string, pup!");
+            runtime_error(vm, "find() argument must be a string.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjString* sub = AS_STRING(sub_val);
@@ -313,7 +332,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         CHECK_ARGS(vm, "count", arg_count, 1);
         Value sub_val = peek(vm, 0);
         if (!IS_STRING(sub_val)) {
-            runtime_error(vm, "count() argument must be a string, pup!");
+            runtime_error(vm, "count() argument must be a string.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjString* sub = AS_STRING(sub_val);
@@ -337,7 +356,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
     /* reverse() -> str : reverse by code points (UTF-8 aware) */
     if (method_name->length == 7 && memcmp(method_name->chars, "reverse", 7) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "reverse() takes no arguments, pup!");
+            runtime_error(vm, "reverse() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int len = str->length;
@@ -364,13 +383,13 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         CHECK_ARGS(vm, "char_at", arg_count, 1);
         Value idx_val = peek(vm, 0);
         if (!IS_INT(idx_val)) {
-            runtime_error(vm, "char_at() index must be an int, pup!");
+            runtime_error(vm, "char_at() index must be an int.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int64_t idx = AS_INT(idx_val);
-        int cp_count = utf8_codepoint_count(str->chars, str->length);
+        int cp_count = string_codepoint_count(str);
         if (idx < 0 || idx >= cp_count) {
-            runtime_error(vm, "char_at() index %lld out of range [0, %d), pup!",
+            runtime_error(vm, "char_at() index %lld out of range [0, %d).",
                           (long long)idx, cp_count);
             return INTERPRET_RUNTIME_ERROR;
         }
@@ -380,7 +399,7 @@ static InterpretResult invoke_string_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "String has no method '%.*s', pup!",
+    runtime_error(vm, "String has no method '%.*s'.",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -419,6 +438,12 @@ static int compare_values_asc(const void* pa, const void* pb) {
     return 0;
 }
 
+/* Descending comparator for array sort_desc(). Inverts the ascending order. */
+static int compare_values_desc(const void* pa, const void* pb) {
+    int result = compare_values_asc(pa, pb);
+    return (result < 0) - (result > 0);
+}
+
 /* --- Array method dispatch --- */
 
 static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
@@ -428,7 +453,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* length() -> int */
     if (method_name == vm->str_length) {
         if (arg_count != 0) {
-            runtime_error(vm, "length() takes no arguments, pup!");
+            runtime_error(vm, "length() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int count = arr->elements.count;
@@ -440,6 +465,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     if (method_name == vm->str_push) {
         CHECK_ARGS(vm, "push", arg_count, 1);
         Value val = vm->stack_top[-1];
+        value_retain(val);
         ARRAY_PUSH(arr->elements, Value, val);
         vm->stack_top--;
         vm->stack_top[-1] = OBJ_VAL(arr);
@@ -449,11 +475,11 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* pop() -> element */
     if (method_name == vm->str_pop) {
         if (arg_count != 0) {
-            runtime_error(vm, "pop() takes no arguments, pup!");
+            runtime_error(vm, "pop() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         if (arr->elements.count == 0) {
-            runtime_error(vm, "Ruh-roh! Cannot pop from an empty array, pup!");
+            runtime_error(vm, "Cannot pop from an empty array.");
             return INTERPRET_RUNTIME_ERROR;
         }
         Value val = ARRAY_GET(arr->elements, Value, arr->elements.count - 1);
@@ -467,7 +493,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         CHECK_ARGS(vm, "join", arg_count, 1);
         Value delim_val = peek(vm, 0);
         if (!IS_STRING(delim_val)) {
-            runtime_error(vm, "join() argument must be a string, pup!");
+            runtime_error(vm, "join() argument must be a string.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjString* delim = AS_STRING(delim_val);
@@ -494,7 +520,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* elements() -> [T] -- returns self (arrays are already indexable) */
     if (method_name == vm->str_elements) {
         if (arg_count != 0) {
-            runtime_error(vm, "elements() takes no arguments, pup!");
+            runtime_error(vm, "elements() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         /* Return the array itself — receiver is already on the stack */
@@ -505,14 +531,14 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* sort() -> sorts the array in place (ascending), returns the array */
     if (method_name->length == 4 && memcmp(method_name->chars, "sort", 4) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "sort() takes no arguments, pup!");
+            runtime_error(vm, "sort() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int n = arr->elements.count;
         if (n > 1) {
             Value first = ARRAY_GET(arr->elements, Value, 0);
             if (!IS_INT(first) && !IS_FLOAT(first) && !IS_BOOL(first) && !IS_STRING(first)) {
-                runtime_error(vm, "Ruh-roh! sort() only works on arrays of int, float, str, or bool, pup!");
+                runtime_error(vm, "sort() only works on arrays of int, float, str, or bool.");
                 return INTERPRET_RUNTIME_ERROR;
             }
             qsort(arr->elements.data, (size_t)n, sizeof(Value), compare_values_asc);
@@ -524,7 +550,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* reverse() -> reverses the array in place, returns the array */
     if (method_name->length == 7 && memcmp(method_name->chars, "reverse", 7) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "reverse() takes no arguments, pup!");
+            runtime_error(vm, "reverse() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int n = arr->elements.count;
@@ -538,21 +564,129 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
-    /* sum() -> int|float: sum of a numeric array (0 if empty) */
-    if (method_name->length == 3 && memcmp(method_name->chars, "sum", 3) == 0) {
+    /* sort_desc() -> sorts the array in place (descending), returns the array */
+    if (method_name->length == 9 && memcmp(method_name->chars, "sort_desc", 9) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "sum() takes no arguments, pup!");
+            runtime_error(vm, "sort_desc() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int n = arr->elements.count;
-        if (n == 0) { vm->stack_top[-1] = INT_VAL(0); return INTERPRET_OK; }
+        if (n > 1) {
+            Value first = ARRAY_GET(arr->elements, Value, 0);
+            if (!IS_INT(first) && !IS_FLOAT(first) && !IS_BOOL(first) && !IS_STRING(first)) {
+                runtime_error(vm, "sort_desc() only works on arrays of int, float, str, or bool.");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            qsort(arr->elements.data, (size_t)n, sizeof(Value), compare_values_desc);
+        }
+        return INTERPRET_OK;
+    }
+
+    /* clear() -> removes all elements, returns the array */
+    if (method_name->length == 5 && memcmp(method_name->chars, "clear", 5) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "clear() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        for (int i = 0; i < arr->elements.count; i++) {
+            value_release(ARRAY_GET(arr->elements, Value, i));
+        }
+        arr->elements.count = 0;
+        return INTERPRET_OK;
+    }
+
+    /* insert(index, val) -> insert at index (shifting right), returns the array */
+    if (method_name->length == 6 && memcmp(method_name->chars, "insert", 6) == 0) {
+        CHECK_ARGS(vm, "insert", arg_count, 2);
+        Value idx_val = peek(vm, 1);
+        Value val = peek(vm, 0);
+        if (!IS_INT(idx_val)) {
+            runtime_error(vm, "insert() index must be an integer.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        if (idx < 0 || idx > arr->elements.count) {
+            runtime_error(vm, "insert() index out of range (%lld for length %d).",
+                          (long long)idx, arr->elements.count);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ARRAY_PUSH(arr->elements, Value, val); /* grow; may move data */
+        value_retain(val);
+        /* shift elements [idx, count-2] right by one */
+        for (int i = arr->elements.count - 1; i > (int)idx; i--) {
+            ARRAY_GET(arr->elements, Value, i) = ARRAY_GET(arr->elements, Value, i - 1);
+        }
+        ARRAY_GET(arr->elements, Value, idx) = val;
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    /* remove_at(index) -> remove element at index, return it */
+    if (method_name->length == 9 && memcmp(method_name->chars, "remove_at", 9) == 0) {
+        CHECK_ARGS(vm, "remove_at", arg_count, 1);
+        Value idx_val = peek(vm, 0);
+        if (!IS_INT(idx_val)) {
+            runtime_error(vm, "remove_at() index must be an integer.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        if (idx < 0 || idx >= arr->elements.count) {
+            runtime_error(vm, "remove_at() index out of range (%lld for length %d).",
+                          (long long)idx, arr->elements.count);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value removed = ARRAY_GET(arr->elements, Value, idx);
+        for (int64_t i = idx; i < arr->elements.count - 1; i++) {
+            ARRAY_GET(arr->elements, Value, (int)i) = ARRAY_GET(arr->elements, Value, (int)i + 1);
+        }
+        arr->elements.count--;
+        vm->stack_top -= arg_count + 1;
+        /* Ownership of `removed`'s reference transfers to the stack. */
+        push(vm, removed);
+        return INTERPRET_OK;
+    }
+
+    /* extend(other: [T]) -> append all elements of other, returns the array */
+    if (method_name->length == 6 && memcmp(method_name->chars, "extend", 6) == 0) {
+        CHECK_ARGS(vm, "extend", arg_count, 1);
+        Value other_val = peek(vm, 0);
+        if (!IS_ARRAY(other_val)) {
+            runtime_error(vm, "extend() argument must be an array.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjArray* other = AS_ARRAY(other_val);
+        int source_count = other->elements.count;
+        for (int i = 0; i < source_count; i++) {
+            Value e = ARRAY_GET(other->elements, Value, i);
+            value_retain(e);
+            ARRAY_PUSH(arr->elements, Value, e);
+        }
+        vm->stack_top -= arg_count + 1;
+        push(vm, OBJ_VAL(arr));
+        return INTERPRET_OK;
+    }
+
+    /* sum() -> int|float: sum of a numeric array (0 if empty) */
+    if (method_name->length == 3 && memcmp(method_name->chars, "sum", 3) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "sum() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int n = arr->elements.count;
+        if (n == 0) {
+            vm->stack_top[-1] = arr->element_type == ELEM_FLOAT
+                                    ? FLOAT_VAL(0.0)
+                                    : INT_VAL(0);
+            return INTERPRET_OK;
+        }
         Value first = ARRAY_GET(arr->elements, Value, 0);
         if (IS_INT(first)) {
             int64_t total = 0;
             for (int i = 0; i < n; i++) {
                 Value e = ARRAY_GET(arr->elements, Value, i);
-                if (!IS_INT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
-                if (int_add_overflow(total, AS_INT(e))) { runtime_error(vm, "Ruh-roh! That sum is too big for this pup, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                if (!IS_INT(e)) { runtime_error(vm, "sum() needs a numeric array."); return INTERPRET_RUNTIME_ERROR; }
+                if (int_add_overflow(total, AS_INT(e))) { runtime_error(vm, "Integer overflow in sum."); return INTERPRET_RUNTIME_ERROR; }
                 total += AS_INT(e);
             }
             vm->stack_top[-1] = INT_VAL(total);
@@ -562,13 +696,13 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
             double total = 0.0;
             for (int i = 0; i < n; i++) {
                 Value e = ARRAY_GET(arr->elements, Value, i);
-                if (!IS_FLOAT(e)) { runtime_error(vm, "Ruh-roh! sum() needs a numeric array, pup!"); return INTERPRET_RUNTIME_ERROR; }
+                if (!IS_FLOAT(e)) { runtime_error(vm, "sum() needs a numeric array."); return INTERPRET_RUNTIME_ERROR; }
                 total += AS_FLOAT(e);
             }
             vm->stack_top[-1] = FLOAT_VAL(total);
             return INTERPRET_OK;
         }
-        runtime_error(vm, "Ruh-roh! sum() needs an array of int or float, pup!");
+        runtime_error(vm, "sum() needs an array of int or float.");
         return INTERPRET_RUNTIME_ERROR;
     }
 
@@ -605,7 +739,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
      * preserving first-seen order. */
     if (method_name->length == 6 && memcmp(method_name->chars, "unique", 6) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "unique() takes no arguments, pup!");
+            runtime_error(vm, "unique() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* result = new_array(arr->element_type);
@@ -628,7 +762,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
     /* enumerate() -> [(int, T)] : pair each element with its index */
     if (method_name->length == 9 && memcmp(method_name->chars, "enumerate", 9) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "enumerate() takes no arguments, pup!");
+            runtime_error(vm, "enumerate() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         /* Tuples are objects; an array of them is tagged ELEM_INT like any
@@ -649,17 +783,17 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         (memcmp(method_name->chars, "min", 3) == 0 || memcmp(method_name->chars, "max", 3) == 0)) {
         bool want_min = (method_name->chars[1] == 'i');
         if (arg_count != 0) {
-            runtime_error(vm, "min()/max() takes no arguments, pup!");
+            runtime_error(vm, "min()/max() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int n = arr->elements.count;
         if (n == 0) {
-            runtime_error(vm, "Ruh-roh! min()/max() needs a non-empty array, pup!");
+            runtime_error(vm, "min()/max() needs a non-empty array.");
             return INTERPRET_RUNTIME_ERROR;
         }
         Value best = ARRAY_GET(arr->elements, Value, 0);
         if (!IS_INT(best) && !IS_FLOAT(best) && !IS_STRING(best)) {
-            runtime_error(vm, "Ruh-roh! min()/max() needs an array of int, float, or str, pup!");
+            runtime_error(vm, "min()/max() needs an array of int, float, or str.");
             return INTERPRET_RUNTIME_ERROR;
         }
         for (int i = 1; i < n; i++) {
@@ -671,7 +805,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Array has no method '%.*s', pup!",
+    runtime_error(vm, "Array has no method '%.*s'.",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -749,7 +883,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     /* length() -> int */
     if (method_name == vm->str_length) {
         if (arg_count != 0) {
-            runtime_error(vm, "length() takes no arguments, pup!");
+            runtime_error(vm, "length() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int count = dict->table.count;
@@ -761,7 +895,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     /* keys() -> [K] */
     if (method_name == vm->str_keys) {
         if (arg_count != 0) {
-            runtime_error(vm, "keys() takes no arguments, pup!");
+            runtime_error(vm, "keys() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(dict->key_type);
@@ -780,7 +914,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     /* values() -> [V] */
     if (method_name == vm->str_values) {
         if (arg_count != 0) {
-            runtime_error(vm, "values() takes no arguments, pup!");
+            runtime_error(vm, "values() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(dict->value_type);
@@ -799,7 +933,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
     /* items() -> [(K, V)] : array of (key, value) pairs */
     if (method_name->length == 5 && memcmp(method_name->chars, "items", 5) == 0) {
         if (arg_count != 0) {
-            runtime_error(vm, "items() takes no arguments, pup!");
+            runtime_error(vm, "items() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(ELEM_INT);  /* array of tuples (object elements) */
@@ -821,7 +955,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
         CHECK_ARGS(vm, "merge", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_DICT(other_val)) {
-            runtime_error(vm, "merge() argument must be a dict, pup!");
+            runtime_error(vm, "merge() argument must be a dict.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjDict* other = AS_DICT(other_val);
@@ -857,7 +991,7 @@ static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Dict has no method '%.*s', pup! Available methods: has, get, remove, length, keys, values, merge",
+    runtime_error(vm, "Dict has no method '%.*s'. Available methods: has, get, remove, length, keys, values, merge",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -907,7 +1041,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     /* length() -> int */
     if (method_name == vm->str_length) {
         if (arg_count != 0) {
-            runtime_error(vm, "length() takes no arguments, pup!");
+            runtime_error(vm, "length() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int count = set->table.count;
@@ -921,7 +1055,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         CHECK_ARGS(vm, "union", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
-            runtime_error(vm, "union() argument must be a set, pup!");
+            runtime_error(vm, "union() argument must be a set.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjSet* other = AS_SET(other_val);
@@ -954,7 +1088,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         CHECK_ARGS(vm, "intersect", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
-            runtime_error(vm, "intersect() argument must be a set, pup!");
+            runtime_error(vm, "intersect() argument must be a set.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjSet* other = AS_SET(other_val);
@@ -980,7 +1114,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         CHECK_ARGS(vm, "diff", arg_count, 1);
         Value other_val = peek(vm, 0);
         if (!IS_SET(other_val)) {
-            runtime_error(vm, "diff() argument must be a set, pup!");
+            runtime_error(vm, "diff() argument must be a set.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjSet* other = AS_SET(other_val);
@@ -1004,7 +1138,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
     /* elements() -> [T] -- returns array of set elements */
     if (method_name == vm->str_elements) {
         if (arg_count != 0) {
-            runtime_error(vm, "elements() takes no arguments, pup!");
+            runtime_error(vm, "elements() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjArray* arr = new_array(set->element_type);
@@ -1020,7 +1154,7 @@ static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Set has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff, elements",
+    runtime_error(vm, "Set has no method '%.*s'. Available methods: add, remove, has, length, union, intersect, diff, elements",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -1034,7 +1168,7 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
     /* length() -> int */
     if (method_name == vm->str_length) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! length() takes no arguments, got %d, pup!", arg_count);
+            runtime_error(vm, "length() takes no arguments, got %d.", arg_count);
             return INTERPRET_RUNTIME_ERROR;
         }
         vm->stack_top[-1] = INT_VAL(tuple->count);
@@ -1044,7 +1178,7 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
     /* elements() -> array (for for-each loop compatibility) */
     if (method_name == vm->str_elements) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! elements() takes no arguments, got %d, pup!", arg_count);
+            runtime_error(vm, "elements() takes no arguments, got %d.", arg_count);
             return INTERPRET_RUNTIME_ERROR;
         }
         /* Create a new ObjArray containing the tuple elements */
@@ -1058,7 +1192,7 @@ static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Ruh-roh! Tuple has no method '%.*s', pup! Available: length, elements",
+    runtime_error(vm, "Tuple has no method '%.*s'. Available: length, elements",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -1102,7 +1236,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* get(row, col) -> float */
     if (method_name == vm->str_get) {
         if (arg_count != 2) {
-            runtime_error(vm, "Ruh-roh! get() takes exactly 2 arguments (row, col), pup!");
+            runtime_error(vm, "get() takes exactly 2 arguments (row, col).");
             return INTERPRET_RUNTIME_ERROR;
         }
         Value col_val = pop(vm);
@@ -1110,13 +1244,13 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
         pop(vm);  /* Pop receiver */
 
         if (!IS_INT(row_val) || !IS_INT(col_val)) {
-            runtime_error(vm, "Ruh-roh! Matrix indices must be integers, pup!");
+            runtime_error(vm, "Matrix indices must be integers.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int r = (int)AS_INT(row_val);
         int c = (int)AS_INT(col_val);
         if (r < 0 || r >= matrix->rows || c < 0 || c >= matrix->cols) {
-            runtime_error(vm, "Ruh-roh! Matrix index (%d, %d) out of bounds for %dx%d matrix, pup!",
+            runtime_error(vm, "Matrix index (%d, %d) out of bounds for %dx%d matrix.",
                           r, c, matrix->rows, matrix->cols);
             return INTERPRET_RUNTIME_ERROR;
         }
@@ -1127,7 +1261,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* set(row, col, value) -> void */
     if (method_name == vm->str_set_method) {
         if (arg_count != 3) {
-            runtime_error(vm, "Ruh-roh! set() takes exactly 3 arguments (row, col, value), pup!");
+            runtime_error(vm, "set() takes exactly 3 arguments (row, col, value).");
             return INTERPRET_RUNTIME_ERROR;
         }
         Value val = pop(vm);
@@ -1136,13 +1270,13 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
         pop(vm);  /* Pop receiver */
 
         if (!IS_INT(row_val) || !IS_INT(col_val)) {
-            runtime_error(vm, "Ruh-roh! Matrix indices must be integers, pup!");
+            runtime_error(vm, "Matrix indices must be integers.");
             return INTERPRET_RUNTIME_ERROR;
         }
         int r = (int)AS_INT(row_val);
         int c = (int)AS_INT(col_val);
         if (r < 0 || r >= matrix->rows || c < 0 || c >= matrix->cols) {
-            runtime_error(vm, "Ruh-roh! Matrix index (%d, %d) out of bounds for %dx%d matrix, pup!",
+            runtime_error(vm, "Matrix index (%d, %d) out of bounds for %dx%d matrix.",
                           r, c, matrix->rows, matrix->cols);
             return INTERPRET_RUNTIME_ERROR;
         }
@@ -1150,7 +1284,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
         if (IS_INT(val)) dval = (double)AS_INT(val);
         else if (IS_FLOAT(val)) dval = AS_FLOAT(val);
         else {
-            runtime_error(vm, "Ruh-roh! Matrix values must be numeric, pup!");
+            runtime_error(vm, "Matrix values must be numeric.");
             return INTERPRET_RUNTIME_ERROR;
         }
         matrix->data[r * matrix->cols + c] = dval;
@@ -1162,7 +1296,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* rows() -> int */
     if (method_name == vm->str_rows) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! rows() takes no arguments, pup!");
+            runtime_error(vm, "rows() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         pop(vm);  /* Pop receiver */
@@ -1173,7 +1307,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* cols() -> int */
     if (method_name == vm->str_cols) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! cols() takes no arguments, pup!");
+            runtime_error(vm, "cols() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         pop(vm);  /* Pop receiver */
@@ -1184,7 +1318,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* transpose() -> new matrix */
     if (method_name == vm->str_transpose) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! transpose() takes no arguments, pup!");
+            runtime_error(vm, "transpose() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         pop(vm);  /* Pop receiver */
@@ -1201,19 +1335,19 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* dot(other) -> matrix multiplication */
     if (method_name == vm->str_dot) {
         if (arg_count != 1) {
-            runtime_error(vm, "Ruh-roh! dot() takes exactly 1 argument, pup!");
+            runtime_error(vm, "dot() takes exactly 1 argument.");
             return INTERPRET_RUNTIME_ERROR;
         }
         Value other_val = pop(vm);
         pop(vm);  /* Pop receiver */
 
         if (!IS_MATRIX(other_val)) {
-            runtime_error(vm, "Ruh-roh! dot() argument must be a matrix, pup!");
+            runtime_error(vm, "dot() argument must be a matrix.");
             return INTERPRET_RUNTIME_ERROR;
         }
         ObjMatrix* other = AS_MATRIX(other_val);
         if (matrix->cols != other->rows) {
-            runtime_error(vm, "Ruh-roh! Matrix dot product dimension mismatch: %dx%d dot %dx%d (inner dimensions %d != %d), pup!",
+            runtime_error(vm, "Matrix dot product dimension mismatch: %dx%d dot %dx%d (inner dimensions %d != %d).",
                           matrix->rows, matrix->cols, other->rows, other->cols,
                           matrix->cols, other->rows);
             return INTERPRET_RUNTIME_ERROR;
@@ -1235,12 +1369,12 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* trace() -> float (sum of diagonal, square matrices only) */
     if (method_name == vm->str_trace) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! trace() takes no arguments, pup!");
+            runtime_error(vm, "trace() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         pop(vm);  /* Pop receiver */
         if (matrix->rows != matrix->cols) {
-            runtime_error(vm, "Ruh-roh! trace() requires a square matrix, got %dx%d, pup!",
+            runtime_error(vm, "trace() requires a square matrix, got %dx%d.",
                           matrix->rows, matrix->cols);
             return INTERPRET_RUNTIME_ERROR;
         }
@@ -1255,17 +1389,17 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     /* determinant() -> float (square matrices, max 10x10) */
     if (method_name == vm->str_determinant) {
         if (arg_count != 0) {
-            runtime_error(vm, "Ruh-roh! determinant() takes no arguments, pup!");
+            runtime_error(vm, "determinant() takes no arguments.");
             return INTERPRET_RUNTIME_ERROR;
         }
         pop(vm);  /* Pop receiver */
         if (matrix->rows != matrix->cols) {
-            runtime_error(vm, "Ruh-roh! determinant() requires a square matrix, got %dx%d, pup!",
+            runtime_error(vm, "determinant() requires a square matrix, got %dx%d.",
                           matrix->rows, matrix->cols);
             return INTERPRET_RUNTIME_ERROR;
         }
         if (matrix->rows > 10) {
-            runtime_error(vm, "Ruh-roh! determinant() only supported for matrices up to 10x10, got %dx%d, pup!",
+            runtime_error(vm, "determinant() only supported for matrices up to 10x10, got %dx%d.",
                           matrix->rows, matrix->cols);
             return INTERPRET_RUNTIME_ERROR;
         }
@@ -1275,7 +1409,7 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
         return INTERPRET_OK;
     }
 
-    runtime_error(vm, "Ruh-roh! Matrix has no method '%.*s', pup! Available: get, set, rows, cols, transpose, dot, trace, determinant",
+    runtime_error(vm, "Matrix has no method '%.*s'. Available: get, set, rows, cols, transpose, dot, trace, determinant",
                   method_name->length, method_name->chars);
     return INTERPRET_RUNTIME_ERROR;
 }
@@ -1415,12 +1549,10 @@ static InterpretResult run(VM* vm) {
  * pathological bytecode (or tests) can't scribble past the end of the stack. */
 #define PUSH(val)   do { \
     if (vm->stack_top >= vm->stack + STACK_MAX) { \
-        runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!"); \
+        runtime_error(vm, "Stack overflow: too many nested calls."); \
         return INTERPRET_RUNTIME_ERROR; \
     } \
     *vm->stack_top++ = (val); \
-    { int _d = (int)(vm->stack_top - vm->stack); \
-      if (_d > vm->peak_stack_depth) vm->peak_stack_depth = _d; } \
 } while (0)
 #define POP()       (*--vm->stack_top)
 #define PEEK(dist)  (vm->stack_top[-1 - (dist)])
@@ -1442,6 +1574,7 @@ static void* dispatch_table[] = {
     [OP_MULTIPLY]       = &&op_OP_MULTIPLY,
     [OP_DIVIDE]         = &&op_OP_DIVIDE,
     [OP_MODULO]         = &&op_OP_MODULO,
+    [OP_POW]            = &&op_OP_POW,
     [OP_NEGATE]         = &&op_OP_NEGATE,
     [OP_BIT_AND]        = &&op_OP_BIT_AND,
     [OP_BIT_OR]         = &&op_OP_BIT_OR,
@@ -1492,6 +1625,8 @@ static void* dispatch_table[] = {
     [OP_IMPORT]         = &&op_OP_IMPORT,
     [OP_FOR_INT_INIT]   = &&op_OP_FOR_INT_INIT,
     [OP_FOR_INT_STEP]   = &&op_OP_FOR_INT_STEP,
+    [OP_FOR_RANGE_INIT] = &&op_OP_FOR_RANGE_INIT,
+    [OP_FOR_RANGE_STEP] = &&op_OP_FOR_RANGE_STEP,
     [OP_LENGTH]         = &&op_OP_LENGTH,
     [OP_ARRAY_PUSH]     = &&op_OP_ARRAY_PUSH,
     [OP_RESULT_NEW]     = &&op_OP_RESULT_NEW,
@@ -1511,7 +1646,7 @@ static void* dispatch_table[] = {
 #define DISPATCH()  break
 #define CASE(op)    case op
 #define LOOP_START  for (;;) { uint8_t instruction = READ_BYTE(); switch (instruction) {
-#define LOOP_END    default: runtime_error(vm, "Ruh-roh! Unknown opcode %d -- bad instruction, pup!", instruction); return INTERPRET_RUNTIME_ERROR; } }
+#define LOOP_END    default: runtime_error(vm, "Unknown opcode %d -- bad instruction.", instruction); return INTERPRET_RUNTIME_ERROR; } }
 #endif
 
     LOOP_START
@@ -1545,7 +1680,7 @@ static void* dispatch_table[] = {
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_add_overflow(av, bv)) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(av + bv));
@@ -1567,7 +1702,7 @@ static void* dispatch_table[] = {
                     ObjMatrix* ma = AS_MATRIX(a);
                     ObjMatrix* mb = AS_MATRIX(b);
                     if (ma->rows != mb->rows || ma->cols != mb->cols) {
-                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                        runtime_error(vm, "Matrix dimension mismatch: %dx%d vs %dx%d.",
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -1582,7 +1717,7 @@ static void* dispatch_table[] = {
                     double s; value_as_double(a, &s);
                     PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '+')));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't add those types together, pup!");
+                    runtime_error(vm, "Can't add those types together.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1594,7 +1729,7 @@ static void* dispatch_table[] = {
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_sub_overflow(av, bv)) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(av - bv));
@@ -1606,7 +1741,7 @@ static void* dispatch_table[] = {
                     ObjMatrix* ma = AS_MATRIX(a);
                     ObjMatrix* mb = AS_MATRIX(b);
                     if (ma->rows != mb->rows || ma->cols != mb->cols) {
-                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                        runtime_error(vm, "Matrix dimension mismatch: %dx%d vs %dx%d.",
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -1621,7 +1756,7 @@ static void* dispatch_table[] = {
                     double s; value_as_double(a, &s);
                     PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '-')));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't subtract those types, pup!");
+                    runtime_error(vm, "Can't subtract those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1633,7 +1768,7 @@ static void* dispatch_table[] = {
                 if (IS_INT(a) && IS_INT(b)) {
                     int64_t av = AS_INT(a), bv = AS_INT(b);
                     if (int_mul_overflow(av, bv)) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(av * bv));
@@ -1645,7 +1780,7 @@ static void* dispatch_table[] = {
                     ObjMatrix* ma = AS_MATRIX(a);
                     ObjMatrix* mb = AS_MATRIX(b);
                     if (ma->rows != mb->rows || ma->cols != mb->cols) {
-                        runtime_error(vm, "Ruh-roh! Matrix dimension mismatch: %dx%d vs %dx%d, pup!",
+                        runtime_error(vm, "Matrix dimension mismatch: %dx%d vs %dx%d.",
                                       ma->rows, ma->cols, mb->rows, mb->cols);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -1660,7 +1795,7 @@ static void* dispatch_table[] = {
                     double s; value_as_double(a, &s);
                     PUSH(OBJ_VAL(matrix_scalar_op(AS_MATRIX(b), s, true, '*')));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't multiply those types, pup!");
+                    runtime_error(vm, "Can't multiply those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1671,22 +1806,22 @@ static void* dispatch_table[] = {
                 Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
-                        runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
+                        runtime_error(vm, "Division by zero.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(AS_INT(a) / AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     if (AS_FLOAT(b) == 0.0) {
-                        runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
+                        runtime_error(vm, "Division by zero.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(FLOAT_VAL(AS_FLOAT(a) / AS_FLOAT(b)));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't divide those types, pup!");
+                    runtime_error(vm, "Can't divide those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1697,16 +1832,58 @@ static void* dispatch_table[] = {
                 Value a = POP();
                 if (IS_INT(a) && IS_INT(b)) {
                     if (AS_INT(b) == 0) {
-                        runtime_error(vm, "Ruh-roh! Division by zero -- even puppies know you can't divide by zero!");
+                        runtime_error(vm, "Division by zero.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (AS_INT(a) == INT64_MIN && AS_INT(b) == -1) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(AS_INT(a) % AS_INT(b)));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't use modulo on those types, pup!");
+                    runtime_error(vm, "Can't use modulo on those types.");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                DISPATCH();
+            }
+
+            CASE(OP_POW): {
+                Value b = POP();
+                Value a = POP();
+                if (IS_INT(a) && IS_INT(b)) {
+                    int64_t base = AS_INT(a);
+                    int64_t exp = AS_INT(b);
+                    if (exp < 0) {
+                        runtime_error(vm, "integer ** with a negative exponent is not supported; use math.pow for float results.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    /* Exponentiation by squaring with overflow detection. */
+                    int64_t result = 1;
+                    int64_t b2 = base;
+                    int64_t e = exp;
+                    bool overflow = false;
+                    while (e > 0 && !overflow) {
+                        if (e & 1) {
+                            if (int_mul_overflow(result, b2)) { overflow = true; break; }
+                            result *= b2;
+                        }
+                        e >>= 1;
+                        if (e > 0) {
+                            if (int_mul_overflow(b2, b2)) { overflow = true; break; }
+                            b2 *= b2;
+                        }
+                    }
+                    if (overflow) {
+                        runtime_error(vm, "Integer overflow in exponentiation.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    PUSH(INT_VAL(result));
+                } else if (IS_FLOAT(a) || IS_FLOAT(b)) {
+                    double av = IS_FLOAT(a) ? AS_FLOAT(a) : (double)AS_INT(a);
+                    double bv = IS_FLOAT(b) ? AS_FLOAT(b) : (double)AS_INT(b);
+                    PUSH(FLOAT_VAL(pow(av, bv)));
+                } else {
+                    runtime_error(vm, "Can't apply '**' to those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1716,14 +1893,14 @@ static void* dispatch_table[] = {
                 Value val = POP();
                 if (IS_INT(val)) {
                     if (AS_INT(val) == INT64_MIN) {
-                        runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                        runtime_error(vm, "Integer overflow.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(INT_VAL(-AS_INT(val)));
                 } else if (IS_FLOAT(val)) {
                     PUSH(FLOAT_VAL(-AS_FLOAT(val)));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't negate that type, pup!");
+                    runtime_error(vm, "Can't negate that type.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1733,7 +1910,7 @@ static void* dispatch_table[] = {
                 Value b = POP();
                 Value a = POP();
                 if (!IS_INT(a) || !IS_INT(b)) {
-                    runtime_error(vm, "Ruh-roh! Bitwise '&' needs whole numbers, pup!");
+                    runtime_error(vm, "Bitwise '&' needs whole numbers.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(INT_VAL(AS_INT(a) & AS_INT(b)));
@@ -1744,7 +1921,7 @@ static void* dispatch_table[] = {
                 Value b = POP();
                 Value a = POP();
                 if (!IS_INT(a) || !IS_INT(b)) {
-                    runtime_error(vm, "Ruh-roh! Bitwise '|' needs whole numbers, pup!");
+                    runtime_error(vm, "Bitwise '|' needs whole numbers.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(INT_VAL(AS_INT(a) | AS_INT(b)));
@@ -1755,7 +1932,7 @@ static void* dispatch_table[] = {
                 Value b = POP();
                 Value a = POP();
                 if (!IS_INT(a) || !IS_INT(b)) {
-                    runtime_error(vm, "Ruh-roh! Bitwise '^' needs whole numbers, pup!");
+                    runtime_error(vm, "Bitwise '^' needs whole numbers.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(INT_VAL(AS_INT(a) ^ AS_INT(b)));
@@ -1765,7 +1942,7 @@ static void* dispatch_table[] = {
             CASE(OP_BIT_NOT): {
                 Value a = POP();
                 if (!IS_INT(a)) {
-                    runtime_error(vm, "Ruh-roh! Bitwise '~' needs a whole number, pup!");
+                    runtime_error(vm, "Bitwise '~' needs a whole number.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(INT_VAL(~AS_INT(a)));
@@ -1776,12 +1953,12 @@ static void* dispatch_table[] = {
                 Value b = POP();
                 Value a = POP();
                 if (!IS_INT(a) || !IS_INT(b)) {
-                    runtime_error(vm, "Ruh-roh! Shift '<<' needs whole numbers, pup!");
+                    runtime_error(vm, "Shift '<<' needs whole numbers.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 int64_t shift = AS_INT(b);
                 if (shift < 0 || shift >= 64) {
-                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    runtime_error(vm, "Shift amount must be between 0 and 63.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 /* Compute in unsigned to keep the shift well-defined. */
@@ -1793,12 +1970,12 @@ static void* dispatch_table[] = {
                 Value b = POP();
                 Value a = POP();
                 if (!IS_INT(a) || !IS_INT(b)) {
-                    runtime_error(vm, "Ruh-roh! Shift '>>' needs whole numbers, pup!");
+                    runtime_error(vm, "Shift '>>' needs whole numbers.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 int64_t shift = AS_INT(b);
                 if (shift < 0 || shift >= 64) {
-                    runtime_error(vm, "Ruh-roh! Shift amount must be between 0 and 63, pup!");
+                    runtime_error(vm, "Shift amount must be between 0 and 63.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 /* Arithmetic right shift (sign-preserving) for signed ints. */
@@ -1827,8 +2004,15 @@ static void* dispatch_table[] = {
                     PUSH(BOOL_VAL(AS_INT(a) < AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     PUSH(BOOL_VAL(AS_FLOAT(a) < AS_FLOAT(b)));
+                } else if (IS_STRING(a) && IS_STRING(b)) {
+                    ObjString* sa = AS_STRING(a);
+                    ObjString* sb = AS_STRING(b);
+                    int min_len = sa->length < sb->length ? sa->length : sb->length;
+                    int ord = memcmp(sa->chars, sb->chars, (size_t)min_len);
+                    if (ord == 0) ord = (sa->length > sb->length) - (sa->length < sb->length);
+                    PUSH(BOOL_VAL(ord < 0));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
+                    runtime_error(vm, "Can't compare those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1841,8 +2025,15 @@ static void* dispatch_table[] = {
                     PUSH(BOOL_VAL(AS_INT(a) <= AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     PUSH(BOOL_VAL(AS_FLOAT(a) <= AS_FLOAT(b)));
+                } else if (IS_STRING(a) && IS_STRING(b)) {
+                    ObjString* sa = AS_STRING(a);
+                    ObjString* sb = AS_STRING(b);
+                    int min_len = sa->length < sb->length ? sa->length : sb->length;
+                    int ord = memcmp(sa->chars, sb->chars, (size_t)min_len);
+                    if (ord == 0) ord = (sa->length > sb->length) - (sa->length < sb->length);
+                    PUSH(BOOL_VAL(ord <= 0));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
+                    runtime_error(vm, "Can't compare those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1855,8 +2046,15 @@ static void* dispatch_table[] = {
                     PUSH(BOOL_VAL(AS_INT(a) > AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     PUSH(BOOL_VAL(AS_FLOAT(a) > AS_FLOAT(b)));
+                } else if (IS_STRING(a) && IS_STRING(b)) {
+                    ObjString* sa = AS_STRING(a);
+                    ObjString* sb = AS_STRING(b);
+                    int min_len = sa->length < sb->length ? sa->length : sb->length;
+                    int ord = memcmp(sa->chars, sb->chars, (size_t)min_len);
+                    if (ord == 0) ord = (sa->length > sb->length) - (sa->length < sb->length);
+                    PUSH(BOOL_VAL(ord > 0));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
+                    runtime_error(vm, "Can't compare those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1869,8 +2067,15 @@ static void* dispatch_table[] = {
                     PUSH(BOOL_VAL(AS_INT(a) >= AS_INT(b)));
                 } else if (IS_FLOAT(a) && IS_FLOAT(b)) {
                     PUSH(BOOL_VAL(AS_FLOAT(a) >= AS_FLOAT(b)));
+                } else if (IS_STRING(a) && IS_STRING(b)) {
+                    ObjString* sa = AS_STRING(a);
+                    ObjString* sb = AS_STRING(b);
+                    int min_len = sa->length < sb->length ? sa->length : sb->length;
+                    int ord = memcmp(sa->chars, sb->chars, (size_t)min_len);
+                    if (ord == 0) ord = (sa->length > sb->length) - (sa->length < sb->length);
+                    PUSH(BOOL_VAL(ord >= 0));
                 } else {
-                    runtime_error(vm, "Ruh-roh! Can't compare those types, pup!");
+                    runtime_error(vm, "Can't compare those types.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -1879,7 +2084,7 @@ static void* dispatch_table[] = {
             CASE(OP_NOT): {
                 Value val = POP();
                 if (!IS_BOOL(val)) {
-                    runtime_error(vm, "Ruh-roh! Can only use 'not' on bools, pup!");
+                    runtime_error(vm, "Can only use 'not' on bools.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(BOOL_VAL(!AS_BOOL(val)));
@@ -1904,7 +2109,7 @@ static void* dispatch_table[] = {
                 ObjString* name = AS_STRING(name_val);
                 void* val = table_get(&vm->globals, name->chars, name->length);
                 if (val == NULL) {
-                    runtime_error(vm, "Ruh-roh! Undefined variable '%s', pup!", name->chars);
+                    runtime_error(vm, "Undefined variable '%s'.", name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 GlobalEntry* entry = (GlobalEntry*)val;
@@ -1941,13 +2146,13 @@ static void* dispatch_table[] = {
 
                 void* existing = table_get(&vm->globals, name->chars, name->length);
                 if (existing == NULL) {
-                    runtime_error(vm, "Ruh-roh! Undefined variable '%s', pup!", name->chars);
+                    runtime_error(vm, "Undefined variable '%s'.", name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 GlobalEntry* entry = (GlobalEntry*)existing;
                 if (!entry->is_mutable) {
-                    runtime_error(vm, "Ruh-roh! Cannot assign to immutable variable '%s', pup!", name->chars);
+                    runtime_error(vm, "Cannot assign to immutable variable '%s'.", name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -1997,7 +2202,7 @@ static void* dispatch_table[] = {
                     ObjClass* klass = AS_CLASS(callee);
 
                     if (arg_count != klass->field_count) {
-                        runtime_error(vm, "Ruh-roh! Breed '%s' expects %d fields but got %d, pup!",
+                        runtime_error(vm, "Breed '%s' expects %d fields but got %d.",
                                       klass->name->chars, klass->field_count, arg_count);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2009,10 +2214,7 @@ static void* dispatch_table[] = {
                     for (int i = 0; i < klass->field_count; i++) {
                         ObjString* fname = klass->field_names[i];
                         Value arg_val = PEEK(arg_count - 1 - i);
-                        /* Allocate a Value on the heap for the table */
-                        Value* heap_val = ALLOC(Value, 1);
-                        *heap_val = arg_val;
-                        table_set(&instance->fields, fname->chars, fname->length, heap_val);
+                        value_table_set(&instance->fields, OBJ_VAL(fname), arg_val);
                     }
 
                     /* Pop all args + the class value, push the instance */
@@ -2024,7 +2226,7 @@ static void* dispatch_table[] = {
                 if (IS_NATIVE(callee)) {
                     ObjNative* native = AS_NATIVE(callee);
                     if (arg_count != native->arity) {
-                        runtime_error(vm, "Ruh-roh! Expected %d arguments but got %d, pup!",
+                        runtime_error(vm, "Expected %d arguments but got %d.",
                                       native->arity, arg_count);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2036,7 +2238,7 @@ static void* dispatch_table[] = {
                 }
 
                 if (!IS_CLOSURE(callee)) {
-                    runtime_error(vm, "Ruh-roh! Can only call functions, pup!");
+                    runtime_error(vm, "Can only call functions.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2044,7 +2246,7 @@ static void* dispatch_table[] = {
                 ObjFunction* fn = closure->function;
 
                 if (arg_count != fn->arity) {
-                    runtime_error(vm, "Ruh-roh! Expected %d arguments but got %d, pup!",
+                    runtime_error(vm, "Expected %d arguments but got %d.",
                                   fn->arity, arg_count);
                     return INTERPRET_RUNTIME_ERROR;
                 }
@@ -2056,7 +2258,7 @@ static void* dispatch_table[] = {
 
                 /* Pre-check stack space for the new frame */
                 if (vm->stack_top + 256 > vm->stack + STACK_MAX) {
-                    runtime_error(vm, "Ruh-roh! Stack overflow -- too many bones piled up!");
+                    runtime_error(vm, "Stack overflow: too many nested calls.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2089,7 +2291,11 @@ static void* dispatch_table[] = {
                         fprintf(stderr, "[debug] Objects allocated: %d\n", vm->object_count);
                         fprintf(stderr, "[debug] Stack depth at exit: %d\n",
                                 (int)(vm->stack_top - vm->stack));
+#ifdef PEPPER_TRACK_STACK_DEPTH
                         fprintf(stderr, "[debug] Peak stack depth: %d\n", vm->peak_stack_depth);
+#else
+                        fprintf(stderr, "[debug] Peak stack depth tracking disabled\n");
+#endif
                     }
                     return INTERPRET_OK;
                 }
@@ -2143,7 +2349,9 @@ static void* dispatch_table[] = {
                         DISPATCH();
                     }
                     if (method_name == vm->str_push && arg_count == 1) {
-                        ARRAY_PUSH(arr->elements, Value, vm->stack_top[-1]);
+                        Value val = vm->stack_top[-1];
+                        value_retain(val);
+                        ARRAY_PUSH(arr->elements, Value, val);
                         vm->stack_top--;
                         vm->stack_top[-1] = OBJ_VAL(arr);
                         DISPATCH();
@@ -2155,7 +2363,7 @@ static void* dispatch_table[] = {
                     ObjType otype = AS_OBJ(receiver)->type;
                     if (otype == OBJ_STRING) {
                         ObjString* s = AS_STRING(receiver);
-                        vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(s->chars, s->length));
+                        vm->stack_top[-1] = INT_VAL(string_codepoint_count(s));
                         DISPATCH();
                     } else if (otype == OBJ_DICT) {
                         vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
@@ -2171,7 +2379,7 @@ static void* dispatch_table[] = {
 
                 /* Primitive types have no methods */
                 if (!IS_OBJ(receiver)) {
-                    runtime_error(vm, "Ruh-roh! Type '%s' has no methods, pup!",
+                    runtime_error(vm, "Type '%s' has no methods.",
                                   IS_INT(receiver) ? "int" :
                                   IS_FLOAT(receiver) ? "float" :
                                   IS_BOOL(receiver) ? "bool" : "unknown");
@@ -2189,6 +2397,48 @@ static void* dispatch_table[] = {
                         if (result != INTERPRET_OK) return result;
                         break;
                     }
+                    case OBJ_CLASS: {
+                        /* Static trick call on the breed itself:
+                         * Vector2.make(...) -- receiver is the class value. */
+                        ObjClass* klass = AS_CLASS(receiver);
+                        ObjClosure* method = (ObjClosure*)table_get(
+                            &klass->methods,
+                            method_name->chars, method_name->length);
+
+                        if (method == NULL) {
+                            runtime_error(vm, "breed '%s' has no static trick '%.*s'.",
+                                          klass->name->chars,
+                                          method_name->length, method_name->chars);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        ObjFunction* fn = method->function;
+
+                        if (arg_count != fn->arity) {
+                            runtime_error(vm, "static trick '%.*s' expects %d arguments but got %d.",
+                                          method_name->chars, fn->arity, arg_count);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        if (vm->frame_count >= FRAMES_MAX) {
+                            runtime_error_overflow(vm);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+
+                        CallFrame* cls_frame = &vm->frames[vm->frame_count++];
+                        cls_frame->closure = method;
+                        cls_frame->chunk = &fn->chunk;
+                        cls_frame->ip = fn->chunk.code;
+                        /* slots[0] is the class value; static bodies cannot
+                         * use 'paw', so it is simply ignored. */
+                        cls_frame->slots = vm->stack_top - arg_count - 1;
+                        cls_frame->fn_name = fn->name ? fn->name->chars : method_name->chars;
+                        cls_frame->source = frame->source;
+                        cls_frame->file_path = frame->file_path;
+
+                        frame = cls_frame;
+                        DISPATCH();
+                    }
                     case OBJ_INSTANCE: {
                         ObjInstance* instance = AS_INSTANCE(receiver);
                         ObjClosure* method = (ObjClosure*)table_get(
@@ -2196,7 +2446,7 @@ static void* dispatch_table[] = {
                             method_name->chars, method_name->length);
 
                         if (method == NULL) {
-                            runtime_error(vm, "Ruh-roh! '%s' instance has no method '%.*s', pup!",
+                            runtime_error(vm, "'%s' instance has no method '%.*s'.",
                                           instance->klass->name->chars,
                                           method_name->length, method_name->chars);
                             return INTERPRET_RUNTIME_ERROR;
@@ -2205,7 +2455,7 @@ static void* dispatch_table[] = {
                         ObjFunction* fn = method->function;
 
                         if (arg_count != fn->arity) {
-                            runtime_error(vm, "Ruh-roh! Method '%.*s' expects %d arguments but got %d, pup!",
+                            runtime_error(vm, "Method '%.*s' expects %d arguments but got %d.",
                                           method_name->length, method_name->chars,
                                           fn->arity, arg_count);
                             return INTERPRET_RUNTIME_ERROR;
@@ -2252,7 +2502,7 @@ static void* dispatch_table[] = {
                         break;
                     }
                     default:
-                        runtime_error(vm, "Ruh-roh! Type has no methods, pup!");
+                        runtime_error(vm, "Type has no methods.");
                         return INTERPRET_RUNTIME_ERROR;
                 }
                 DISPATCH();
@@ -2265,10 +2515,10 @@ static void* dispatch_table[] = {
                 if (IS_STRING(object) && IS_INT(index_val)) {
                     ObjString* str = AS_STRING(object);
                     int64_t idx = AS_INT(index_val);
-                    int cp_count = utf8_codepoint_count(str->chars, str->length);
+                    int cp_count = string_codepoint_count(str);
 
                     if (idx < 0 || idx >= cp_count) {
-                        runtime_error(vm, "Ruh-roh! String index %" PRId64 " out of bounds (length %d), pup!",
+                        runtime_error(vm, "String index %" PRId64 " out of bounds (length %d).",
                                       idx, cp_count);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2283,7 +2533,7 @@ static void* dispatch_table[] = {
                     int64_t idx = AS_INT(index_val);
 
                     if (idx < 0 || idx >= arr->elements.count) {
-                        runtime_error(vm, "Ruh-roh! Array index %" PRId64 " out of bounds (length %d), pup!",
+                        runtime_error(vm, "Array index %" PRId64 " out of bounds (length %d).",
                                       idx, arr->elements.count);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2303,7 +2553,7 @@ static void* dispatch_table[] = {
                         if (IS_STRING(index_val)) string_buffer_append_char(&key_buf, '"');
                         value_to_string(index_val, &key_buf);
                         if (IS_STRING(index_val)) string_buffer_append_char(&key_buf, '"');
-                        runtime_error(vm, "Ruh-roh! Key %s not found in dict, pup! Use .get(key, default) for safe access.",
+                        runtime_error(vm, "Key %s not found in dict. Use .get(key, default) for safe access.",
                                       string_buffer_to_cstr(&key_buf));
                         string_buffer_free(&key_buf);
                         return INTERPRET_RUNTIME_ERROR;
@@ -2317,7 +2567,7 @@ static void* dispatch_table[] = {
                     int64_t idx = AS_INT(index_val);
 
                     if (idx < 0 || idx >= tuple->count) {
-                        runtime_error(vm, "Ruh-roh! Tuple index %" PRId64 " out of bounds (tuple has %d elements), pup!",
+                        runtime_error(vm, "Tuple index %" PRId64 " out of bounds (tuple has %d elements).",
                                       idx, tuple->count);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2326,7 +2576,7 @@ static void* dispatch_table[] = {
                     DISPATCH();
                 }
 
-                runtime_error(vm, "Ruh-roh! Can't index that type, pup!");
+                runtime_error(vm, "Can't index that type.");
                 return INTERPRET_RUNTIME_ERROR;
             }
 
@@ -2336,7 +2586,7 @@ static void* dispatch_table[] = {
                 Value object = POP();
 
                 if (IS_TUPLE(object)) {
-                    runtime_error(vm, "Ruh-roh! Tuples are immutable -- can't assign to tuple elements, pup!");
+                    runtime_error(vm, "Tuples are immutable -- can't assign to tuple elements.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2358,11 +2608,11 @@ static void* dispatch_table[] = {
                 }
 
                 if (!IS_ARRAY(object)) {
-                    runtime_error(vm, "Ruh-roh! Can't set index on that type, pup!");
+                    runtime_error(vm, "Can't set index on that type.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 if (!IS_INT(index_val)) {
-                    runtime_error(vm, "Ruh-roh! Array index must be an integer, pup!");
+                    runtime_error(vm, "Array index must be an integer.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2370,13 +2620,15 @@ static void* dispatch_table[] = {
                 int64_t idx = AS_INT(index_val);
 
                 if (idx < 0 || idx >= arr->elements.count) {
-                    runtime_error(vm, "Ruh-roh! Array index %" PRId64 " out of bounds (length %d), pup!",
+                    runtime_error(vm, "Array index %" PRId64 " out of bounds (length %d).",
                                   idx, arr->elements.count);
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 /* Set the element */
                 Value* elem_ptr = (Value*)dynarray_get(&arr->elements, (int)idx);
+                value_retain(val);
+                value_release(*elem_ptr);
                 *elem_ptr = val;
 
                 /* Push value back (assignment expression result) */
@@ -2416,7 +2668,7 @@ static void* dispatch_table[] = {
                 Value class_val = PEEK(1);
 
                 if (!IS_CLOSURE(closure_val) || !IS_CLASS(class_val)) {
-                    runtime_error(vm, "Ruh-roh! Bad method binding, pup!");
+                    runtime_error(vm, "Bad method binding.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2458,23 +2710,37 @@ static void* dispatch_table[] = {
 
             CASE(OP_SUPER_INVOKE): {
                 uint8_t name_idx = READ_BYTE();
+                uint8_t parent_idx = READ_BYTE();
                 uint8_t arg_count = READ_BYTE();
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* method_name = AS_STRING(name_val);
+                Value parent_name_val = ARRAY_GET(frame->chunk->constants, Value, parent_idx);
+                ObjString* parent_name = AS_STRING(parent_name_val);
 
                 /* Receiver is below the arguments on the stack */
                 Value receiver = PEEK(arg_count);
-                if (!IS_INSTANCE(receiver)) {
-                    runtime_error(vm, "Ruh-roh! 'super' used outside breed method, pup!");
+                ObjClass* receiver_class;
+                if (IS_INSTANCE(receiver)) {
+                    receiver_class = AS_INSTANCE(receiver)->klass;
+                } else if (IS_CLASS(receiver)) {
+                    receiver_class = AS_CLASS(receiver);
+                } else {
+                    runtime_error(vm, "'super' used outside breed method.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
-                ObjInstance* instance = AS_INSTANCE(receiver);
-                ObjClass* superclass = instance->klass->superclass;
-
+                /* Resolve the parent named by the method's defining breed,
+                 * rather than the dynamic receiver's immediate parent. */
+                ObjClass* superclass = receiver_class;
+                while (superclass != NULL &&
+                       (superclass->name->length != parent_name->length ||
+                        memcmp(superclass->name->chars, parent_name->chars,
+                               (size_t)parent_name->length) != 0)) {
+                    superclass = superclass->superclass;
+                }
                 if (superclass == NULL) {
-                    runtime_error(vm, "Ruh-roh! Breed '%s' has no parent breed, pup!",
-                                  instance->klass->name->chars);
+                    runtime_error(vm, "Breed '%s' has no parent breed '%s'.",
+                                  receiver_class->name->chars, parent_name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2483,7 +2749,7 @@ static void* dispatch_table[] = {
                     &superclass->methods, method_name->chars, method_name->length);
 
                 if (method == NULL) {
-                    runtime_error(vm, "Ruh-roh! Parent breed '%s' has no trick '%s', pup!",
+                    runtime_error(vm, "Parent breed '%s' has no trick '%s'.",
                                   superclass->name->chars, method_name->chars);
                     return INTERPRET_RUNTIME_ERROR;
                 }
@@ -2491,7 +2757,7 @@ static void* dispatch_table[] = {
                 ObjFunction* fn = method->function;
 
                 if (arg_count != fn->arity) {
-                    runtime_error(vm, "Ruh-roh! Trick '%s' expects %d arguments but got %d, pup!",
+                    runtime_error(vm, "Trick '%s' expects %d arguments but got %d.",
                                   method_name->chars, fn->arity, arg_count);
                     return INTERPRET_RUNTIME_ERROR;
                 }
@@ -2558,20 +2824,19 @@ static void* dispatch_table[] = {
 
                 Value receiver = PEEK(0);
                 if (!IS_INSTANCE(receiver)) {
-                    runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
+                    runtime_error(vm, "Only breed instances have fields.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 ObjInstance* instance = AS_INSTANCE(receiver);
-                Value* field_val = (Value*)table_get(&instance->fields,
-                                                      prop_name->chars, prop_name->length);
-                if (field_val != NULL) {
+                Value field_val;
+                if (value_table_get(&instance->fields, OBJ_VAL(prop_name), &field_val)) {
                     DROP(); /* pop the instance */
-                    PUSH(*field_val);
+                    PUSH(field_val);
                     DISPATCH();
                 }
 
-                runtime_error(vm, "Ruh-roh! '%s' instance has no field '%.*s', pup!",
+                runtime_error(vm, "'%s' instance has no field '%.*s'.",
                               instance->klass->name->chars,
                               prop_name->length, prop_name->chars);
                 return INTERPRET_RUNTIME_ERROR;
@@ -2587,23 +2852,12 @@ static void* dispatch_table[] = {
                 Value receiver = POP();
 
                 if (!IS_INSTANCE(receiver)) {
-                    runtime_error(vm, "Ruh-roh! Only breed instances have fields, pup!");
+                    runtime_error(vm, "Only breed instances have fields.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 ObjInstance* instance = AS_INSTANCE(receiver);
-
-                /* Free old heap Value* if overwriting an existing field */
-                Value* old_val = (Value*)table_get(&instance->fields,
-                                                    prop_name->chars, prop_name->length);
-                if (old_val != NULL) {
-                    FREE(old_val);
-                }
-
-                /* Allocate a Value on the heap to store in the table */
-                Value* heap_val = ALLOC(Value, 1);
-                *heap_val = value;
-                table_set(&instance->fields, prop_name->chars, prop_name->length, heap_val);
+                value_table_set(&instance->fields, OBJ_VAL(prop_name), value);
 
                 /* Push the value back as the assignment result */
                 PUSH(value);
@@ -2649,15 +2903,20 @@ static void* dispatch_table[] = {
 
             CASE(OP_ARRAY_NEW): {
                 uint8_t count = READ_BYTE();
+                uint8_t type_hint = READ_BYTE();
 
-                /* Determine element type from first element (or default to ELEM_INT for empty) */
-                ElemTypeKind elem_type = ELEM_INT;
-                if (count > 0) {
+                ElemTypeKind elem_type;
+                if (type_hint <= ELEM_STR) {
+                    elem_type = (ElemTypeKind)type_hint;
+                } else if (count > 0) {
                     Value first = PEEK(count - 1);
                     if (IS_INT(first)) elem_type = ELEM_INT;
                     else if (IS_FLOAT(first)) elem_type = ELEM_FLOAT;
                     else if (IS_BOOL(first)) elem_type = ELEM_BOOL;
                     else if (IS_STRING(first)) elem_type = ELEM_STR;
+                    else elem_type = ELEM_INT;
+                } else {
+                    elem_type = ELEM_INT;
                 }
 
                 ObjArray* arr = new_array(elem_type);
@@ -2667,6 +2926,7 @@ static void* dispatch_table[] = {
                 /* We need to add them in order: elem0 first */
                 for (int i = count - 1; i >= 0; i--) {
                     Value val = PEEK(i);
+                    value_retain(val);
                     ARRAY_PUSH(arr->elements, Value, val);
                 }
                 /* Pop all elements from stack */
@@ -2756,7 +3016,7 @@ static void* dispatch_table[] = {
 
                     ObjMatrix* matrix = new_matrix(lit_rows, lit_cols, 0.0);
                     if (matrix == NULL) {
-                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        runtime_error(vm, "That matrix is too big to build.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
 
@@ -2766,7 +3026,7 @@ static void* dispatch_table[] = {
                         if (IS_INT(v)) matrix->data[i] = (double)AS_INT(v);
                         else if (IS_FLOAT(v)) matrix->data[i] = AS_FLOAT(v);
                         else {
-                            runtime_error(vm, "Ruh-roh! Matrix literal elements must be numeric, pup!");
+                            runtime_error(vm, "Matrix literal elements must be numeric.");
                             return INTERPRET_RUNTIME_ERROR;
                         }
                     }
@@ -2778,7 +3038,7 @@ static void* dispatch_table[] = {
                     /* Identity: pop 1 arg (n), create NxN identity matrix */
                     Value n_val = POP();
                     if (!IS_INT(n_val)) {
-                        runtime_error(vm, "Ruh-roh! Matrix.identity() argument must be an integer, pup!");
+                        runtime_error(vm, "Matrix.identity() argument must be an integer.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (!check_matrix_dims(vm, AS_INT(n_val), AS_INT(n_val))) {
@@ -2787,7 +3047,7 @@ static void* dispatch_table[] = {
                     int n = (int)AS_INT(n_val);
                     ObjMatrix* matrix = new_matrix(n, n, 0.0);
                     if (matrix == NULL) {
-                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        runtime_error(vm, "That matrix is too big to build.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     for (int i = 0; i < n; i++) {
@@ -2802,7 +3062,7 @@ static void* dispatch_table[] = {
                     Value cols_val = POP();
                     Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
-                        runtime_error(vm, "Ruh-roh! Matrix.zeros() arguments must be integers, pup!");
+                        runtime_error(vm, "Matrix.zeros() arguments must be integers.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
@@ -2812,7 +3072,7 @@ static void* dispatch_table[] = {
                     int zcols = (int)AS_INT(cols_val);
                     ObjMatrix* matrix = new_matrix(zrows, zcols, 0.0);
                     if (matrix == NULL) {
-                        runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                        runtime_error(vm, "That matrix is too big to build.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     PUSH(OBJ_VAL(matrix));
@@ -2828,7 +3088,7 @@ static void* dispatch_table[] = {
                     Value cols_val = POP();
                     Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
-                        runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        runtime_error(vm, "Matrix rows and cols must be integers.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
@@ -2839,14 +3099,14 @@ static void* dispatch_table[] = {
                     if (IS_INT(fill_val)) fill = (double)AS_INT(fill_val);
                     else if (IS_FLOAT(fill_val)) fill = AS_FLOAT(fill_val);
                     else {
-                        runtime_error(vm, "Ruh-roh! Matrix fill value must be numeric, pup!");
+                        runtime_error(vm, "Matrix fill value must be numeric.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                 } else if (mode == 2) {
                     Value cols_val = POP();
                     Value rows_val = POP();
                     if (!IS_INT(rows_val) || !IS_INT(cols_val)) {
-                        runtime_error(vm, "Ruh-roh! Matrix rows and cols must be integers, pup!");
+                        runtime_error(vm, "Matrix rows and cols must be integers.");
                         return INTERPRET_RUNTIME_ERROR;
                     }
                     if (!check_matrix_dims(vm, AS_INT(rows_val), AS_INT(cols_val))) {
@@ -2855,18 +3115,18 @@ static void* dispatch_table[] = {
                     rows = (int)AS_INT(rows_val);
                     cols = (int)AS_INT(cols_val);
                 } else {
-                    runtime_error(vm, "Ruh-roh! Matrix() takes 2 or 3 arguments, pup!");
+                    runtime_error(vm, "Matrix() takes 2 or 3 arguments.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 if (rows <= 0 || cols <= 0) {
-                    runtime_error(vm, "Ruh-roh! Matrix dimensions must be positive, got %dx%d, pup!", rows, cols);
+                    runtime_error(vm, "Matrix dimensions must be positive, got %dx%d.", rows, cols);
                     return INTERPRET_RUNTIME_ERROR;
                 }
 
                 ObjMatrix* matrix = new_matrix(rows, cols, fill);
                 if (matrix == NULL) {
-                    runtime_error(vm, "Ruh-roh! That matrix is too big to build, pup!");
+                    runtime_error(vm, "That matrix is too big to build.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 PUSH(OBJ_VAL(matrix));
@@ -2891,8 +3151,8 @@ static void* dispatch_table[] = {
                     /* Standard library module: look up names in module registry. */
                     const NativeModule* mod = get_stdlib_module(path_str->chars);
                     if (mod == NULL) {
-                        runtime_error(vm, "Ruh-roh! Standard library module '%s' "
-                                      "is not registered, pup!",
+                        runtime_error(vm, "Standard library module '%s' "
+                                      "is not registered.",
                                       path_str->chars);
                         return INTERPRET_RUNTIME_ERROR;
                     }
@@ -2906,8 +3166,8 @@ static void* dispatch_table[] = {
                             }
                         }
                         if (entry == NULL) {
-                            runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s' "
-                                          "-- check your spelling, pup!",
+                            runtime_error(vm, "Module '%s' has no member '%s' "
+                                          "-- check your spelling.",
                                           path_str->chars, import_names[i]);
                             return INTERPRET_RUNTIME_ERROR;
                         }
@@ -2943,11 +3203,45 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_FOR_RANGE_INIT): {
+                uint8_t var_slot = READ_BYTE();
+                uint8_t end_slot = READ_BYTE();
+                uint8_t step_slot = READ_BYTE();
+                uint16_t offset = READ_SHORT();
+                int64_t var = frame->slots[var_slot].as.integer;
+                int64_t end = frame->slots[end_slot].as.integer;
+                int64_t step = frame->slots[step_slot].as.integer;
+                if (step == 0) {
+                    runtime_error(vm, "loop step must not be zero");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                bool exhausted = (step > 0) ? (var >= end) : (var <= end);
+                if (exhausted) {
+                    frame->ip += offset;
+                }
+                DISPATCH();
+            }
+
+            CASE(OP_FOR_RANGE_STEP): {
+                uint8_t var_slot = READ_BYTE();
+                uint8_t step_slot = READ_BYTE();
+                uint16_t offset = READ_SHORT();
+                int64_t var = frame->slots[var_slot].as.integer;
+                int64_t step = frame->slots[step_slot].as.integer;
+                if (int_add_overflow(var, step)) {
+                    runtime_error(vm, "Integer overflow in loop variable.");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                frame->slots[var_slot].as.integer = var + step;
+                frame->ip -= offset;
+                DISPATCH();
+            }
+
             CASE(OP_FOR_INT_STEP): {
                 uint8_t var_slot = READ_BYTE();
                 uint16_t offset = READ_SHORT();
                 if (frame->slots[var_slot].as.integer == INT64_MAX) {
-                    runtime_error(vm, "Ruh-roh! That number is too big for this pup to handle!");
+                    runtime_error(vm, "Integer overflow.");
                     return INTERPRET_RUNTIME_ERROR;
                 }
                 frame->slots[var_slot].as.integer++;
@@ -2963,8 +3257,7 @@ static void* dispatch_table[] = {
                         vm->stack_top[-1] = INT_VAL(AS_ARRAY(receiver)->elements.count);
                         DISPATCH();
                     } else if (otype == OBJ_STRING) {
-                        vm->stack_top[-1] = INT_VAL(utf8_codepoint_count(
-                            AS_STRING(receiver)->chars, AS_STRING(receiver)->length));
+                        vm->stack_top[-1] = INT_VAL(string_codepoint_count(AS_STRING(receiver)));
                         DISPATCH();
                     } else if (otype == OBJ_DICT) {
                         vm->stack_top[-1] = INT_VAL(AS_DICT(receiver)->table.count);
@@ -2977,7 +3270,7 @@ static void* dispatch_table[] = {
                         DISPATCH();
                     }
                 }
-                runtime_error(vm, "Ruh-roh! Type has no length(), pup!");
+                runtime_error(vm, "Type has no length().");
                 return INTERPRET_RUNTIME_ERROR;
             }
 
@@ -2985,6 +3278,7 @@ static void* dispatch_table[] = {
                 Value val = vm->stack_top[-1];
                 Value receiver = vm->stack_top[-2];
                 ObjArray* arr = AS_ARRAY(receiver);
+                value_retain(val);
                 ARRAY_PUSH(arr->elements, Value, val);
                 vm->stack_top--;  /* pop value, leave array on stack */
                 DISPATCH();
@@ -2994,12 +3288,12 @@ static void* dispatch_table[] = {
                 uint8_t tag = READ_BYTE();
                 Value payload = POP();
                 if (tag == 0) {
-                    /* good(payload): new_result_ok retains the borrowed payload. */
+                    /* ok(payload): new_result_ok retains the borrowed payload. */
                     PUSH(OBJ_VAL(new_result_ok(payload)));
                 } else {
-                    /* bad(msg): payload is a str. Co-own the borrowed string so
+                    /* err(msg): payload is a str. Co-own the borrowed string so
                      * the variant's payload reference is balanced (mirrors the
-                     * good path's internal retain). */
+                     * ok path's internal retain). */
                     obj_retain(AS_OBJ(payload));
                     PUSH(OBJ_VAL(new_result_err(AS_STRING(payload))));
                 }
@@ -3021,8 +3315,8 @@ static void* dispatch_table[] = {
 
             CASE(OP_SNAG): {
                 Value top = PEEK(0);
-                /* top is a result[T]. If good, unwrap the payload in place and
-                 * continue. If bad, propagate by returning the variant to the
+                /* top is a result[T]. If ok, unwrap the payload in place and
+                 * continue. If err, propagate by returning the variant to the
                  * caller — reusing the OP_RETURN machinery exactly. */
                 if (AS_VARIANT(top)->flag) {
                     vm->stack_top[-1] = AS_VARIANT(top)->payload;
@@ -3217,14 +3511,14 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
 
     /* Resolve relative path */
     if (!resolve_module_path(importer_path, module_path_raw, resolved, (int)sizeof(resolved))) {
-        runtime_error(vm, "Ruh-roh! Module path too long: '%s'", module_path_raw);
+        runtime_error(vm, "Module path too long: '%s'", module_path_raw);
         return INTERPRET_RUNTIME_ERROR;
     }
 
     /* Try to find the file (with extension fallback) */
     const char* actual_path = try_open_module_file(resolved);
     if (actual_path == NULL) {
-        runtime_error(vm, "Ruh-roh! Cannot find module file '%s', pup!", resolved);
+        runtime_error(vm, "Cannot find module file '%s'.", resolved);
         return INTERPRET_RUNTIME_ERROR;
     }
 
@@ -3238,7 +3532,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
                 pos += snprintf(chain + pos, sizeof(chain) - (size_t)pos, "%s -> ", vm->loading_stack[j]);
             }
             snprintf(chain + pos, sizeof(chain) - (size_t)pos, "%s", actual_path);
-            runtime_error(vm, "Ruh-roh! Circular import detected: %s", chain);
+            runtime_error(vm, "Circular import detected: %s", chain);
             return INTERPRET_RUNTIME_ERROR;
         }
     }
@@ -3251,7 +3545,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         for (int i = 0; i < name_count; i++) {
             void* val_ptr = table_get(mod_globals, names[i], (int)strlen(names[i]));
             if (val_ptr == NULL) {
-                runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
+                runtime_error(vm, "Module '%s' has no member '%s'.",
                               module_path_raw, names[i]);
                 return INTERPRET_RUNTIME_ERROR;
             }
@@ -3263,13 +3557,13 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     /* Read the module file */
     char* source = read_file(actual_path);
     if (source == NULL) {
-        runtime_error(vm, "Ruh-roh! Cannot read module file '%s', pup!", actual_path);
+        runtime_error(vm, "Cannot read module file '%s'.", actual_path);
         return INTERPRET_RUNTIME_ERROR;
     }
 
     /* Push onto loading stack for circular detection */
     if (vm->loading_stack_count >= MAX_LOADING_DEPTH) {
-        runtime_error(vm, "Ruh-roh! Module import depth too deep, pup!");
+        runtime_error(vm, "Module import depth too deep.");
         free(source);
         return INTERPRET_RUNTIME_ERROR;
     }
@@ -3286,21 +3580,21 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     /* Parse -- keep arena alive so we can walk the AST for export names */
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) {
-        runtime_error(vm, "Ruh-roh! Parse error in module '%s', pup!", actual_path);
+        runtime_error(vm, "Parse error in module '%s'.", actual_path);
         goto cleanup;
     }
 
     /* Type check */
     CheckResult cr = check(pr.program, source, &arena);
     if (cr.had_error) {
-        runtime_error(vm, "Ruh-roh! Type error in module '%s', pup!", actual_path);
+        runtime_error(vm, "Type error in module '%s'.", actual_path);
         goto cleanup;
     }
 
     /* Compile */
     CompileResult comp = compile(pr.program, source, false);
     if (comp.had_error) {
-        runtime_error(vm, "Ruh-roh! Compile error in module '%s', pup!", actual_path);
+        runtime_error(vm, "Compile error in module '%s'.", actual_path);
         goto cleanup;
     }
 
@@ -3370,7 +3664,7 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         for (int i = 0; i < name_count; i++) {
             void* val_ptr = table_get(exports, names[i], (int)strlen(names[i]));
             if (val_ptr == NULL) {
-                runtime_error(vm, "Ruh-roh! Module '%s' has no member '%s', pup!",
+                runtime_error(vm, "Module '%s' has no member '%s'.",
                               module_path_raw, names[i]);
                 result = INTERPRET_RUNTIME_ERROR;
                 goto cleanup;

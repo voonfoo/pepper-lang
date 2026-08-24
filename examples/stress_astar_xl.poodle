@@ -65,13 +65,14 @@ fn reconstruct_path(came_from: [int], current: int): int:
 
 fn astar(grid: [int], w: int, h: int, start: int, goal: int): int:
     let size: int = w * h
+    let infinity: int = size * 2
     mut g_score: [int] = []
     mut f_score: [int] = []
     mut came_from: [int] = []
     mut closed: [int] = []
     loop i in 0..size:
-        g_score.push(9999)
-        f_score.push(9999)
+        g_score.push(infinity)
+        f_score.push(infinity)
         came_from.push(0 - 1)
         closed.push(0)
 

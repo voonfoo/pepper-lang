@@ -12,13 +12,13 @@
 static Value native_read_file(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("read_file", "expected a string path, pup!");
+        native_error("read_file", "expected a string path.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* path = AS_STRING(args[0]);
     FILE* f = fopen(path->chars, "rb");
     if (f == NULL) {
-        native_error("read_file", "could not open file, pup!");
+        native_error("read_file", "could not open file.");
         return OBJ_VAL(copy_string("", 0));
     }
     fseek(f, 0L, SEEK_END);
@@ -26,13 +26,13 @@ static Value native_read_file(VM* vm, int arg_count, Value* args) {
     fseek(f, 0L, SEEK_SET);
     if (size < 0) {
         fclose(f);
-        native_error("read_file", "could not determine file size, pup!");
+        native_error("read_file", "could not determine file size.");
         return OBJ_VAL(copy_string("", 0));
     }
     char* buf = (char*)malloc((size_t)size + 1);
     if (buf == NULL) {
         fclose(f);
-        native_error("read_file", "file too large to read into memory, pup!");
+        native_error("read_file", "file too large to read into memory.");
         return OBJ_VAL(copy_string("", 0));
     }
     size_t n = fread(buf, 1, (size_t)size, f);
@@ -44,14 +44,14 @@ static Value native_read_file(VM* vm, int arg_count, Value* args) {
 static Value native_write_file(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        native_error("write_file", "expected (path: str, content: str), pup!");
+        native_error("write_file", "expected (path: str, content: str).");
         return BOOL_VAL(false);
     }
     ObjString* path = AS_STRING(args[0]);
     ObjString* content = AS_STRING(args[1]);
     FILE* f = fopen(path->chars, "wb");
     if (f == NULL) {
-        native_error("write_file", "could not open file for writing, pup!");
+        native_error("write_file", "could not open file for writing.");
         return BOOL_VAL(false);
     }
     fwrite(content->chars, 1, (size_t)content->length, f);
@@ -59,34 +59,34 @@ static Value native_write_file(VM* vm, int arg_count, Value* args) {
     return BOOL_VAL(true);
 }
 
-/* Build a bad(msg) result[T] from a C-string message. */
+/* Build an err(msg) result[T] from a C-string message. */
 static Value result_err_cstr(const char* msg) {
     return OBJ_VAL(new_result_err(copy_string(msg, (int)strlen(msg))));
 }
 
-/* read_file_result(path) -> result[str] : like read_file, but returns bad(msg)
+/* read_file_result(path) -> result[str] : like read_file, but returns err(msg)
  * on failure instead of raising a runtime error. */
 static Value native_read_file_result(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        return result_err_cstr("read_file_result expects a string path, pup!");
+        return result_err_cstr("read_file_result expects a string path.");
     }
     ObjString* path = AS_STRING(args[0]);
     FILE* f = fopen(path->chars, "rb");
     if (f == NULL) {
-        return result_err_cstr("could not open file, pup!");
+        return result_err_cstr("could not open file.");
     }
     fseek(f, 0L, SEEK_END);
     long size = ftell(f);
     fseek(f, 0L, SEEK_SET);
     if (size < 0) {
         fclose(f);
-        return result_err_cstr("could not determine file size, pup!");
+        return result_err_cstr("could not determine file size.");
     }
     char* buf = (char*)malloc((size_t)size + 1);
     if (buf == NULL) {
         fclose(f);
-        return result_err_cstr("file too large to read into memory, pup!");
+        return result_err_cstr("file too large to read into memory.");
     }
     size_t n = fread(buf, 1, (size_t)size, f);
     buf[n] = '\0';
@@ -95,17 +95,17 @@ static Value native_read_file_result(VM* vm, int arg_count, Value* args) {
 }
 
 /* write_file_result(path, content) -> result[bool] : like write_file, but
- * returns bad(msg) on failure instead of raising a runtime error. */
+ * returns err(msg) on failure instead of raising a runtime error. */
 static Value native_write_file_result(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        return result_err_cstr("write_file_result expects (path: str, content: str), pup!");
+        return result_err_cstr("write_file_result expects (path: str, content: str).");
     }
     ObjString* path = AS_STRING(args[0]);
     ObjString* content = AS_STRING(args[1]);
     FILE* f = fopen(path->chars, "wb");
     if (f == NULL) {
-        return result_err_cstr("could not open file for writing, pup!");
+        return result_err_cstr("could not open file for writing.");
     }
     fwrite(content->chars, 1, (size_t)content->length, f);
     fclose(f);
@@ -155,20 +155,20 @@ static int alloc_handle(FILE* f) {
 static Value native_file_open(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        native_error("open", "expected (path: str, mode: str), pup!");
+        native_error("open", "expected (path: str, mode: str).");
         return INT_VAL(-1);
     }
     ObjString* path = AS_STRING(args[0]);
     ObjString* mode = AS_STRING(args[1]);
     FILE* f = fopen(path->chars, mode->chars);
     if (f == NULL) {
-        native_error("open", "could not open file, pup!");
+        native_error("open", "could not open file.");
         return INT_VAL(-1);
     }
     int handle = alloc_handle(f);
     if (handle < 0) {
         fclose(f);
-        native_error("open", "too many open files, pup!");
+        native_error("open", "too many open files.");
         return INT_VAL(-1);
     }
     return INT_VAL(handle);
@@ -177,13 +177,13 @@ static Value native_file_open(VM* vm, int arg_count, Value* args) {
 static Value native_file_read(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0])) {
-        native_error("read", "expected an integer file handle, pup!");
+        native_error("read", "expected an integer file handle.");
         return OBJ_VAL(copy_string("", 0));
     }
     int handle = (int)AS_INT(args[0]);
     init_handles();
     if (handle < 0 || handle >= MAX_FILE_HANDLES || file_handles[handle] == NULL) {
-        native_error("read", "invalid file handle, pup!");
+        native_error("read", "invalid file handle.");
         return OBJ_VAL(copy_string("", 0));
     }
     FILE* f = file_handles[handle];
@@ -196,7 +196,7 @@ static Value native_file_read(VM* vm, int arg_count, Value* args) {
     if (size <= 0) return OBJ_VAL(copy_string("", 0));
     char* buf = (char*)malloc((size_t)size + 1);
     if (buf == NULL) {
-        native_error("read", "file too large to read into memory, pup!");
+        native_error("read", "file too large to read into memory.");
         return OBJ_VAL(copy_string("", 0));
     }
     size_t n = fread(buf, 1, (size_t)size, f);
@@ -207,13 +207,13 @@ static Value native_file_read(VM* vm, int arg_count, Value* args) {
 static Value native_file_write(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0]) || !IS_STRING(args[1])) {
-        native_error("write", "expected (handle: int, content: str), pup!");
+        native_error("write", "expected (handle: int, content: str).");
         return BOOL_VAL(false);
     }
     int handle = (int)AS_INT(args[0]);
     init_handles();
     if (handle < 0 || handle >= MAX_FILE_HANDLES || file_handles[handle] == NULL) {
-        native_error("write", "invalid file handle, pup!");
+        native_error("write", "invalid file handle.");
         return BOOL_VAL(false);
     }
     ObjString* content = AS_STRING(args[1]);
@@ -224,13 +224,13 @@ static Value native_file_write(VM* vm, int arg_count, Value* args) {
 static Value native_file_close(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0])) {
-        native_error("close", "expected an integer file handle, pup!");
+        native_error("close", "expected an integer file handle.");
         return BOOL_VAL(false);
     }
     int handle = (int)AS_INT(args[0]);
     init_handles();
     if (handle < 0 || handle >= MAX_FILE_HANDLES || file_handles[handle] == NULL) {
-        native_error("close", "invalid file handle, pup!");
+        native_error("close", "invalid file handle.");
         return BOOL_VAL(false);
     }
     fclose(file_handles[handle]);
@@ -241,13 +241,13 @@ static Value native_file_close(VM* vm, int arg_count, Value* args) {
 static Value native_file_read_line(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0])) {
-        native_error("read_line", "expected an integer file handle, pup!");
+        native_error("read_line", "expected an integer file handle.");
         return OBJ_VAL(copy_string("", 0));
     }
     int handle = (int)AS_INT(args[0]);
     init_handles();
     if (handle < 0 || handle >= MAX_FILE_HANDLES || file_handles[handle] == NULL) {
-        native_error("read_line", "invalid file handle, pup!");
+        native_error("read_line", "invalid file handle.");
         return OBJ_VAL(copy_string("", 0));
     }
     char buffer[4096];

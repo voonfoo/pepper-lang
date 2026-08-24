@@ -71,28 +71,6 @@ void diagnostic_set_color(int on) {
     }
 }
 
-/* ---------- Dog-themed prefixes ---------- */
-
-static const char* dog_prefixes[] = {
-    "Ruh-roh!",
-    "Bad fetch!",
-    "No biscuit!",
-    "Pawse right there!",
-    "Yelp!",
-};
-#define DOG_PREFIX_COUNT 5
-
-/* Deterministic prefix selection based on message hash. */
-static const char* pick_dog_prefix(const char* message) {
-    if (message == NULL) return dog_prefixes[0];
-    unsigned int hash = 0;
-    /* Use first 32 chars (or whole message if shorter) */
-    for (int i = 0; i < 32 && message[i] != '\0'; i++) {
-        hash += (unsigned int)(unsigned char)message[i];
-    }
-    return dog_prefixes[hash % DOG_PREFIX_COUNT];
-}
-
 /* ---------- Helper: write to buffer with bounds checking ---------- */
 
 /* snprintf wrapper that tracks position. Returns new position. */
@@ -155,7 +133,6 @@ int format_diagnostic(const Diagnostic* diag, const char* source,
     int pos = 0;
     const char* fp = file_path ? file_path : "<source>";
     const char* msg = diag->message ? diag->message : "unknown error";
-    const char* dog = pick_dog_prefix(msg);
 
     int line = diag->line;
     int col = diag->column;
@@ -163,7 +140,7 @@ int format_diagnostic(const Diagnostic* diag, const char* source,
 
     int gutter_width = digit_count(line);
 
-    /* --- Line 1: level prefix + dog prefix + message --- */
+    /* --- Line 1: level prefix + message --- */
     if (diag->level == DIAG_ERROR) {
         if (use_color) {
             pos = buf_str(buf, buf_size, pos, ANSI_BOLD ANSI_RED "error" ANSI_RESET ANSI_BOLD ": ");
@@ -184,9 +161,6 @@ int format_diagnostic(const Diagnostic* diag, const char* source,
         }
     }
 
-    /* Dog prefix + message */
-    pos = buf_str(buf, buf_size, pos, dog);
-    pos = buf_str(buf, buf_size, pos, " ");
     pos = buf_str(buf, buf_size, pos, msg);
     if (use_color) {
         pos = buf_str(buf, buf_size, pos, ANSI_RESET);

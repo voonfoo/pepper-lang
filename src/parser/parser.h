@@ -29,6 +29,8 @@ typedef struct {
     Lexer* lexer;
     Token current;
     Token previous;
+    Token pushed;          /* one-token lookahead slot */
+    bool has_pushed;
     Arena* arena;
     DynArray errors;       /* DynArray of ParseError */
     int error_count;

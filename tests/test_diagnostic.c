@@ -39,15 +39,9 @@ void test_diagnostic_dog_prefix_in_type_error(void) {
     int len = format_type_error(&cr.errors[0], source, buf, sizeof(buf));
     TEST_ASSERT_GREATER_THAN(0, len);
 
-    /* Verify output contains a dog-themed prefix */
-    int has_dog = (
-        strstr(buf, "Ruh-roh!") != NULL ||
-        strstr(buf, "Bad fetch!") != NULL ||
-        strstr(buf, "No biscuit!") != NULL ||
-        strstr(buf, "Pawse right there!") != NULL ||
-        strstr(buf, "Yelp!") != NULL
-    );
-    TEST_ASSERT_TRUE_MESSAGE(has_dog, "formatted error should contain a dog-themed prefix");
+    /* Verify output contains no themed prefix and starts with the message */
+    TEST_ASSERT_TRUE_MESSAGE(strstr(buf, "Ruh-roh!") == NULL,
+                             "error should not contain a themed prefix");
 }
 
 /* ========== DX-01: Source snippet in error output ========== */
@@ -88,15 +82,9 @@ void test_diagnostic_dog_prefix_in_parse_error(void) {
     /* Verify error: prefix */
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buf, "error:"), "should contain 'error:' prefix");
 
-    /* Verify dog-themed prefix */
-    int has_dog = (
-        strstr(buf, "Ruh-roh!") != NULL ||
-        strstr(buf, "Bad fetch!") != NULL ||
-        strstr(buf, "No biscuit!") != NULL ||
-        strstr(buf, "Pawse right there!") != NULL ||
-        strstr(buf, "Yelp!") != NULL
-    );
-    TEST_ASSERT_TRUE_MESSAGE(has_dog, "parse error should contain a dog-themed prefix");
+    /* Verify no themed prefix */
+    TEST_ASSERT_TRUE_MESSAGE(strstr(buf, "Ruh-roh!") == NULL,
+                             "parse error should not contain a themed prefix");
 }
 
 /* ========== DX-01: Fix suggestions for type mismatches ========== */

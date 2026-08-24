@@ -14,7 +14,7 @@ Run the `pepper` binary with no arguments:
 build/pepper
 ```
 
-You will see the welcome banner and a dog-emoji prompt:
+You will see the welcome banner and branded prompt:
 
 ```
 Pepper REPL v0.1.0 -- Type expressions to evaluate, Ctrl+D to exit
@@ -25,7 +25,7 @@ Exit at any time by pressing **Ctrl+D** (sends EOF) or **Ctrl+C**.
 When you exit, the REPL prints:
 
 ```
-Goodbye! Woof!
+Goodbye!
 ```
 
 ---
@@ -50,16 +50,16 @@ Calls to `bark()` print their output directly without the `=> ` prefix, because
 `bark` returns void:
 
 ```
-🐕 pepper> bark("woof")
-woof
+🐕 pepper> bark("hello")
+hello
 ```
 
 ---
 
 ## Persistent State
 
-Variables, functions, and breeds defined in one input remain available in every
-subsequent input within the same session.
+Variables, functions, breeds, and enums defined in one input remain available
+in every subsequent input within the same session.
 
 ### Variables
 
@@ -131,7 +131,9 @@ Define a breed once; instantiate and use it in any later input:
 
 ## Multi-Line Input
 
-The REPL detects when more input is needed and shows a `...>` continuation prompt.
+The REPL detects when more input is needed and shows a `...>` continuation
+prompt. It tracks structure while ignoring delimiters and colons inside strings
+and comments.
 
 ### Trailing Colon
 
@@ -164,6 +166,22 @@ continues collecting input until the brackets balance:
 🐕 pepper> nums
 => [1, 2, 3, 4, 5]
 ```
+
+### Triple-Quoted Strings and Block Comments
+
+An open triple-quoted string or nestable `#| ... |#` block comment also keeps
+the continuation prompt active until it closes. An empty line finishes a
+colon-opened block only after these structures and all brackets are balanced.
+
+```poodle
+🐕 pepper> #| outer comment
+...> #| nested comment |#
+...> |# bark("done")
+done
+```
+
+Unterminated regular, raw, and f-strings are submitted immediately so the REPL
+can report their syntax error; only triple-quoted strings continue across lines.
 
 ---
 
@@ -253,8 +271,10 @@ Multiple names from one module can be imported in a single statement:
 Press **Tab** to complete the current word. The REPL completes:
 
 - Language keywords: `let`, `mut`, `fn`, `bark`, `sniff`, `esniff`, `else`,
-  `loop`, `while`, `in`, `fetch`, `sit`, `stay`, `breed`, `trick`, `paw`,
-  `true`, `false`, `not`, `and`, `or`, `retrieve`, `from`, `input`
+  `loop`, `while`, `in`, `step`, `fetch`, `sit`, `stay`, `breed`, `enum`,
+  `trick`, `static`, `paw`, `extends`, `override`, `super`, `dig`, `bone`,
+  `true`, `false`, `not`, `and`, `or`, `retrieve`, `from`, `input`, `ok`,
+  `err`, `something`, `nothing`, `snag`
 - Names of variables, functions, and breeds you have defined in the current session
 
 ---
@@ -274,38 +294,38 @@ variables, functions, a breed, cross-input usage, a type error, and error
 recovery.
 
 ```
-🐕 pepper> let greeting: str = "Woof"
+🐕 pepper> let greeting: str = "Hello"
 🐕 pepper> greeting
-=> Woof
+=> Hello
 
 🐕 pepper> fn shout(msg: str): str:
 ...>     fetch msg + "!"
 ...>
 🐕 pepper> shout(greeting)
-=> Woof!
+=> Hello!
 
-🐕 pepper> breed Dog:
+🐕 pepper> breed User:
 ...>     name: str
 ...>     age: int
 ...>     trick describe(): str:
 ...>         fetch f"{paw.name} is {paw.age} years old"
 ...>
-🐕 pepper> let d = Dog(name: "Biscuit", age: 3)
-🐕 pepper> d.describe()
-=> Biscuit is 3 years old
+🐕 pepper> let user = User(name: "Ada", age: 36)
+🐕 pepper> user.describe()
+=> Ada is 36 years old
 
-🐕 pepper> shout(d.describe())
-=> Biscuit is 3 years old!
+🐕 pepper> shout(user.describe())
+=> Ada is 36 years old!
 
 # --- Deliberate type error: rejected, state preserved ---
 🐕 pepper> let bad: int = "not an int"
 <repl>:1:17: error: type mismatch: expected int, got str
 
 # --- Previous definitions are still intact ---
-🐕 pepper> d.name
-=> Biscuit
+🐕 pepper> user.name
+=> Ada
 🐕 pepper> shout(greeting)
-=> Woof!
+=> Hello!
 ```
 
 ---

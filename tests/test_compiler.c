@@ -7,6 +7,7 @@
 #include "parser/parser.h"
 #include "checker/checker.h"
 #include "common/arena.h"
+#include <stdio.h>
 #include <string.h>
 
 /* ========== Test helper ========== */
@@ -43,6 +44,15 @@ static TestCompileResult compile_source(const char* source) {
     tr.function = result.function;
     tr.chunk = result.function ? &result.function->chunk : NULL;
     return tr;
+}
+
+static void assert_folded_int(TestCompileResult* result, int64_t expected) {
+    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, result->chunk->code[0]);
+    uint8_t index = result->chunk->code[1];
+    Value value = ARRAY_GET(result->chunk->constants, Value, index);
+    TEST_ASSERT_TRUE(IS_INT(value));
+    TEST_ASSERT_EQUAL_INT64(expected, AS_INT(value));
+    TEST_ASSERT_EQUAL_UINT8(OP_POP, result->chunk->code[2]);
 }
 
 void setUp(void) {
@@ -110,41 +120,31 @@ void test_compile_string_literal(void) {
 void test_compile_binary_add(void) {
     TestCompileResult r = compile_source("1 + 2\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    /* Expect: OP_CONSTANT(1), OP_CONSTANT(2), OP_ADD, OP_POP, OP_RETURN */
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[2]);
-    TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk->code[4]);
+    assert_folded_int(&r, 3);
 }
 
 void test_compile_binary_subtract(void) {
     TestCompileResult r = compile_source("5 - 3\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[2]);
-    TEST_ASSERT_EQUAL_UINT8(OP_SUBTRACT, r.chunk->code[4]);
+    assert_folded_int(&r, 2);
 }
 
 void test_compile_binary_multiply(void) {
     TestCompileResult r = compile_source("2 * 3\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    TEST_ASSERT_EQUAL_UINT8(OP_MULTIPLY, r.chunk->code[4]);
+    assert_folded_int(&r, 6);
 }
 
 void test_compile_binary_divide(void) {
     TestCompileResult r = compile_source("10 / 2\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    TEST_ASSERT_EQUAL_UINT8(OP_DIVIDE, r.chunk->code[4]);
+    assert_folded_int(&r, 5);
 }
 
 void test_compile_binary_modulo(void) {
     TestCompileResult r = compile_source("10 % 3\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    TEST_ASSERT_EQUAL_UINT8(OP_MODULO, r.chunk->code[4]);
+    assert_folded_int(&r, 1);
 }
 
 /* ========== Task 1: Comparison operator tests ========== */
@@ -196,10 +196,7 @@ void test_compile_not_equal(void) {
 void test_compile_unary_negate(void) {
     TestCompileResult r = compile_source("-5\n");
     TEST_ASSERT_FALSE(r.had_error);
-
-    /* Expect: OP_CONSTANT(5), OP_NEGATE, OP_POP, OP_RETURN */
-    TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
-    TEST_ASSERT_EQUAL_UINT8(OP_NEGATE, r.chunk->code[2]);
+    assert_folded_int(&r, -5);
 }
 
 void test_compile_unary_not(void) {
@@ -276,11 +273,27 @@ void test_compile_short_circuit_or(void) {
 void test_compile_grouping(void) {
     TestCompileResult r = compile_source("(1 + 2)\n");
     TEST_ASSERT_FALSE(r.had_error);
+    assert_folded_int(&r, 3);
+}
 
-    /* Same as 1 + 2: OP_CONSTANT, OP_CONSTANT, OP_ADD */
+void test_compile_nested_arithmetic_is_folded(void) {
+    TestCompileResult r = compile_source("2 + 3 * 4\n");
+    TEST_ASSERT_FALSE(r.had_error);
+    assert_folded_int(&r, 14);
+}
+
+void test_compile_power_is_folded(void) {
+    TestCompileResult r = compile_source("2 ** 8\n");
+    TEST_ASSERT_FALSE(r.had_error);
+    assert_folded_int(&r, 256);
+}
+
+void test_compile_invalid_constant_operation_stays_runtime(void) {
+    TestCompileResult r = compile_source("1 / 0\n");
+    TEST_ASSERT_FALSE(r.had_error);
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[0]);
     TEST_ASSERT_EQUAL_UINT8(OP_CONSTANT, r.chunk->code[2]);
-    TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk->code[4]);
+    TEST_ASSERT_EQUAL_UINT8(OP_DIVIDE, r.chunk->code[4]);
 }
 
 /* ========== Task 1: Source location tests ========== */
@@ -399,11 +412,10 @@ void test_compile_expr_stmt_pops(void) {
     TestCompileResult r = compile_source("1 + 2\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* OP_CONSTANT, OP_CONSTANT, OP_ADD, OP_POP, OP_FALSE, OP_RETURN */
-    TEST_ASSERT_EQUAL_UINT8(OP_ADD, r.chunk->code[4]);
-    TEST_ASSERT_EQUAL_UINT8(OP_POP, r.chunk->code[5]);
-    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[6]);
-    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[7]);
+    /* Folded OP_CONSTANT, OP_POP, OP_FALSE, OP_RETURN. */
+    assert_folded_int(&r, 3);
+    TEST_ASSERT_EQUAL_UINT8(OP_FALSE, r.chunk->code[3]);
+    TEST_ASSERT_EQUAL_UINT8(OP_RETURN, r.chunk->code[4]);
 }
 
 /* ========== Task 2: Multiple variables with correct slot indices ========== */
@@ -933,6 +945,24 @@ void test_compile_nested_loop_break(void) {
     TEST_ASSERT_EQUAL_INT(2, step_count);
 }
 
+void test_compile_more_than_32_unlabeled_loops(void) {
+    char source[8192];
+    size_t used = 0;
+    for (int depth = 0; depth < 33; depth++) {
+        int written = snprintf(source + used, sizeof(source) - used,
+                               "%*sloop while false:\n", depth * 4, "");
+        TEST_ASSERT_GREATER_THAN(0, written);
+        used += (size_t)written;
+        TEST_ASSERT_LESS_THAN(sizeof(source), used);
+    }
+    int written = snprintf(source + used, sizeof(source) - used,
+                           "%*sbark(1)\n", 33 * 4, "");
+    TEST_ASSERT_GREATER_THAN(0, written);
+
+    TestCompileResult r = compile_source(source);
+    TEST_ASSERT_FALSE(r.had_error);
+}
+
 /* ========== Phase 6 Plan 01: F-string compilation tests ========== */
 
 void test_compile_fstring_simple(void) {
@@ -987,21 +1017,21 @@ void test_compile_fstring_empty(void) {
 }
 
 void test_compile_method_call(void) {
-    /* name.length() -> OP_GET_LOCAL + OP_LENGTH (specialized opcode) */
+    /* Method names are dispatched with their runtime receiver type. */
     TestCompileResult r = compile_source(
         "let name: str = \"hello\"\nname.length()\n"
     );
     TEST_ASSERT_FALSE(r.had_error);
 
-    /* Should contain OP_LENGTH (fast path replaces OP_INVOKE for .length()) */
-    bool has_length = false;
+    bool has_invoke = false;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_LENGTH) {
-            has_length = true;
+        if (r.chunk->code[i] == OP_INVOKE) {
+            TEST_ASSERT_EQUAL_UINT8(0, r.chunk->code[i + 2]);
+            has_invoke = true;
             break;
         }
     }
-    TEST_ASSERT_TRUE(has_length);
+    TEST_ASSERT_TRUE(has_invoke);
 }
 
 void test_compile_method_call_with_arg(void) {
@@ -1093,6 +1123,7 @@ void test_compile_array_literal(void) {
     for (int i = 0; i < r.chunk->count; i++) {
         if (r.chunk->code[i] == OP_ARRAY_NEW) {
             TEST_ASSERT_EQUAL_UINT8(3, r.chunk->code[i + 1]);  /* count = 3 */
+            TEST_ASSERT_EQUAL_UINT8(ELEM_INT, r.chunk->code[i + 2]);
             has_array_new = true;
             break;
         }
@@ -1116,18 +1147,19 @@ void test_compile_array_index(void) {
 }
 
 void test_compile_array_method(void) {
-    /* nums.push(3) -> OP_GET_LOCAL + constant 3 + OP_ARRAY_PUSH (specialized opcode) */
+    /* nums.push(3) uses normal receiver-aware method dispatch. */
     TestCompileResult r = compile_source("mut nums: [int] = [1, 2]\nnums.push(3)\n");
     TEST_ASSERT_FALSE(r.had_error);
 
-    bool has_array_push = false;
+    bool has_invoke = false;
     for (int i = 0; i < r.chunk->count; i++) {
-        if (r.chunk->code[i] == OP_ARRAY_PUSH) {
-            has_array_push = true;
+        if (r.chunk->code[i] == OP_INVOKE) {
+            TEST_ASSERT_EQUAL_UINT8(1, r.chunk->code[i + 2]);
+            has_invoke = true;
             break;
         }
     }
-    TEST_ASSERT_TRUE(has_array_push);
+    TEST_ASSERT_TRUE(has_invoke);
 }
 
 /* ========== Phase 6 Plan 02: Array checker validation tests ========== */
@@ -1265,6 +1297,9 @@ int main(void) {
 
     /* Task 1: Grouping */
     RUN_TEST(test_compile_grouping);
+    RUN_TEST(test_compile_nested_arithmetic_is_folded);
+    RUN_TEST(test_compile_power_is_folded);
+    RUN_TEST(test_compile_invalid_constant_operation_stays_runtime);
 
     /* Task 1: Source locations */
     RUN_TEST(test_compile_source_locations);
@@ -1326,6 +1361,7 @@ int main(void) {
 
     /* Phase 5 Task 2: Nested loops */
     RUN_TEST(test_compile_nested_loop_break);
+    RUN_TEST(test_compile_more_than_32_unlabeled_loops);
 
     /* Phase 5 Plan 02 Task 1: Function definition compilation */
     RUN_TEST(test_compile_fn_def_creates_obj_function);

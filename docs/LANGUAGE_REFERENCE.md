@@ -1,10 +1,10 @@
 # Pepper Language Reference
 
 Pepper is a statically typed, compiled language with Python-style indentation
-and a dog-themed keyword set. Source files use the `.poodle` extension. The
+and a compact keyword set. Source files use the `.poodle` extension. The
 compiler produces custom bytecode executed by a stack-based virtual machine.
 
-**Version covered:** 1.2
+**Version covered:** current development (Unreleased)
 
 ---
 
@@ -34,11 +34,15 @@ compiler produces custom bytecode executed by a stack-based virtual machine.
 ### 1.1 Comments
 
 A `#` character begins a line comment. Everything from `#` to the end of the
-line is ignored. There are no block comments.
+line is ignored. Block comments use `#| ... |#`, may span lines, and nest.
 
 ```poodle
 # This is a comment
 let x: int = 42  # inline comment
+
+#| This is a block comment.
+   #| Nested block comment. |#
+   Back in the outer comment. |#
 ```
 
 ### 1.2 Identifiers
@@ -76,11 +80,13 @@ needed.
 
 ### 1.5 Float Literals
 
-A float literal contains a decimal point followed by at least one digit:
+A float literal contains a decimal point, an exponent, or both:
 
 ```poodle
 let pi: float = 3.14159
 let e: float = 2.71828
+let large: float = 1e10
+let small: float = 2.5e-3
 ```
 
 `float` is a 64-bit IEEE 754 double.
@@ -188,7 +194,28 @@ breed Point:
 let p: Point = Point(x: 3, y: 4)
 ```
 
-### 2.4 Function Types
+### 2.4 Enum Types
+
+An `enum` declaration defines a distinct, named type whose members have
+nonnegative integer values:
+
+```poodle
+enum Status:
+    Pending              # 0
+    Running = 4
+    Done                 # 5
+
+let current: Status = Status.Done
+```
+
+Implicit values start at `0` and continue from the preceding member; explicit
+values must be decimal integer literals. Member names and values must both be
+unique, and an enum may contain at most 255 members. An enum is distinct from
+`int` and from every other enum, supports same-enum comparisons, and is hashable,
+so enum values can be dict keys and set elements. Top-level enum declarations
+and member references may be used before the declaration appears in the file.
+
+### 2.5 Function Types
 
 First-class function values carry a type annotation of the form
 `fn(T1, T2): R` (or `fn(T1): R` for one parameter, `fn(): R` for zero). Use
@@ -199,7 +226,7 @@ fn apply(f: fn(int): int, n: int): int:
     fetch f(n)
 ```
 
-### 2.5 The `void` Type
+### 2.6 The `void` Type
 
 Functions without an explicit return type implicitly return `void`. You
 cannot assign or compare `void` values.
@@ -236,9 +263,9 @@ let items: [int] = [1, 2, 3]
 mut mapping: dict[str, int] = {}
 ```
 
-In the REPL and in some script contexts, type annotations may be omitted
-when the type can be inferred from the initializer. Explicit annotations are
-recommended for clarity.
+In scripts and the REPL, a binding's type can be inferred from its initializer.
+An explicit annotation is required when there is not enough context, such as an
+empty array literal. Function parameters still require annotations.
 
 ### 3.4 Tuple Destructuring
 
@@ -257,6 +284,7 @@ let (a, b) = (10, "hello")
 | Level         | Operators                     | Associativity |
 |---------------|-------------------------------|---------------|
 | Call / Index  | `()`, `[]`, `.`               | left          |
+| Power         | `**`                          | right         |
 | Unary         | `-` (negate), `not`, `~`      | right         |
 | Factor        | `*`, `/`, `%`                 | left          |
 | Term          | `+`, `-`                      | left          |
@@ -279,11 +307,17 @@ let diff: int   = 10 - 3     # 7
 let prod: int   = 10 * 3     # 30
 let quot: float = 10.0 / 3.0 # 3.333...
 let rem:  int   = 10 % 3     # 1
-let neg:  int   = 0 - 42     # -42 (Pepper has no unary minus literal)
+let neg:  int   = -42        # -42
+let power: int  = 2 ** 3 ** 2 # 512 (2 ** (3 ** 2))
 ```
 
 Division `/` between two `int` values performs integer division (truncates
 toward zero). Use `float` literals to get floating-point division.
+
+Exponentiation `**` is right-associative and binds tighter than unary operators,
+so `-2 ** 2` is `-(2 ** 2)`, or `-4`. `int ** int` returns `int` (a negative
+integer exponent is a runtime error); an expression with a `float` operand
+returns `float`.
 
 ### 4.3 String Concatenation
 
@@ -304,8 +338,9 @@ let eq:  bool = "hi" == "hi" # true
 let ne:  bool = 1 != 2       # true
 ```
 
-Strings support `==` and `!=`. Ordered comparisons (`<`, `>`, etc.) are
-defined for `int` and `float` only.
+Strings support all six comparison operators. Ordered comparisons are
+lexicographic by Unicode code point; for example, `"apple" < "banana"` and
+`"é" > "z"` are both `true`.
 
 ### 4.5 Logical Operators
 
@@ -402,15 +437,19 @@ target apply to the result:
 
 ```poodle
 let a: int  = x + 1 |> f        # f(x + 1)
-let ok: bool = (n |> double) == 10   # parenthesize: == is not part of the target
+let matches: bool = (n |> double) == 10   # parenthesize: == is not part of the target
 ```
 
 It composes with error handling — `snag` stays outermost, so a failure
 propagates out of the pipeline:
 
 ```poodle
+retrieve read_file_result from "io"
+retrieve trim, try_int from "str"
+
 fn read_count(path: str): result[int]:
-    fetch path |> read_file_result snag |> str.trim |> try_int snag
+    let raw: str = path |> read_file_result snag
+    fetch raw |> trim |> try_int
 ```
 
 Only `|` immediately followed by `>` forms the operator, so bitwise `|`
@@ -477,7 +516,8 @@ fn greet():
 
 ### 5.3 `sit` — Break
 
-`sit` exits the innermost `loop` immediately.
+Without a label, `sit` exits the innermost `loop` immediately. `sit name`
+targets an enclosing loop labeled `name` (see §6.6).
 
 ```poodle
 loop i in 0..100:
@@ -488,8 +528,8 @@ loop i in 0..100:
 
 ### 5.4 `stay` — Continue
 
-`stay` skips the rest of the current loop body and jumps to the next
-iteration.
+Without a label, `stay` skips the rest of the current loop body and jumps to
+the next iteration. `stay name` targets an enclosing labeled loop.
 
 ```poodle
 loop i in 0..10:
@@ -516,13 +556,15 @@ mut n: int = 10
 n += 5      # 15
 n *= 2      # 30
 n <<= 1     # 60
+n **= 2     # 3600
 
 mut msg: str = "hello"
 msg += ", world"
 ```
 
-The forms are `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
-They work on variables, array/dict elements (`arr[i] += 1`), and breed fields.
+The forms are `+=`, `-=`, `*=`, `**=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
+`>>=`. They work on variables, array/dict elements (`arr[i] += 1`), and breed
+fields.
 
 > Because `x op= e` expands to `x = x op e`, the target is evaluated twice. For
 > a plain variable this is invisible, but an index target with a side-effecting
@@ -570,8 +612,10 @@ else:
 
 ### 6.2 `loop` — Range Loop
 
-Iterates over `[start, end)` with a named variable. `start` and `end` may
-be any integer expressions.
+Iterates over a half-open range with a named variable. `start` and `end` may be
+any integer expressions. The optional `step` expression must be a nonzero
+`int`; a positive step continues while the variable is below `end`, and a
+negative step continues while it is above `end`. Omitting `step` uses `1`.
 
 ```poodle
 loop i in 0..10:
@@ -579,7 +623,17 @@ loop i in 0..10:
 
 loop i in 1..n + 1:
     bark(i)          # 1 through n
+
+loop i in 0..7 step 2:
+    bark(i)          # 0, 2, 4, 6
+
+loop i in 5..0 step -2:
+    bark(i)          # 5, 3, 1
 ```
+
+A literal zero step is a compile error; a computed step that evaluates to zero
+is a runtime error. A step whose sign points away from the end produces no
+iterations.
 
 ### 6.3 `loop while` — While Loop
 
@@ -604,7 +658,7 @@ loop while i * i <= n:
 
 ### 6.4 `loop` — For-Each Loop
 
-Iterates over the elements of an array, set, or string:
+Iterates over the elements of an array or set:
 
 ```poodle
 let primes: [int] = [2, 3, 5, 7, 11]
@@ -625,19 +679,20 @@ loop (name, score) in scores:
 
 ### 6.6 Nested Loops with `sit` and `stay`
 
-`sit` and `stay` affect the **innermost** `loop`. To break out of an outer
-loop, use a flag variable:
+Without an argument, `sit` and `stay` affect the **innermost** `loop`. A loop can
+instead be labeled by placing its label after `loop`; pass that label to `sit`
+or `stay` to target an enclosing loop directly:
 
 ```poodle
-mut done: bool = false
-loop i in 0..10:
+loop outer i in 0..10:
     loop j in 0..10:
         sniff i * 10 + j == 37:
-            done = true
-            sit          # breaks inner loop
-    sniff done:
-        sit              # breaks outer loop
+            sit outer
 ```
+
+Labels work on range, while, for-each, and destructuring loops, for example
+`loop retry while pending:` and `loop rows (key, value) in table:`. A labeled
+`stay rows` continues that enclosing loop.
 
 ---
 
@@ -813,9 +868,9 @@ let v: Vector2 = Vector2(x: 3, y: 4)
 
 ### 8.3 `trick` — Methods
 
-Methods are declared with `trick` inside the breed body. The first implicit
-argument is always `paw` (the instance itself). Additional parameters are
-declared explicitly.
+Methods are declared with `trick` inside the breed body. An instance trick has
+an implicit `paw` (the instance itself); additional parameters are declared
+explicitly. Static tricks have no implicit instance (see §8.8).
 
 ```poodle
 breed Counter:
@@ -832,8 +887,8 @@ without a return type annotation returns `void`.
 
 ### 8.4 `paw` — Self Reference
 
-Inside any `trick`, `paw` refers to the current instance. Field access and
-mutation use `paw.fieldname`:
+Inside an instance `trick`, `paw` refers to the current instance. Field access
+and mutation use `paw.fieldname`; `paw` is unavailable in a static trick:
 
 ```poodle
 trick double_value():
@@ -866,9 +921,9 @@ A child breed method that replaces a parent method must be marked
 exists is a type error.
 
 ```poodle
-breed Dog extends Animal:
+breed Employee extends Person:
     override trick speak(): str:
-        fetch "Woof!"
+        fetch "Ready."
 ```
 
 ### 8.7 `super` — Parent Method Calls
@@ -882,6 +937,24 @@ breed Derived extends Base:
     override trick describe(): str:
         fetch super.describe() + "-derived"
 ```
+
+### 8.8 Static Tricks
+
+`static trick` declares a breed-level method, called as `BreedName.method()`
+rather than through an instance. Static tricks are inherited, have no `paw`,
+and may have parameters and defaults like other tricks.
+
+```poodle
+breed Animal:
+    static trick kingdom(): str:
+        fetch "animal"
+
+bark(Animal.kingdom())
+```
+
+A static override is written `override static trick`. It must override a static
+parent trick with the same signature; `super.method()` calls the parent static
+implementation. Instance tricks likewise cannot override static tricks.
 
 ---
 
@@ -1021,18 +1094,30 @@ numbers[0] = 99    # only allowed if numbers is declared with mut
 | Method                         | Description                                          |
 |--------------------------------|------------------------------------------------------|
 | `arr.length(): int`            | Number of elements                                   |
-| `arr.push(val)`                | Append `val` to the end                              |
+| `arr.push(val): [T]`           | Append `val`; return the same array                  |
 | `arr.pop(): T`                 | Remove and return the last element                   |
-| `arr.contains(val): bool`      | True if `val` is in the array                        |
+| `arr.sort(): [T]`              | Sort in place ascending; return the array            |
+| `arr.sort_desc(): [T]`         | Sort in place descending; return the array           |
+| `arr.reverse(): [T]`           | Reverse in place; return the array                   |
+| `arr.clear(): [T]`             | Remove all elements; return the array                |
+| `arr.insert(index, val): [T]`  | Insert at `index`; return the array                  |
+| `arr.remove_at(index): T`      | Remove and return the element at `index`             |
+| `arr.extend(other): [T]`       | Append another `[T]`; return the array               |
 | `arr.join(sep: str): str`      | Concatenate elements as strings with separator       |
-| `arr.slice(start, end): [T]`   | Sub-array from `start` (inclusive) to `end` (exclusive) |
-| `arr.split(sep: str): [str]`   | Split a `str` by `sep` (method on `str` only)        |
+| `arr.sum(): int\|float`        | Sum a numeric array                                  |
+| `arr.min()` / `arr.max(): T`   | Smallest/largest element of a non-empty array        |
+| `arr.index_of(val): int`       | First matching index, or `-1`                        |
+| `arr.count(val): int`          | Number of matching elements                          |
+| `arr.unique(): [T]`            | New array with duplicates removed                    |
+| `arr.enumerate(): [(int, T)]`  | New array of `(index, value)` tuples                 |
+| `arr.elements(): [T]`          | Return the array itself                              |
 
 ```poodle
 mut nums: [int] = [3, 1, 2]
 nums.push(4)
 bark(nums.length())          # 4
-bark(nums.contains(2))       # true
+nums.insert(1, 9)
+bark(nums.remove_at(2))      # 1
 
 let words: [str] = ["the", "quick", "fox"]
 bark(words.join(", "))       # the, quick, fox
@@ -1180,6 +1265,7 @@ Strings have built-in methods callable with `.`:
 | `s.contains(sub: str): bool`    | True if `sub` is a substring               |
 | `s.slice(start, end): str`      | Sub-string `[start, end)`                  |
 | `s.split(sep: str): [str]`      | Split by separator; `""` splits into chars |
+| `s.chars(): [str]`              | Array of one-code-point strings            |
 
 ```poodle
 let s: str = "hello world"
@@ -1189,6 +1275,7 @@ bark(s.slice(0, 5))           # hello
 let parts: [str] = s.split(" ")
 bark(parts[0])                # hello
 bark(parts[1])                # world
+bark("hé".chars())            # ["h", "é"]
 ```
 
 ---
@@ -1388,7 +1475,7 @@ prefix:
 
 ### 14.2 Persistent State
 
-Variables, functions, and breeds defined in one input persist to all
+Variables, functions, breeds, and enums defined in one input persist to all
 subsequent inputs in the same session:
 
 ```
@@ -1425,9 +1512,16 @@ session:
 => 4.0
 ```
 
-### 14.6 Exiting
+### 14.6 Continuation Input
 
-Press `Ctrl-D` (EOF) or `Ctrl-C` to exit the REPL.
+The `...>` prompt appears after a block-opening colon, an unclosed `(`, `[`, or
+`{`, an open triple-quoted string, or an open `#| ... |#` block comment. The
+scan ignores delimiters and colons inside strings and comments. Enter an empty
+line to finish a colon-opened block once all other structures are balanced.
+
+### 14.7 Exiting
+
+Press `Ctrl-D` (EOF) or `Ctrl-C` to exit the REPL. It prints `Goodbye!` on exit.
 
 ---
 
@@ -1470,7 +1564,7 @@ failure, and the type checker forces the caller to handle it.
 
 | Type | Success / present | Failure / absent |
 |---|---|---|
-| `result[T]` | `good(value: T)` | `bad(message: str)` |
+| `result[T]` | `ok(value: T)` | `err(message: str)` |
 | `maybe[T]`  | `something(value: T)` | `nothing` |
 
 The error payload of a `result[T]` is always a `str`. `result` and `maybe` are
@@ -1479,45 +1573,48 @@ annotation position, so they stay usable as ordinary identifiers everywhere else
 (`mut result: [int] = []` is still valid).
 
 ```poodle
-let r: result[int] = good(42)
-let e: result[int] = bad("number expected")
+let r: result[int] = ok(42)
+let e: result[int] = err("number expected")
 let s: maybe[str]  = something("hi")
 let n: maybe[str]  = nothing          # the surrounding maybe[T] supplies T
 ```
 
-`good`/`something` infer `T` from the declared type or from their argument;
-`bad`/`nothing` need a surrounding `result[T]`/`maybe[T]` (a `let` annotation, a
+`ok`/`something` infer `T` from the declared type or from their argument;
+`err`/`nothing` need a surrounding `result[T]`/`maybe[T]` (a `let` annotation, a
 function return type, or a `fetch`) because their payload alone cannot determine
 `T`.
 
 ### 16.2 Destructuring with `dig`
 
-A `dig` over a `result[T]` must provide both a `bone good(binding)` and a
-`bone bad(binding)` arm; over a `maybe[T]`, both `bone something(binding)` and
+A `dig` over a `result[T]` must provide both a `bone ok(binding)` and a
+`bone err(binding)` arm; over a `maybe[T]`, both `bone something(binding)` and
 `bone nothing`. The binding takes the precise payload type (`T`, or `str` for
-`bad`). The `else` arm is still required.
+`err`). The `else` arm is still required.
 
 ```poodle
 dig divide(10, 2):
-    bone good(q):
+    bone ok(q):
         bark(f"quotient: {q}")
-    bone bad(err):
-        bark(f"ruh-roh: {err}")
+    bone err(message):
+        bark(f"error: {message}")
     else:
         bark("unreachable")
 ```
 
 ### 16.3 `snag` — propagate a failure
 
-`expr snag` unwraps a `good` result to its value, or — if the result is `bad` —
+`expr snag` unwraps an `ok` result to its value, or — if the result is `err` —
 returns it from the enclosing function immediately, exactly like an early
 `fetch`. It is a postfix operator at call precedence, and may appear **only**
 inside a function whose return type is `result[T]`.
 
 ```poodle
+retrieve read_file_result from "io"
+retrieve trim, try_float from "str"
+
 fn read_temp(path: str): result[float]:
-    let raw: str = io.read_file_result(path) snag   # propagate read failure
-    fetch str.try_float(str.trim(raw)) snag         # propagate parse failure
+    let raw: str = read_file_result(path) snag   # propagate read failure
+    fetch try_float(trim(raw))                   # return the parse result
 ```
 
 ### 16.4 `or else` — unwrap a `maybe` with a fallback
@@ -1527,7 +1624,7 @@ fn read_temp(path: str): result[float]:
 
 ```poodle
 let scores: dict[str, int] = {"ada": 10}
-let n: int = find(scores, "carol") or else 0       # 0 when absent
+let n: int = scores.find("carol") or else 0         # 0 when absent
 ```
 
 ### 16.5 Safe standard-library variants
@@ -1561,6 +1658,7 @@ complete, runnable walkthrough.
 | `stay`         | continue                 |
 | `fn`           | function                 |
 | `breed`        | class / struct           |
+| `enum`         | enum declaration         |
 | `trick`        | method                   |
 | `paw`          | self                     |
 | `extends`      | inherit from             |
@@ -1578,14 +1676,15 @@ complete, runnable walkthrough.
 | `and`          | logical and              |
 | `or`           | logical or (`or else` unwraps a `maybe`) |
 | `not`          | logical not              |
-| `good`         | `result` success constructor |
-| `bad`          | `result` failure constructor |
+| `ok`           | `result` success constructor |
+| `err`          | `result` failure constructor |
 | `something`    | `maybe` present constructor |
 | `nothing`      | `maybe` absent value     |
-| `snag`         | propagate a `bad` result |
+| `snag`         | propagate an `err` result |
 
 Contextual (not reserved — usable as identifiers): `result`, `maybe` (type
-names), `is`, `as`, `when` (in `dig`/`bone`).
+names), `is`, `as`, `when` (in `dig`/`bone`), and `while`, `step`, `static` in
+their loop or breed contexts.
 
 ---
 
@@ -1600,7 +1699,7 @@ type ::= "int" | "float" | "str" | "bool" | "matrix"
        | "fn" "(" [type ("," type)*] ")" ":" type  # function type
        | "result" "[" type "]"                 # result (success T, failure str)
        | "maybe" "[" type "]"                  # maybe (present T, or nothing)
-       | IDENTIFIER                             # breed name
+       | IDENTIFIER                             # breed or enum name
 ```
 
 ---

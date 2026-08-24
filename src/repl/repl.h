@@ -5,6 +5,10 @@
  * Initializes the full Pepper pipeline internally (intern table, VM, stdlib). */
 void run_repl(void);
 
+/* Return continuation flags for an input buffer: bit 1 means a structurally
+ * incomplete multi-line construct, bit 2 means a trailing block colon. */
+int repl_continuation_flags(const char* input);
+
 /* Web REPL API -- compiled only into the Emscripten/WASM build served by the
  * docs site; absent from native builds. The host page owns line editing and
  * drives the same persistent pipeline as run_repl(), one complete input at a

@@ -232,14 +232,13 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
         return INTERPRET_COMPILE_ERROR;
     }
 
-    /* Snapshot CheckerState counts before type-checking */
-    int symbols_count_snap   = s->checker_state.symbols.count;
-    int functions_count_snap = s->checker_state.functions.count;
-    int breeds_count_snap    = s->checker_state.breeds.count;
+    CheckerStateSnapshot checker_snapshot;
+    checker_state_snapshot_take(&s->checker_state, &checker_snapshot);
 
     /* Type-check with persistent checker state */
     CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
     if (cr.had_error) {
+        checker_state_snapshot_discard(&checker_snapshot);
         arena_destroy(&arena);
         return INTERPRET_COMPILE_ERROR;
     }
@@ -247,11 +246,16 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
     /* Snapshot CompilerGlobals count before compilation */
     int compiler_globals_count_snap = s->globals.count;
 
+    CompilerRegistrySnapshot registry_snapshot;
+    compiler_registry_snapshot_take(&registry_snapshot);
+
     /* Compile with persistent globals */
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
     arena_destroy(&arena);
 
     if (comp.had_error) {
+        checker_state_snapshot_restore(&s->checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
         return INTERPRET_COMPILE_ERROR;
     }
 
@@ -265,12 +269,12 @@ static InterpretResult repl_input(ReplSession* s, const char* source) {
 
     if (result == INTERPRET_OK) {
         globals_snapshot_discard(&snap);
+        checker_state_snapshot_discard(&checker_snapshot);
     } else {
         globals_snapshot_restore(&s->vm.globals, &snap);
         s->globals.count = compiler_globals_count_snap;
-        s->checker_state.symbols.count   = symbols_count_snap;
-        s->checker_state.functions.count = functions_count_snap;
-        s->checker_state.breeds.count    = breeds_count_snap;
+        checker_state_snapshot_restore(&s->checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
     }
 
     return result;
@@ -283,30 +287,39 @@ static InterpretResult repl_input_silent(ReplSession* s, const char* source) {
     ParseResult pr = parse(source, &arena);
     if (pr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
 
-    int symbols_count_snap   = s->checker_state.symbols.count;
-    int functions_count_snap = s->checker_state.functions.count;
-    int breeds_count_snap    = s->checker_state.breeds.count;
+    CheckerStateSnapshot checker_snapshot;
+    checker_state_snapshot_take(&s->checker_state, &checker_snapshot);
 
     CheckResult cr = check_repl(pr.program, source, &arena, &s->checker_state);
-    if (cr.had_error) { arena_destroy(&arena); return INTERPRET_COMPILE_ERROR; }
+    if (cr.had_error) {
+        checker_state_snapshot_discard(&checker_snapshot);
+        arena_destroy(&arena);
+        return INTERPRET_COMPILE_ERROR;
+    }
 
     int compiler_globals_count_snap = s->globals.count;
 
+    CompilerRegistrySnapshot registry_snapshot;
+    compiler_registry_snapshot_take(&registry_snapshot);
     CompileResult comp = compile_repl_persistent(pr.program, source, &s->globals);
     arena_destroy(&arena);
-    if (comp.had_error) { return INTERPRET_COMPILE_ERROR; }
+    if (comp.had_error) {
+        checker_state_snapshot_restore(&s->checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
+        return INTERPRET_COMPILE_ERROR;
+    }
 
     GlobalsSnapshot snap = globals_snapshot_take(&s->vm.globals);
     InterpretResult result = vm_interpret(&s->vm, comp.function, source, "<repl>");
 
     if (result == INTERPRET_OK) {
         globals_snapshot_discard(&snap);
+        checker_state_snapshot_discard(&checker_snapshot);
     } else {
         globals_snapshot_restore(&s->vm.globals, &snap);
         s->globals.count = compiler_globals_count_snap;
-        s->checker_state.symbols.count   = symbols_count_snap;
-        s->checker_state.functions.count = functions_count_snap;
-        s->checker_state.breeds.count    = breeds_count_snap;
+        checker_state_snapshot_restore(&s->checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
     }
 
     return result;
@@ -364,13 +377,13 @@ void test_bark_float(void) {
     TEST_ASSERT_EQUAL_STRING("3.14\n", captured_output);
 }
 
-void test_bark_bool_good(void) {
+void test_bark_bool_ok(void) {
     InterpretResult r = run_program("bark(true)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("true\n", captured_output);
 }
 
-void test_bark_bool_bad(void) {
+void test_bark_bool_err(void) {
     InterpretResult r = run_program("bark(false)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
     TEST_ASSERT_EQUAL_STRING("false\n", captured_output);
@@ -2908,13 +2921,13 @@ void test_repl_recovery_sequence_multiple_errors(void) {
 
 /* ========== Error handling: result[T] / maybe[T] ========== */
 
-void test_eh_result_good_dig(void) {
+void test_eh_result_ok_dig(void) {
     InterpretResult r = run_program(
-        "let res: result[int] = good(42)\n"
+        "let res: result[int] = ok(42)\n"
         "dig res:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"ok {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -2922,13 +2935,13 @@ void test_eh_result_good_dig(void) {
     TEST_ASSERT_EQUAL_STRING("ok 42\n", captured_output);
 }
 
-void test_eh_result_bad_dig(void) {
+void test_eh_result_err_dig(void) {
     InterpretResult r = run_program(
-        "let res: result[int] = bad(\"boom\")\n"
+        "let res: result[int] = err(\"boom\")\n"
         "dig res:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"ok {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -2936,19 +2949,19 @@ void test_eh_result_bad_dig(void) {
     TEST_ASSERT_EQUAL_STRING("err boom\n", captured_output);
 }
 
-void test_eh_snag_propagates_bad(void) {
+void test_eh_snag_propagates_err(void) {
     InterpretResult r = run_program(
         "fn parse_pos(x: int): result[int]:\n"
         "    sniff x < 0:\n"
-        "        fetch bad(\"negative\")\n"
-        "    fetch good(x)\n"
+        "        fetch err(\"negative\")\n"
+        "    fetch ok(x)\n"
         "fn dbl(x: int): result[int]:\n"
         "    let v: int = parse_pos(x) snag\n"
-        "    fetch good(v * 2)\n"
+        "    fetch ok(v * 2)\n"
         "dig dbl(-3):\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"ok {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -2956,19 +2969,19 @@ void test_eh_snag_propagates_bad(void) {
     TEST_ASSERT_EQUAL_STRING("err negative\n", captured_output);
 }
 
-void test_eh_snag_passes_good(void) {
+void test_eh_snag_passes_ok(void) {
     InterpretResult r = run_program(
         "fn parse_pos(x: int): result[int]:\n"
         "    sniff x < 0:\n"
-        "        fetch bad(\"negative\")\n"
-        "    fetch good(x)\n"
+        "        fetch err(\"negative\")\n"
+        "    fetch ok(x)\n"
         "fn dbl(x: int): result[int]:\n"
         "    let v: int = parse_pos(x) snag\n"
-        "    fetch good(v * 2)\n"
+        "    fetch ok(v * 2)\n"
         "dig dbl(10):\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"ok {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3012,11 +3025,11 @@ void test_eh_try_int_snag_chain(void) {
         "fn add_strs(a: str, b: str): result[int]:\n"
         "    let x: int = try_int(a) snag\n"
         "    let y: int = try_int(b) snag\n"
-        "    fetch good(x + y)\n"
+        "    fetch ok(x + y)\n"
         "dig add_strs(\"10\", \"32\"):\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"sum {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3030,11 +3043,11 @@ void test_eh_try_int_invalid_propagates(void) {
         "fn add_strs(a: str, b: str): result[int]:\n"
         "    let x: int = try_int(a) snag\n"
         "    let y: int = try_int(b) snag\n"
-        "    fetch good(x + y)\n"
+        "    fetch ok(x + y)\n"
         "dig add_strs(\"10\", \"oops\"):\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(f\"sum {n}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(\"got error\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3044,17 +3057,17 @@ void test_eh_try_int_invalid_propagates(void) {
 
 void test_eh_nested_result(void) {
     InterpretResult r = run_program(
-        "let rr: result[result[int]] = good(good(5))\n"
+        "let rr: result[result[int]] = ok(ok(5))\n"
         "dig rr:\n"
-        "    bone good(inner):\n"
+        "    bone ok(inner):\n"
         "        dig inner:\n"
-        "            bone good(n):\n"
+        "            bone ok(n):\n"
         "                bark(f\"n {n}\")\n"
-        "            bone bad(m):\n"
+        "            bone err(m):\n"
         "                bark(m)\n"
         "            else:\n"
         "                bark(\"x\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(m)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3090,16 +3103,16 @@ void test_eh_result_identifier_compat(void) {
 }
 
 /* Type errors are caught at compile time. */
-void test_eh_good_wrong_type_rejected(void) {
-    InterpretResult r = run_program("let res: result[int] = good(\"str\")\n");
+void test_eh_ok_wrong_type_rejected(void) {
+    InterpretResult r = run_program("let res: result[int] = ok(\"str\")\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
 void test_eh_dig_result_missing_arm_rejected(void) {
     InterpretResult r = run_program(
-        "let res: result[int] = good(1)\n"
+        "let res: result[int] = ok(1)\n"
         "dig res:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3109,7 +3122,7 @@ void test_eh_dig_result_missing_arm_rejected(void) {
 void test_eh_snag_outside_result_fn_rejected(void) {
     InterpretResult r = run_program(
         "fn f(): int:\n"
-        "    let res: result[int] = good(1)\n"
+        "    let res: result[int] = ok(1)\n"
         "    fetch res snag\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
@@ -3139,9 +3152,9 @@ void test_eh_stdlib_result_correct_ok(void) {
         "retrieve try_int from \"str\"\n"
         "let res: result[int] = try_int(\"42\")\n"
         "dig res:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(m)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3149,15 +3162,15 @@ void test_eh_stdlib_result_correct_ok(void) {
     TEST_ASSERT_EQUAL_STRING("42\n", captured_output);
 }
 
-void test_eh_duplicate_good_arm_rejected(void) {
+void test_eh_duplicate_ok_arm_rejected(void) {
     InterpretResult r = run_program(
-        "let res: result[int] = good(1)\n"
+        "let res: result[int] = ok(1)\n"
         "dig res:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
-        "    bone good(m):\n"
+        "    bone ok(m):\n"
         "        bark(m)\n"
-        "    bone bad(e):\n"
+        "    bone err(e):\n"
         "        bark(e)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3231,11 +3244,11 @@ void test_pipe_with_snag(void) {
         "retrieve trim, try_int from \"str\"\n"
         "fn parse_doubled(s: str): result[int]:\n"
         "    let n: int = s |> trim |> try_int snag\n"
-        "    fetch good(n * 2)\n"
+        "    fetch ok(n * 2)\n"
         "dig parse_doubled(\"  21  \"):\n"
-        "    bone good(v):\n"
+        "    bone ok(v):\n"
         "        bark(f\"doubled {v}\")\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(f\"err {m}\")\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -3262,7 +3275,7 @@ void test_pipe_bitwise_or_preserved(void) {
 }
 
 /* A non-call/name on the right of |> is a parse (compile) error. */
-void test_pipe_bad_rhs_rejected(void) {
+void test_pipe_err_rhs_rejected(void) {
     InterpretResult r = run_program("bark(5 |> 3)\n");
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
@@ -3597,6 +3610,418 @@ void test_dict_items_type(void) {
     TEST_ASSERT_EQUAL_STRING("x=9\n", captured_output);
 }
 
+/* ========== Release feature coverage ========== */
+
+void test_nested_block_comments_execute(void) {
+    InterpretResult r = run_program(
+        "mut value: int = 1\n"
+        "value = value + 1 #| outer\n"
+        "#| nested |#\n"
+        "|# value = value + 1\n"
+        "sniff true:\n"
+        "    #| indented\n"
+        "    comment |# bark(value)\n"
+        "#| first |# #| second |#\n"
+        "    value = value + 1\n"
+        "bark(value)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("3\n4\n", captured_output);
+}
+
+void test_range_steps_and_descending_ranges(void) {
+    InterpretResult r = run_program(
+        "loop i in 0..7 step 2:\n"
+        "    bark(i)\n"
+        "loop i in 5..0 step -2:\n"
+        "    bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("0\n2\n4\n6\n5\n3\n1\n", captured_output);
+}
+
+void test_dynamic_zero_range_step_errors(void) {
+    InterpretResult r = run_program(
+        "let amount: int = 0\n"
+        "loop i in 0..3 step amount:\n"
+        "    bark(i)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+}
+
+void test_invalid_range_steps_are_rejected(void) {
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "loop i in 0..3 step 0:\n"
+        "    bark(i)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "loop i in 0..3 step 1.5:\n"
+        "    bark(i)\n"));
+}
+
+void test_stepped_range_boundaries_and_continue(void) {
+    InterpretResult r = run_program(
+        "mut total: int = 0\n"
+        "loop outer i in 0..7 step 2:\n"
+        "    sniff i == 2:\n"
+        "        stay outer\n"
+        "    total = total + i\n"
+        "loop i in 0..5 step -1:\n"
+        "    total = total + 100\n"
+        "loop i in 5..0 step 1:\n"
+        "    total = total + 100\n"
+        "bark(total)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("10\n", captured_output);
+}
+
+void test_labeled_break_and_destructured_continue(void) {
+    InterpretResult r = run_program(
+        "mut stopped: int = 0\n"
+        "loop outer i in 0..3:\n"
+        "    loop inner j in 0..3:\n"
+        "        stopped = stopped + 1\n"
+        "        sniff stopped == 2:\n"
+        "            sit outer\n"
+        "mut continued: int = 0\n"
+        "loop rows i in 0..3:\n"
+        "    loop pairs (a, b) in {1: 2, 3: 4}:\n"
+        "        continued = continued + 1\n"
+        "        stay rows\n"
+        "    continued = continued + 100\n"
+        "bark(stopped)\n"
+        "bark(continued)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n3\n", captured_output);
+}
+
+void test_string_ordering_all_operators(void) {
+    InterpretResult r = run_program(
+        "bark(\"apple\" < \"banana\")\n"
+        "bark(\"banana\" > \"apple\")\n"
+        "bark(\"same\" <= \"same\")\n"
+        "bark(\"same\" >= \"same\")\n"
+        "bark(\"é\" > \"z\")\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("true\ntrue\ntrue\ntrue\ntrue\n", captured_output);
+}
+
+void test_power_precedence_associativity_and_assignment(void) {
+    InterpretResult r = run_program(
+        "bark(-2 ** 2)\n"
+        "bark(2 ** 3 ** 2)\n"
+        "mut value: int = 3\n"
+        "value **= 3\n"
+        "bark(value)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("-4\n512\n27\n", captured_output);
+}
+
+void test_new_collection_methods_and_chars(void) {
+    InterpretResult r = run_program(
+        "mut values: [int] = [3, 1, 2]\n"
+        "values.sort_desc()\n"
+        "bark(values)\n"
+        "values.insert(1, 9)\n"
+        "bark(values.remove_at(2))\n"
+        "values.extend([7, 8])\n"
+        "bark(values)\n"
+        "values.extend(values)\n"
+        "bark(values)\n"
+        "values.clear()\n"
+        "bark(values)\n"
+        "bark(\"hé\".chars())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING(
+        "[3, 2, 1]\n2\n[3, 9, 1, 7, 8]\n"
+        "[3, 9, 1, 7, 8, 3, 9, 1, 7, 8]\n[]\n[\"h\", \"é\"]\n",
+        captured_output);
+}
+
+void test_empty_float_array_sum_keeps_float_type(void) {
+    InterpretResult r = run_program(
+        "let values: [float] = []\n"
+        "bark(values.sum() + 1.5)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1.5\n", captured_output);
+}
+
+void test_array_clear_preserves_external_and_duplicate_aliases(void) {
+    InterpretResult r = run_program(
+        "breed Box:\n"
+        "    value: int\n"
+        "let box: Box = Box(value: 7)\n"
+        "let replacement: Box = Box(value: 9)\n"
+        "mut boxes: [Box] = [box, box]\n"
+        "boxes[0] = replacement\n"
+        "bark(box.value)\n"
+        "boxes.clear()\n"
+        "bark(box.value)\n"
+        "bark(replacement.value)\n"
+        "bark(boxes.length())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("7\n7\n9\n0\n", captured_output);
+}
+
+void test_new_array_method_bounds_and_types(void) {
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, run_program(
+        "mut values: [int] = [1]\n"
+        "values.insert(-1, 2)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, run_program(
+        "mut values: [int] = [1]\n"
+        "values.insert(2, 2)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, run_program(
+        "mut values: [int] = []\n"
+        "values.remove_at(0)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "mut values: [int] = [1]\n"
+        "let words: [str] = [\"two\"]\n"
+        "values.extend(words)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Box:\n"
+        "    value: int\n"
+        "mut boxes: [Box] = [Box(value: 1)]\n"
+        "boxes.sort_desc()\n"));
+}
+
+void test_breed_methods_named_like_collection_methods_dispatch_normally(void) {
+    InterpretResult r = run_program(
+        "breed Counter:\n"
+        "    trick length(): int:\n"
+        "        fetch 42\n"
+        "    trick push(value: int): int:\n"
+        "        fetch value + 1\n"
+        "let counter: Counter = Counter()\n"
+        "bark(counter.length())\n"
+        "bark(counter.push(8))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("42\n9\n", captured_output);
+}
+
+void test_enum_forward_reference_and_explicit_values(void) {
+    InterpretResult r = run_program(
+        "bark(Status.Done)\n"
+        "enum Status:\n"
+        "    Pending\n"
+        "    Running = 4\n"
+        "    Done\n"
+        "let current: Status = Status.Done\n"
+        "bark(current == Status.Done)\n"
+        "let labels: dict[Status, str] = {Status.Pending: \"pending\"}\n"
+        "let active: set[Status] = {Status.Running, Status.Done}\n"
+        "bark(labels[Status.Pending])\n"
+        "bark(active.has(Status.Done))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("5\ntrue\npending\ntrue\n", captured_output);
+}
+
+void test_enum_name_can_be_shadowed_by_runtime_binding(void) {
+    InterpretResult r = run_program(
+        "enum Status:\n"
+        "    First = 1\n"
+        "    Second = 2\n"
+        "breed Box:\n"
+        "    First: Status\n"
+        "fn read(Status: Box): Status:\n"
+        "    fetch Status.First\n"
+        "bark(read(Box(First: Status.Second)))\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("2\n", captured_output);
+}
+
+void test_enum_rejects_plain_int_assignment(void) {
+    InterpretResult r = run_program(
+        "enum Status:\n"
+        "    Pending\n"
+        "let current: Status = 0\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
+}
+
+void test_enum_invalid_declarations_and_uses_are_rejected(void) {
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "enum Status:\n"
+        "    Ready\n"
+        "    Ready\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "enum Status:\n"
+        "    Ready = 3\n"
+        "    Done = 3\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "enum Status:\n"
+        "    Ready\n"
+        "bark(Status.Missing)\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "enum Left:\n"
+        "    Value\n"
+        "enum Right:\n"
+        "    Value\n"
+        "let wrong: Left = Right.Value\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "enum Limit:\n"
+        "    Last = 2147483647\n"
+        "    Overflow\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Shared:\n"
+        "    value: int\n"
+        "enum Shared:\n"
+        "    Value\n"));
+}
+
+void test_static_super_and_lexical_instance_super(void) {
+    InterpretResult r = run_program(
+        "breed Base:\n"
+        "    static trick score(value: int = 2): int:\n"
+        "        fetch value + 1\n"
+        "    trick depth(): int:\n"
+        "        fetch 1\n"
+        "breed Middle extends Base:\n"
+        "    override static trick score(value: int = 2): int:\n"
+        "        fetch super.score() + 10\n"
+        "    override trick depth(): int:\n"
+        "        fetch super.depth() + 1\n"
+        "breed Leaf extends Middle:\n"
+        "    trick leaf_only(): int:\n"
+        "        fetch 0\n"
+        "bark(Leaf.score())\n"
+        "let leaf: Leaf = Leaf()\n"
+        "bark(leaf.depth())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("13\n2\n", captured_output);
+}
+
+void test_static_trick_misuse_is_rejected(void) {
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Base:\n"
+        "    static trick value(): int:\n"
+        "        fetch 1\n"
+        "let base: Base = Base()\n"
+        "bark(base.value())\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Base:\n"
+        "    trick value(): int:\n"
+        "        fetch 1\n"
+        "bark(Base.value())\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Base:\n"
+        "    static trick value(): int:\n"
+        "        fetch paw.value\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Base:\n"
+        "    trick value(): int:\n"
+        "        fetch 1\n"
+        "breed Child extends Base:\n"
+        "    override static trick value(): int:\n"
+        "        fetch super.value()\n"));
+}
+
+void test_duplicate_trick_names_are_rejected(void) {
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Counter:\n"
+        "    trick value(): int:\n"
+        "        fetch 1\n"
+        "    trick value(): int:\n"
+        "        fetch 2\n"));
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, run_program(
+        "breed Counter:\n"
+        "    static trick value(): int:\n"
+        "        fetch 1\n"
+        "    trick value(): int:\n"
+        "        fetch 2\n"));
+}
+
+void test_method_defaults_resolve_by_receiver_breed(void) {
+    InterpretResult r = run_program(
+        "breed Left:\n"
+        "    trick value(number: int = 1): int:\n"
+        "        fetch number\n"
+        "breed Right:\n"
+        "    trick value(number: int = 9): int:\n"
+        "        fetch number\n"
+        "let left: Left = Left()\n"
+        "let right: Right = Right()\n"
+        "bark(left.value())\n"
+        "bark(right.value())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("1\n9\n", captured_output);
+}
+
+void test_repl_enum_storage_survives_source_free(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    const char* text = "enum State:\n    Ready = 7\n";
+    size_t len = strlen(text);
+    char* owned = malloc(len + 1);
+    memcpy(owned, text, len + 1);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, repl_input_silent(&s, owned));
+    free(owned);
+
+    char* churn = malloc(len + 1);
+    memset(churn, 'x', len);
+    churn[len] = '\0';
+    free(churn);
+
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, repl_input(&s, "bark(State.Ready)\n"));
+    TEST_ASSERT_EQUAL_STRING("7\n", captured_output);
+    repl_session_free(&s);
+}
+
+void test_repl_runtime_error_rolls_back_enum(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR,
+        repl_input_silent(&s,
+            "enum Ghost:\n"
+            "    Present\n"
+            "bark(1 / 0)\n"));
+    TEST_ASSERT_TRUE(repl_input_has_type_error(
+        &s, "let value: Ghost = Ghost.Present\n"));
+    repl_session_free(&s);
+}
+
+void test_repl_defaults_and_fields_survive_source_free(void) {
+    ReplSession s;
+    repl_session_init(&s);
+
+    const char* text =
+        "fn defaulted(value: int = 4): int:\n"
+        "    fetch value\n"
+        "breed Saved:\n"
+        "    value: int\n"
+        "    trick total(extra: int = 3): int:\n"
+        "        fetch paw.value + extra\n";
+    size_t len = strlen(text);
+    char* owned = malloc(len + 1);
+    memcpy(owned, text, len + 1);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, repl_input_silent(&s, owned));
+    free(owned);
+
+    char* churn = malloc(len + 1);
+    memset(churn, 'z', len);
+    churn[len] = '\0';
+    free(churn);
+
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, repl_input(&s,
+        "let saved: Saved = Saved(value: 5)\n"
+        "bark(defaulted())\n"
+        "bark(saved.total())\n"));
+    TEST_ASSERT_EQUAL_STRING("4\n8\n", captured_output);
+    repl_session_free(&s);
+}
+
+void test_repl_runtime_error_rolls_back_fn_and_breed(void) {
+    ReplSession s;
+    repl_session_init(&s);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR,
+        repl_input_silent(&s,
+            "fn ghost(): int:\n"
+            "    fetch 1\n"
+            "breed Phantom:\n"
+            "    trick value(): int:\n"
+            "        fetch 2\n"
+            "bark(1 / 0)\n"));
+    TEST_ASSERT_TRUE(repl_input_has_type_error(&s, "bark(ghost())\n"));
+    TEST_ASSERT_TRUE(repl_input_has_type_error(
+        &s, "let phantom: Phantom = Phantom()\n"));
+    repl_session_free(&s);
+}
+
 /* ========== Unity main ========== */
 
 int main(void) {
@@ -3609,8 +4034,8 @@ int main(void) {
     /* PRIM-02: all primitive types */
     RUN_TEST(test_bark_int);
     RUN_TEST(test_bark_float);
-    RUN_TEST(test_bark_bool_good);
-    RUN_TEST(test_bark_bool_bad);
+    RUN_TEST(test_bark_bool_ok);
+    RUN_TEST(test_bark_bool_err);
     RUN_TEST(test_bark_string);
 
     /* PRIM-03: arithmetic */
@@ -3639,6 +4064,7 @@ int main(void) {
 
     /* PRIM-06: comments */
     RUN_TEST(test_comment_ignored);
+    RUN_TEST(test_nested_block_comments_execute);
 
     /* DX-03: runtime errors */
     RUN_TEST(test_division_by_zero);
@@ -3877,10 +4303,10 @@ int main(void) {
     RUN_TEST(test_repl_recovery_sequence_multiple_errors);
 
     /* Error handling: result[T] / maybe[T] */
-    RUN_TEST(test_eh_result_good_dig);
-    RUN_TEST(test_eh_result_bad_dig);
-    RUN_TEST(test_eh_snag_propagates_bad);
-    RUN_TEST(test_eh_snag_passes_good);
+    RUN_TEST(test_eh_result_ok_dig);
+    RUN_TEST(test_eh_result_err_dig);
+    RUN_TEST(test_eh_snag_propagates_err);
+    RUN_TEST(test_eh_snag_passes_ok);
     RUN_TEST(test_eh_maybe_or_else_present);
     RUN_TEST(test_eh_maybe_or_else_absent);
     RUN_TEST(test_eh_maybe_dig_nothing);
@@ -3889,13 +4315,13 @@ int main(void) {
     RUN_TEST(test_eh_nested_result);
     RUN_TEST(test_eh_dict_find_maybe);
     RUN_TEST(test_eh_result_identifier_compat);
-    RUN_TEST(test_eh_good_wrong_type_rejected);
+    RUN_TEST(test_eh_ok_wrong_type_rejected);
     RUN_TEST(test_eh_dig_result_missing_arm_rejected);
     RUN_TEST(test_eh_snag_outside_result_fn_rejected);
     RUN_TEST(test_eh_stdlib_result_type_enforced);
     RUN_TEST(test_eh_stdlib_plain_type_enforced);
     RUN_TEST(test_eh_stdlib_result_correct_ok);
-    RUN_TEST(test_eh_duplicate_good_arm_rejected);
+    RUN_TEST(test_eh_duplicate_ok_arm_rejected);
     RUN_TEST(test_eh_duplicate_nothing_arm_rejected);
 
     /* Pipe operator |> */
@@ -3907,7 +4333,7 @@ int main(void) {
     RUN_TEST(test_pipe_with_snag);
     RUN_TEST(test_pipe_named_arg_alignment);
     RUN_TEST(test_pipe_bitwise_or_preserved);
-    RUN_TEST(test_pipe_bad_rhs_rejected);
+    RUN_TEST(test_pipe_err_rhs_rejected);
 
     /* Math module additions */
     RUN_TEST(test_math_gcd_lcm);
@@ -3959,6 +4385,32 @@ int main(void) {
     RUN_TEST(test_dict_items_count);
     RUN_TEST(test_dict_items_empty);
     RUN_TEST(test_dict_items_type);
+
+    /* v1.3 release features and regressions */
+    RUN_TEST(test_range_steps_and_descending_ranges);
+    RUN_TEST(test_dynamic_zero_range_step_errors);
+    RUN_TEST(test_invalid_range_steps_are_rejected);
+    RUN_TEST(test_stepped_range_boundaries_and_continue);
+    RUN_TEST(test_labeled_break_and_destructured_continue);
+    RUN_TEST(test_string_ordering_all_operators);
+    RUN_TEST(test_power_precedence_associativity_and_assignment);
+    RUN_TEST(test_new_collection_methods_and_chars);
+    RUN_TEST(test_empty_float_array_sum_keeps_float_type);
+    RUN_TEST(test_array_clear_preserves_external_and_duplicate_aliases);
+    RUN_TEST(test_new_array_method_bounds_and_types);
+    RUN_TEST(test_breed_methods_named_like_collection_methods_dispatch_normally);
+    RUN_TEST(test_enum_forward_reference_and_explicit_values);
+    RUN_TEST(test_enum_name_can_be_shadowed_by_runtime_binding);
+    RUN_TEST(test_enum_rejects_plain_int_assignment);
+    RUN_TEST(test_enum_invalid_declarations_and_uses_are_rejected);
+    RUN_TEST(test_static_super_and_lexical_instance_super);
+    RUN_TEST(test_static_trick_misuse_is_rejected);
+    RUN_TEST(test_duplicate_trick_names_are_rejected);
+    RUN_TEST(test_method_defaults_resolve_by_receiver_breed);
+    RUN_TEST(test_repl_enum_storage_survives_source_free);
+    RUN_TEST(test_repl_runtime_error_rolls_back_enum);
+    RUN_TEST(test_repl_defaults_and_fields_survive_source_free);
+    RUN_TEST(test_repl_runtime_error_rolls_back_fn_and_breed);
 
     return UNITY_END();
 }

@@ -100,6 +100,13 @@ void test_keyword_breed(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
+void test_keyword_enum(void) {
+    Lexer l; init_lexer(&l, "enum");
+    expect_token(&l, TOKEN_ENUM);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
 void test_keyword_fn(void) {
     Lexer l; init_lexer(&l, "fn");
     expect_token(&l, TOKEN_FN);
@@ -189,16 +196,24 @@ void test_in_vs_int(void) {
 
 /* ---------- Error-handling keyword tests ---------- */
 
-void test_keyword_good(void) {
-    Lexer l; init_lexer(&l, "good");
-    expect_token(&l, TOKEN_GOOD);
+void test_keyword_ok(void) {
+    Lexer l; init_lexer(&l, "ok");
+    expect_token(&l, TOKEN_OK);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
 }
 
-void test_keyword_bad(void) {
-    Lexer l; init_lexer(&l, "bad");
-    expect_token(&l, TOKEN_BAD);
+void test_keyword_err(void) {
+    Lexer l; init_lexer(&l, "err");
+    expect_token(&l, TOKEN_ERR);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_legacy_result_names_are_identifiers(void) {
+    Lexer l; init_lexer(&l, "good bad");
+    expect_token(&l, TOKEN_IDENTIFIER);
+    expect_token(&l, TOKEN_IDENTIFIER);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
 }
@@ -225,9 +240,10 @@ void test_keyword_snag(void) {
 }
 
 /* Disambiguation: new keywords must not shadow existing ones sharing a prefix. */
-void test_bad_vs_bark(void) {
-    Lexer l; init_lexer(&l, "bad bark");
-    expect_token(&l, TOKEN_BAD);
+void test_err_vs_bark(void) {
+    Lexer l; init_lexer(&l, "err err bark");
+    expect_token(&l, TOKEN_ERR);
+    expect_token(&l, TOKEN_ERR);
     expect_token(&l, TOKEN_BARK);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
@@ -260,9 +276,10 @@ void test_result_maybe_are_identifiers(void) {
     expect_token(&l, TOKEN_EOF);
 }
 
-/* Keyword prefixes are still identifiers (e.g. "goodness", "badge"). */
-void test_keyword_prefix_goodness(void) {
-    Lexer l; init_lexer(&l, "goodness badge nothings");
+/* Keyword prefixes are still identifiers (e.g. "okay", "errors"). */
+void test_keyword_prefix_okay(void) {
+    Lexer l; init_lexer(&l, "okay error nothings orca");
+    expect_token(&l, TOKEN_IDENTIFIER);
     expect_token(&l, TOKEN_IDENTIFIER);
     expect_token(&l, TOKEN_IDENTIFIER);
     expect_token(&l, TOKEN_IDENTIFIER);
@@ -312,6 +329,16 @@ void test_operators_single_char(void) {
     expect_token(&l, TOKEN_STAR);
     expect_token(&l, TOKEN_SLASH);
     expect_token(&l, TOKEN_PERCENT);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_power_operator_disambiguation(void) {
+    Lexer l; init_lexer(&l, "* *= ** **=");
+    expect_token(&l, TOKEN_STAR);
+    expect_token(&l, TOKEN_STAR_EQUAL);
+    expect_token(&l, TOKEN_POW);
+    expect_token(&l, TOKEN_POW_EQUAL);
     expect_token(&l, TOKEN_NEWLINE);
     expect_token(&l, TOKEN_EOF);
 }
@@ -447,6 +474,62 @@ void test_comment_at_eof(void) {
     /* Comment without trailing newline -- consumed during indentation processing.
      * (Updated for Plan 03 indentation.) */
     Lexer l; init_lexer(&l, "# comment at end");
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_block_comment_nested_inline(void) {
+    Lexer l; init_lexer(&l,
+        "bark #| outer #| nested |# done |#\nbark");
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_block_comment_multiline_preserves_newline(void) {
+    Lexer l; init_lexer(&l,
+        "bark #| first\nsecond #| nested |#\n|# bark");
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_block_comment_closing_line_keeps_indentation(void) {
+    Lexer l; init_lexer(&l,
+        "sniff true:\n"
+        "    #| first\n"
+        "    second |# bark\n"
+        "bark");
+    expect_token(&l, TOKEN_SNIFF);
+    expect_token(&l, TOKEN_TRUE);
+    expect_token(&l, TOKEN_COLON);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_INDENT);
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_DEDENT);
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_block_comment_newline_suppressed_in_group(void) {
+    Lexer l; init_lexer(&l, "bark(1 + #| note\n|# 2)");
+    expect_token(&l, TOKEN_BARK);
+    expect_token(&l, TOKEN_LEFT_PAREN);
+    expect_token(&l, TOKEN_INT_LITERAL);
+    expect_token(&l, TOKEN_PLUS);
+    expect_token(&l, TOKEN_INT_LITERAL);
+    expect_token(&l, TOKEN_RIGHT_PAREN);
+    expect_token(&l, TOKEN_NEWLINE);
+    expect_token(&l, TOKEN_EOF);
+}
+
+void test_block_comment_only_file(void) {
+    Lexer l; init_lexer(&l, "#| outer\n#| nested |#\n|#");
     expect_token(&l, TOKEN_EOF);
 }
 
@@ -601,6 +684,7 @@ int main(void) {
     RUN_TEST(test_keyword_true);
     RUN_TEST(test_keyword_false);
     RUN_TEST(test_keyword_breed);
+    RUN_TEST(test_keyword_enum);
     RUN_TEST(test_keyword_fn);
     RUN_TEST(test_keyword_let);
     RUN_TEST(test_keyword_mut);
@@ -617,16 +701,17 @@ int main(void) {
     RUN_TEST(test_in_vs_int);
 
     /* Error-handling keywords */
-    RUN_TEST(test_keyword_good);
-    RUN_TEST(test_keyword_bad);
+    RUN_TEST(test_keyword_ok);
+    RUN_TEST(test_keyword_err);
+    RUN_TEST(test_legacy_result_names_are_identifiers);
     RUN_TEST(test_keyword_something);
     RUN_TEST(test_keyword_nothing);
     RUN_TEST(test_keyword_snag);
-    RUN_TEST(test_bad_vs_bark);
+    RUN_TEST(test_err_vs_bark);
     RUN_TEST(test_snag_vs_sniff);
     RUN_TEST(test_not_vs_nothing);
     RUN_TEST(test_result_maybe_are_identifiers);
-    RUN_TEST(test_keyword_prefix_goodness);
+    RUN_TEST(test_keyword_prefix_okay);
 
     /* Identifiers */
     RUN_TEST(test_identifier_simple);
@@ -637,6 +722,7 @@ int main(void) {
 
     /* Single-char operators */
     RUN_TEST(test_operators_single_char);
+    RUN_TEST(test_power_operator_disambiguation);
     RUN_TEST(test_brackets_and_parens);
     RUN_TEST(test_punctuation);
 
@@ -657,6 +743,11 @@ int main(void) {
     RUN_TEST(test_comment_inline);
     RUN_TEST(test_comment_only_line);
     RUN_TEST(test_comment_at_eof);
+    RUN_TEST(test_block_comment_nested_inline);
+    RUN_TEST(test_block_comment_multiline_preserves_newline);
+    RUN_TEST(test_block_comment_closing_line_keeps_indentation);
+    RUN_TEST(test_block_comment_newline_suppressed_in_group);
+    RUN_TEST(test_block_comment_only_file);
 
     /* EOF */
     RUN_TEST(test_empty_source);

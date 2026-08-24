@@ -5,11 +5,21 @@ description: Writing and running Pepper code interactively.
 sidebar_position: 7
 ---
 
+import PepperRepl from "@site/src/components/PepperRepl";
+
 # REPL Guide
 
-The Pepper REPL (Read-Eval-Print Loop) lets you write and run Pepper code interactively, one input at a time. Everything that works in a `.poodle` script works identically in the REPL.
+The Pepper REPL (Read-Eval-Print Loop) runs Pepper code one input at a time. Script and REPL inputs use the same parser, type checker, compiler, and VM; the native and browser front ends differ only in how they collect input and what host environment they can access.
 
-## Starting the REPL
+## Try it live {#try-it-live}
+
+The full language pipeline is compiled to WebAssembly below. State persists across inputs for the lifetime of this page:
+
+<PepperRepl />
+
+The browser owns the terminal UI, history, and completion, then sends each complete input to the WebAssembly REPL. It is sandboxed: files, environment variables, command-line arguments, and stdin are not those of your native machine. Reloading resets the session, and a runaway loop can freeze the tab.
+
+## Starting the native REPL
 
 Run the `pepper` binary with no arguments:
 
@@ -19,10 +29,10 @@ Pepper REPL v0.1.0 -- Type expressions to evaluate, Ctrl+D to exit
 🐕 pepper>
 ```
 
-Exit at any time with **Ctrl+D** (EOF) or **Ctrl+C**. On exit the REPL prints:
+The native REPL owns the terminal and uses the host process's stdin, filesystem, arguments, and environment. Exit at any time with **Ctrl+D** (EOF) or **Ctrl+C**. On exit it prints:
 
 ```text
-Goodbye! Woof!
+Goodbye!
 ```
 
 ## Expression auto-display
@@ -43,13 +53,13 @@ When the only thing on a line is an expression, the REPL evaluates it and prints
 Calls to `bark()` print directly without the prefix, because bark returns void:
 
 ```text
-🐕 pepper> bark("woof")
-woof
+🐕 pepper> bark("hello")
+hello
 ```
 
 ## Persistent state
 
-Variables, functions, and breeds defined in one input remain available in every subsequent input of the session.
+Variables, functions, breeds, and enums defined in one input remain available in every subsequent input of the session.
 
 ### Variables
 
@@ -109,7 +119,7 @@ Define once; call from any later input — even calling functions defined in ear
 
 The REPL detects when more input is needed and shows a `...>` continuation prompt.
 
-**Trailing colon:** any line ending with `:` opens a block. Type the body, then press Enter on an empty line to execute:
+**Trailing code colon:** a final `:` outside a string or comment opens a block. Type the body, then press Enter on an empty line to execute:
 
 ```text
 🐕 pepper> fn fib(n: int): int:
@@ -121,7 +131,7 @@ The REPL detects when more input is needed and shows a `...>` continuation promp
 => 55
 ```
 
-**Unbalanced brackets** also continue collecting until they balance:
+**Structural continuation** keeps collecting while `()`, `[]`, or `{}` are unbalanced, a triple-quoted string is open, or a nested `#| ... |#` comment is unfinished:
 
 ```text
 🐕 pepper> let nums: [int] = [
@@ -131,6 +141,14 @@ The REPL detects when more input is needed and shows a `...>` continuation promp
 🐕 pepper> nums
 => [1, 2, 3, 4, 5]
 ```
+
+```text
+🐕 pepper> #| outer comment
+...>    #| nested |#
+...> |#
+```
+
+An empty line does not submit a block while one of those structures remains open. Unterminated regular and raw strings are submitted immediately so the lexer can report the error instead of trapping the prompt in continuation mode. Native and browser REPLs use the same string/comment-aware continuation scan.
 
 ## Type checking
 
@@ -155,7 +173,7 @@ A bad input — type error, parse error, or runtime error — does **not** end t
 ```text
 # compile-time error: input rejected before execution
 🐕 pepper> let x: int = 42
-🐕 pepper> let bad: int = "oops"
+🐕 pepper> let wrong: int = "oops"
 <repl>:1:17: error: type mismatch: expected int, got str
 🐕 pepper> x
 => 42
@@ -185,46 +203,47 @@ Variables defined in the same failed input are rolled back too, so the session i
 
 ## Tab completion and history
 
-- **Tab** completes keywords (`let`, `bark`, `sniff`, `breed`, …) and every variable/function/breed you've defined this session.
-- **↑ / ↓ arrows** recall previous inputs (up to 256 entries per session; not saved between sessions).
+- **Tab** completes keywords and every variable, function, breed, or enum defined in the session.
+- **↑ / ↓ arrows** recall previous inputs. Native macOS/Linux history is capped at 256 entries; browser history lasts until reload. Neither is saved between sessions.
+- Native Windows uses a basic line-input fallback and does not provide completion or arrow-key history.
 
 ## Worked session transcript
 
 A complete session covering variables, functions, a breed, cross-input usage, a type error, and recovery:
 
 ```text
-🐕 pepper> let greeting: str = "Woof"
+🐕 pepper> let greeting: str = "Hello"
 🐕 pepper> greeting
-=> Woof
+=> Hello
 
 🐕 pepper> fn shout(msg: str): str:
 ...>     fetch msg + "!"
 ...>
 🐕 pepper> shout(greeting)
-=> Woof!
+=> Hello!
 
-🐕 pepper> breed Dog:
+🐕 pepper> breed User:
 ...>     name: str
 ...>     age: int
 ...>     trick describe(): str:
 ...>         fetch f"{paw.name} is {paw.age} years old"
 ...>
-🐕 pepper> let d = Dog(name: "Biscuit", age: 3)
-🐕 pepper> d.describe()
-=> Biscuit is 3 years old
+🐕 pepper> let user = User(name: "Ada", age: 36)
+🐕 pepper> user.describe()
+=> Ada is 36 years old
 
-🐕 pepper> shout(d.describe())
-=> Biscuit is 3 years old!
+🐕 pepper> shout(user.describe())
+=> Ada is 36 years old!
 
 # --- Deliberate type error: rejected, state preserved ---
-🐕 pepper> let bad: int = "not an int"
+🐕 pepper> let wrong: int = "not an int"
 <repl>:1:17: error: type mismatch: expected int, got str
 
 # --- Previous definitions are still intact ---
-🐕 pepper> d.name
-=> Biscuit
+🐕 pepper> user.name
+=> Ada
 🐕 pepper> shout(greeting)
-=> Woof!
+=> Hello!
 ```
 
 ## F-strings

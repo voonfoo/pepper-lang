@@ -1,5 +1,9 @@
 # A tour of Pepper's standard library and operators.
 
+#| Block comments can span lines.
+   #| They can also nest. |#
+|#
+
 retrieve sqrt, log2, round, PI from "math"
 retrieve clock, args from "os"
 
@@ -10,6 +14,12 @@ bark(f"  12 | 10 = {12 | 10}")
 bark(f"  12 ^ 10 = {12 ^ 10}")
 bark(f"  1 << 4  = {1 << 4}")
 bark(f"  ~0      = {~0}")
+
+# --- Exponentiation (right-associative) ---
+bark(f"  2 ** 3 ** 2 = {2 ** 3 ** 2}")
+mut power: int = 3
+power **= 4
+bark(f"  3 **= 4      = {power}")
 
 # --- Compound assignment ---
 mut total: int = 0
@@ -32,6 +42,15 @@ bark(f"Sorted:  {nums.join(sep)}")
 bark(f"  sum={nums.sum()} min={nums.min()} max={nums.max()}")
 nums.reverse()
 bark(f"Reversed: {nums.join(sep)}")
+nums.sort_desc()
+nums.insert(1, 99)
+let removed: int = nums.remove_at(1)
+nums.extend([13, 21])
+bark(f"Extended descending values: {nums.join(sep)} (removed {removed})")
+
+mut scratch: [int] = [1, 2, 3]
+scratch.clear()
+bark(f"Cleared array length: {scratch.length()}")
 
 # --- String search ---
 let sentence: str = "the quick brown fox"
@@ -39,6 +58,8 @@ let brown_at: int = sentence.find("brown")
 let cat_at: int = sentence.find("cat")
 bark(f"Index of 'brown': {brown_at}")
 bark(f"Index of 'cat':   {cat_at}")
+bark(f"'apple' < 'banana': {"apple" < "banana"}")
+bark(f"Characters in 'code': {"code".chars().join(sep)}")
 
 # --- Math functions ---
 bark("Math:")

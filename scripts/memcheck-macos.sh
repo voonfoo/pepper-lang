@@ -20,8 +20,8 @@ set -u
 
 BUILD_DIR="${1:-build-debug-nosan}"
 GMALLOC="/usr/lib/libgmalloc.dylib"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
+cd "$ROOT" || exit 2
 
 if [[ ! -f "$GMALLOC" ]]; then
     echo "error: Guard Malloc ($GMALLOC) not found — this script requires macOS." >&2
@@ -38,6 +38,7 @@ export MallocScribble=1
 export MallocGuardEdges=1
 
 fail=0
+test_count=0
 
 run_guarded() {
     # $1 = label, rest = command
@@ -62,8 +63,13 @@ run_guarded() {
 echo "== Test binaries under Guard Malloc =="
 for t in "$BUILD_DIR"/tests/test_*; do
     [[ -x "$t" && ! -d "$t" ]] || continue
+    ((test_count += 1))
     run_guarded "$(basename "$t")" "$t"
 done
+if [[ $test_count -eq 0 ]]; then
+    echo "FAIL: no test executables found in '$BUILD_DIR/tests'."
+    fail=1
+fi
 
 echo ""
 echo "== Example programs under Guard Malloc =="

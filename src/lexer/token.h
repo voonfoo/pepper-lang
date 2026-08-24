@@ -17,6 +17,8 @@ typedef enum {
     TOKEN_PLUS,             /* + */
     TOKEN_MINUS,            /* - */
     TOKEN_STAR,             /* * */
+    TOKEN_POW,             /* ** exponent */
+    TOKEN_POW_EQUAL,       /* **= exponent-assign */
     TOKEN_SLASH,            /* / */
     TOKEN_PERCENT,          /* % */
     TOKEN_AMP,              /* & (bitwise and) */
@@ -60,7 +62,7 @@ typedef enum {
     TOKEN_FLOAT_LITERAL,    /* 3.14 */
     TOKEN_FSTRING,          /* f"..." (Phase 6+, token type defined now) */
 
-    /* Dog-themed keywords */
+    /* Language keywords */
     TOKEN_BARK,             /* print */
     TOKEN_RETRIEVE,         /* import */
     TOKEN_FROM,             /* from (used with retrieve) */
@@ -73,25 +75,26 @@ typedef enum {
     TOKEN_ELSE,             /* else */
     TOKEN_TRUE,             /* true */
     TOKEN_FALSE,            /* false */
-    TOKEN_BREED,            /* class/struct */
+    TOKEN_BREED,
+    TOKEN_ENUM,             /* enum declaration */            /* class/struct */
 
     /* Breed-specific keywords */
     TOKEN_PAW,              /* self-reference in breed methods */
     TOKEN_TRICK,            /* method definition in breeds */
-    TOKEN_EXTENDS,          /* breed inheritance: breed Dog extends Animal: */
+    TOKEN_EXTENDS,          /* breed inheritance: breed Child extends Parent: */
     TOKEN_OVERRIDE,         /* method override marker: override trick speak(): */
     TOKEN_SUPER,            /* parent method call: super.speak() */
 
     /* Pattern matching keywords */
     TOKEN_DIG,              /* pattern match subject: dig x: */
-    TOKEN_BONE,             /* pattern match arm: bone 1: / bone is Dog: / bone n when ...: */
+    TOKEN_BONE,             /* pattern match arm: bone 1: / bone is Type: / bone n when ...: */
 
     /* Error-handling keywords (result[T] / maybe[T]).
      * Note: the type names `result` and `maybe` are NOT reserved here — they are
      * recognized contextually in type-annotation position by the parser, since
      * `result` is already widely used as an ordinary identifier. */
-    TOKEN_GOOD,             /* result success constructor: good(v) */
-    TOKEN_BAD,              /* result failure constructor: bad(msg) */
+    TOKEN_OK,             /* result success constructor: ok(v) */
+    TOKEN_ERR,              /* result failure constructor: err(msg) */
     TOKEN_SOMETHING,        /* maybe present constructor: something(v) */
     TOKEN_NOTHING,          /* maybe absent literal: nothing */
     TOKEN_SNAG,             /* postfix propagation operator: expr snag */
@@ -136,7 +139,7 @@ typedef struct {
  * E.g. TOKEN_BARK -> "bark", TOKEN_PLUS -> "+", TOKEN_INDENT -> "INDENT". */
 const char* token_type_name(TokenType type);
 
-/* Return true if the token type is a keyword (dog-themed or conventional). */
+/* Return true if the token type is a keyword. */
 bool token_is_keyword(TokenType type);
 
 /* Return true if the token type is a literal (identifier, string, number). */

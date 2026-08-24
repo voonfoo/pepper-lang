@@ -21,7 +21,7 @@ bark(3 |> add(4))               # add(3, 4)            -> 7
 bark(5 |> double |> double)     # double(double(5))    -> 20
 
 # Pipe into standard-library functions.
-bark("  woof  " |> trim |> upper)   # upper(trim("  woof  ")) -> "WOOF"
+bark("  hi  " |> trim |> upper)     # upper(trim("  hi  "))    -> "HI"
 
 # Trailing operators apply to the pipeline's result.
 bark(5 |> double == 10)         # (5 |> double) == 10  -> true
@@ -30,20 +30,20 @@ bark(5 |> double == 10)         # (5 |> double) == 10  -> true
 # propagates out of the function.
 fn parse_doubled(s: str): result[int]:
     let n: int = s |> trim |> try_int snag
-    fetch good(n * 2)
+    fetch ok(n * 2)
 
 dig parse_doubled("  21  "):
-    bone good(v):
+    bone ok(v):
         bark(f"doubled: {v}")
-    bone bad(msg):
-        bark(f"ruh-roh: {msg}")
+    bone err(msg):
+        bark(f"failed: {msg}")
     else:
         bark("unreachable")
 
 dig parse_doubled("not-a-number"):
-    bone good(v):
+    bone ok(v):
         bark(f"doubled: {v}")
-    bone bad(msg):
+    bone err(msg):
         bark("could not parse the input")
     else:
         bark("unreachable")

@@ -13,7 +13,7 @@ website/
 ├── docs/                    # Markdown documentation pages
 │   ├── intro.md             # Landing doc: what Pepper is + quick start
 │   ├── tutorial.md          # Hands-on walkthrough
-│   ├── keywords.md          # Dog-themed keyword cheat sheet
+│   ├── keywords.md          # Keyword cheat sheet
 │   ├── examples.md          # Runnable sample programs
 │   ├── language-reference.md# Full language spec
 │   ├── stdlib.md            # Every stdlib function/method
@@ -53,7 +53,8 @@ it via Node).
 
 The C-side API lives in `src/repl/repl.c` under `__EMSCRIPTEN__`
 (`web_repl_init` / `web_repl_eval` / `web_repl_input_incomplete` /
-`web_repl_completions`) with link flags in the root `CMakeLists.txt`.
+`web_repl_completions` / `web_repl_shutdown` / `pepper_wasm_abi_version`)
+with link flags in the root `CMakeLists.txt`.
 
 ## Commands (run inside `website/`)
 

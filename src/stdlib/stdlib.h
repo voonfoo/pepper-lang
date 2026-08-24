@@ -51,7 +51,7 @@ void os_set_args(int argc, char** argv);
 
 /* Print a runtime error from a native function. */
 static inline void native_error(const char* func_name, const char* msg) {
-    fprintf(stderr, "runtime error: Ruh-roh! %s() says: %s\n", func_name, msg);
+    fprintf(stderr, "runtime error: %s: %s\n", func_name, msg);
 }
 
 /* --- Built-in native functions (non-module, e.g., input()) --- */

@@ -1,0 +1,32 @@
+# Benchmark: breed instance field access (get/set on properties)
+retrieve clock from "os"
+
+breed Point:
+    x: int
+    y: int
+    trick bump(): int:
+        paw.x += paw.y
+        fetch paw.x
+
+fn main(): int:
+    let p: Point = Point(x: 0, y: 1)
+    let start: float = clock()
+    mut acc: int = 0
+    loop i in 0..1000000:
+        p.x += p.y
+        acc = p.x
+    let mid: float = clock()
+    bark(f"field acc: {acc}")
+
+    let mstart: float = clock()
+    let q: Point = Point(x: 0, y: 1)
+    mut r: int = 0
+    loop i in 0..1000000:
+        r = q.bump()
+    let mend: float = clock()
+    bark(f"method result: {r}")
+    bark(f"fields seconds: {mid - start}")
+    bark(f"methods seconds: {mend - mstart}")
+    fetch 0
+
+main()

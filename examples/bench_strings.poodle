@@ -1,0 +1,25 @@
+# Benchmark: string length() in a hot loop, then string concatenation
+retrieve clock from "os"
+retrieve repeat from "str"
+
+fn main(): int:
+    let start: float = clock()
+    let s: str = repeat("abcdefgh", 32)
+    mut total: int = 0
+    loop i in 0..500000:
+        total += s.length()
+    let mid: float = clock()
+    # concatenation benchmark
+    let base: str = "hello world, this is a pepper string"
+    mut out: str = ""
+    loop i in 0..20000:
+        out = base + out
+        sniff out.length() > 4000:
+            out = ""
+    let end: float = clock()
+    bark(f"strlen chars seen: {total}")
+    bark(f"length seconds: {mid - start}")
+    bark(f"concat seconds: {end - mid}")
+    fetch 0
+
+main()

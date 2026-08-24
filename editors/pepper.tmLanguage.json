@@ -17,10 +17,19 @@
   "repository": {
     "comments": {
       "patterns": [
+        { "include": "#block-comment" },
         {
           "name": "comment.line.number-sign.poodle",
-          "match": "#.*$"
+          "match": "#(?!\\|).*$"
         }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.poodle",
+      "begin": "#\\|",
+      "end": "\\|#",
+      "patterns": [
+        { "include": "#block-comment" }
       ]
     },
     "strings": {
@@ -69,6 +78,7 @@
       "patterns": [
         { "name": "constant.numeric.hex.poodle", "match": "\\b0[xX][0-9A-Fa-f]+\\b" },
         { "name": "constant.numeric.binary.poodle", "match": "\\b0[bB][01]+\\b" },
+        { "name": "constant.numeric.float.poodle", "match": "\\b[0-9]+(?:\\.[0-9]+)?[eE][+-]?[0-9]+\\b" },
         { "name": "constant.numeric.float.poodle", "match": "\\b[0-9]+\\.[0-9]+\\b" },
         { "name": "constant.numeric.integer.poodle", "match": "\\b[0-9]+\\b" }
       ]
@@ -90,8 +100,15 @@
           }
         },
         {
+          "match": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.enum.poodle" },
+            "2": { "name": "entity.name.type.enum.poodle" }
+          }
+        },
+        {
           "name": "storage.modifier.poodle",
-          "match": "\\b(let|mut|retrieve|from|extends|override)\\b"
+          "match": "\\b(let|mut|retrieve|from|extends|override|static)\\b"
         }
       ]
     },
@@ -99,7 +116,7 @@
       "patterns": [
         {
           "name": "keyword.control.poodle",
-          "match": "\\b(sniff|esniff|else|loop|while|in|dig|bone|fetch|sit|stay)\\b"
+          "match": "\\b(sniff|esniff|else|loop|while|in|step|dig|bone|fetch|sit|stay)\\b"
         },
         {
           "name": "variable.language.poodle",
@@ -108,6 +125,10 @@
         {
           "name": "keyword.control.pattern.poodle",
           "match": "\\b(is|as|when)\\b"
+        },
+        {
+          "name": "keyword.operator.propagation.poodle",
+          "match": "\\bsnag\\b"
         }
       ]
     },
@@ -115,7 +136,7 @@
       "patterns": [
         {
           "name": "support.type.poodle",
-          "match": "\\b(int|float|str|bool|dict|set|matrix)\\b"
+          "match": "\\b(int|float|str|bool|matrix|Matrix|dict|set|result|maybe)\\b"
         }
       ]
     },
@@ -124,6 +145,10 @@
         {
           "name": "constant.language.boolean.poodle",
           "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.maybe.poodle",
+          "match": "\\bnothing\\b"
         }
       ]
     },
@@ -132,6 +157,10 @@
         {
           "name": "support.function.builtin.poodle",
           "match": "\\b(bark|input)\\b"
+        },
+        {
+          "name": "support.function.variant.poodle",
+          "match": "\\b(ok|err|something)\\b"
         }
       ]
     },
@@ -139,7 +168,12 @@
       "patterns": [
         { "name": "keyword.operator.logical.poodle", "match": "\\b(and|or|not)\\b" },
         { "name": "keyword.operator.comparison.poodle", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.pipe.poodle", "match": "\\|>" },
+        { "name": "keyword.operator.function.poodle", "match": "=>|->" },
         { "name": "keyword.operator.range.poodle", "match": "\\.\\." },
+        { "name": "keyword.operator.arithmetic.poodle", "match": "\\*\\*=|\\*\\*" },
+        { "name": "keyword.operator.assignment.compound.poodle", "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=" },
+        { "name": "keyword.operator.bitwise.poodle", "match": "<<|>>|&|\\||\\^|~" },
         { "name": "keyword.operator.arithmetic.poodle", "match": "\\+|-|\\*|/|%" },
         { "name": "keyword.operator.assignment.poodle", "match": "=" }
       ]

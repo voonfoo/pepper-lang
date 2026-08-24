@@ -18,7 +18,7 @@ GOLDEN="$DIR/golden"
 
 EXAMPLES="hello fizzbuzz primes fibonacci sorting breeds closures demo \
 nqueens knapsack lcs edit_distance graph_bfs astar dijkstra error_handling \
-pipeline lambdas"
+pipeline lambdas enums"
 
 mkdir -p "$GOLDEN"
 fail=0
@@ -30,7 +30,11 @@ for name in $EXAMPLES; do
     fi
     # Compare stdout only; diagnostics (and any sanitizer output in Debug CI
     # builds) go to stderr and are not part of a program's golden output.
-    out="$("$PEPPER" "$src" 2>/dev/null)"
+    if ! out="$("$PEPPER" "$src" 2>/dev/null)"; then
+        echo "FAILED: $name"
+        fail=1
+        continue
+    fi
     gold="$GOLDEN/$name.out"
 
     if [ "$MODE" = "--record" ]; then

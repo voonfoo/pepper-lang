@@ -21,6 +21,7 @@
 #include "vm/object.h"
 #include "stdlib/stdlib.h"
 #include "common/arena.h"
+#include "repl/repl.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -543,6 +544,26 @@ void test_compound_assignment_type_error(void) {
     TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
+/* ========== REPL continuation detection ========== */
+
+void test_repl_continuation_flags(void) {
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags(NULL));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags(""));
+    TEST_ASSERT_EQUAL_INT(1, repl_continuation_flags("bark([1, 2"));
+    TEST_ASSERT_EQUAL_INT(2, repl_continuation_flags("sniff true:"));
+    TEST_ASSERT_EQUAL_INT(1, repl_continuation_flags("\"\"\"multiple\nlines"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("\"\"\"colon: (\"\"\""));
+    TEST_ASSERT_EQUAL_INT(1, repl_continuation_flags("#| outer #| inner |#"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("#| ([{ : #| nested |# |#"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("# ignored: ([{"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("\"colon: ([{\""));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("r\"colon: ([{\""));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("\"escaped \\\" quote\""));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("bark(\"unterminated"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("bark(r\"unterminated"));
+    TEST_ASSERT_EQUAL_INT(0, repl_continuation_flags("]"));
+}
+
 /* ---------- Runner ---------- */
 
 int main(void) {
@@ -614,6 +635,9 @@ int main(void) {
     RUN_TEST(test_compound_assignment);
     RUN_TEST(test_compound_assignment_bitwise_and_str);
     RUN_TEST(test_compound_assignment_type_error);
+
+    /* REPL continuation detection */
+    RUN_TEST(test_repl_continuation_flags);
 
     return UNITY_END();
 }

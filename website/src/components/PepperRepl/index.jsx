@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import useBaseUrl from "@docusaurus/useBaseUrl";
 import "@xterm/xterm/css/xterm.css";
 
-const MAIN_PROMPT = "\u{1F415} pepper> ";
+/* Two leading spaces reserve the cell where the poodle-mark icon overlays
+ * the prompt (stamped via a decoration in stampPromptIcon()). */
+const MAIN_PROMPT = "  pepper> ";
 const CONT_PROMPT = "...> ";
 const SCRIPT_FILE = "pepper-repl.js";
 
@@ -48,6 +50,9 @@ export default function PepperRepl() {
             "'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace",
           fontSize: 14,
           scrollback: 5000,
+          // registerDecoration (prompt icon) is still a proposed API in
+          // @xterm/xterm 5.x despite shipping in the public typings.
+          allowProposedApi: true,
           theme: {
             background: "#161b22",
             foreground: "#e6edf3",
@@ -75,9 +80,9 @@ export default function PepperRepl() {
         /* ---- Line editor ----
          * Mirrors the native REPL: history via arrows, Tab completion from
          * web_repl_completions(), and multi-line collection driven by
-         * web_repl_input_incomplete(): bit 1 = unbalanced brackets (keep
-         * collecting), bit 2 = trailing colon opens a block (empty line ends
-         * the block and submits). */
+         * web_repl_input_incomplete(): bit 1 = incomplete syntax such as an
+         * open bracket, triple string, or block comment; bit 2 = trailing
+         * colon opens a block (an empty line ends the block and submits). */
 
         const ed = {
           buf: "", // full input accumulated across continuation lines
@@ -90,6 +95,29 @@ export default function PepperRepl() {
 
         const promptFor = () => (ed.inCont ? CONT_PROMPT : MAIN_PROMPT);
 
+        /* Anchor the pixel-poodle mark over the leading spaces of every new
+         * main-prompt line. Decorations are DOM elements tied to a buffer
+         * row, so they scroll and stay put through output — unlike text,
+         * which can only be glyphs. */
+        const iconSrc = `${baseUrl}img/poodle-mark.svg`;
+        const stampPromptIcon = () => {
+          const marker = term.registerMarker(0);
+          const deco = marker ? term.registerDecoration({ marker }) : null;
+          if (!marker || !deco) return;
+          deco.onRender((el) => {
+            if (el.firstChild) return;
+            const cell = term.dimensions?.css?.cell;
+            el.style.width = `${cell?.width ?? 8}px`;
+            el.style.height = `${cell?.height ?? 17}px`;
+            el.style.overflow = "visible";
+            el.innerHTML =
+              `<img src="${iconSrc}" alt="pepper" draggable="false" ` +
+              // The mark is drawn for light backgrounds; invert it so it
+              // reads on the dark terminal theme.
+              `style="display:block;width:100%;height:100%;object-fit:contain;filter:invert(1)">`;
+          });
+        };
+
         const redrawLine = () => {
           term.write("\r\x1b[2K" + promptFor() + currentLine);
         };
@@ -97,6 +125,7 @@ export default function PepperRepl() {
         const writePrompt = () => {
           ed.histIdx = ed.history.length;
           term.write(promptFor());
+          if (!ed.inCont) stampPromptIcon();
         };
 
         const resetInput = () => {
@@ -131,12 +160,6 @@ export default function PepperRepl() {
             return;
           }
 
-          // An empty line closes a trailing-colon block and submits it.
-          if (ed.blockMode && raw === "") {
-            finishInput();
-            return;
-          }
-
           ed.buf = ed.buf ? `${ed.buf}\n${raw}` : raw;
 
           const flags = mod.ccall(
@@ -145,8 +168,13 @@ export default function PepperRepl() {
             ["string"],
             [ed.buf],
           );
+          // A structural continuation inside a block still takes precedence
+          // over the empty line that normally submits the block.
+          if (ed.blockMode && raw === "" && (flags & 1) === 0) {
+            finishInput();
+            return;
+          }
           if ((flags & 1) !== 0) {
-            ed.blockMode = false;
             ed.inCont = true;
             writePrompt();
           } else if ((flags & 2) !== 0) {
@@ -241,6 +269,7 @@ export default function PepperRepl() {
           window.removeEventListener("resize", onResize);
         };
       } catch (err) {
+        window.__bootError = (err && (err.stack || err.message)) || String(err);
         if (!disposed) setStatus("failed");
       }
     }

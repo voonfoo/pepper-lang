@@ -30,7 +30,7 @@ static Value native_args(VM* vm, int arg_count, Value* args) {
 static Value native_os_getenv(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("getenv", "expected a string name, pup!");
+        native_error("getenv", "expected a string name.");
         return OBJ_VAL(copy_string("", 0));
     }
     const char* val = getenv(AS_STRING(args[0])->chars);

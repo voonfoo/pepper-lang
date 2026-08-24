@@ -19,6 +19,14 @@ static Chunk* current_chunk(Compiler* c) {
     return &c->function->chunk;
 }
 
+static char* copy_span(const char* text, int length) {
+    char* copy = malloc((size_t)length + 1);
+    if (copy == NULL) return NULL;
+    memcpy(copy, text, (size_t)length);
+    copy[length] = '\0';
+    return copy;
+}
+
 static void emit_byte(Compiler* c, uint8_t byte, int line, int col) {
     chunk_write(current_chunk(c), byte, line, col);
 }
@@ -112,6 +120,79 @@ typedef struct BreedFieldInfo {
 
 /* Global breed registry (set during compilation of top-level program) */
 static BreedFieldInfo* breed_registry = NULL;
+
+/* Enum member registry: enum name -> ordered (name,value) pairs. Mirrors the
+ * AST so `EnumName.member` compiles to a plain int constant at compile time. */
+typedef struct EnumValuesInfo {
+    const char* name;
+    int name_len;
+    const char** member_names;
+    int* member_name_lens;
+    int* member_values;
+    int member_count;
+    struct EnumValuesInfo* next;
+} EnumValuesInfo;
+
+static EnumValuesInfo* enum_registry = NULL;
+
+static void register_enum_values(ASTNode* node) {
+    Token name = node->enum_def.name;
+    EnumValuesInfo* info = malloc(sizeof(EnumValuesInfo));
+    if (info == NULL) return;
+    info->name = copy_span(name.start, name.length);
+    info->name_len = name.length;
+    info->member_count = node->enum_def.member_count;
+    int n = info->member_count;
+    info->member_names = malloc(sizeof(char*) * (size_t)(n > 0 ? n : 1));
+    info->member_name_lens = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    info->member_values = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    for (int i = 0; i < n; i++) {
+        Token m = node->enum_def.member_names[i];
+        info->member_names[i] = copy_span(m.start, m.length);
+        info->member_name_lens[i] = m.length;
+        info->member_values[i] = node->enum_def.member_values[i];
+    }
+    info->next = enum_registry;
+    enum_registry = info;
+}
+
+static EnumValuesInfo* find_enum_values(const char* name, int name_len) {
+    for (EnumValuesInfo* info = enum_registry; info != NULL; info = info->next) {
+        if (info->name_len == name_len &&
+            memcmp(info->name, name, (size_t)name_len) == 0) {
+            return info;
+        }
+    }
+    return NULL;
+}
+
+/* Look up a member value; -1 when absent. */
+static int enum_values_member_value(EnumValuesInfo* ei, const char* name, int len) {
+    for (int i = 0; i < ei->member_count; i++) {
+        if (ei->member_name_lens[i] == len &&
+            memcmp(ei->member_names[i], name, (size_t)len) == 0) {
+            return ei->member_values[i];
+        }
+    }
+    return -1;
+}
+
+static void free_enum_registry(void) {
+    EnumValuesInfo* info = enum_registry;
+    while (info != NULL) {
+        EnumValuesInfo* next = info->next;
+        free((void*)info->name);
+        for (int i = 0; i < info->member_count; i++) {
+            free((void*)info->member_names[i]);
+        }
+        free(info->member_names);
+        free(info->member_name_lens);
+        free(info->member_values);
+        free(info);
+        info = next;
+    }
+    enum_registry = NULL;
+}
 
 /* REPL mode flag: when true, top-level expression statements keep their
  * value on the stack (no OP_POP) so the REPL can display the result. */
@@ -239,11 +320,14 @@ static void register_breed_fields(const char* name, int name_len,
                                    int field_count) {
     BreedFieldInfo* info = malloc(sizeof(BreedFieldInfo));
     if (info == NULL) return;
-    info->breed_name = name;
+    info->breed_name = copy_span(name, name_len);
     info->breed_name_len = name_len;
     info->field_names = field_names;
     info->field_name_lens = field_name_lens;
     info->field_count = field_count;
+    for (int i = 0; i < field_count; i++) {
+        info->field_names[i] = copy_span(field_names[i], field_name_lens[i]);
+    }
     info->next = breed_registry;
     breed_registry = info;
 }
@@ -262,6 +346,10 @@ static void free_breed_registry(void) {
     BreedFieldInfo* info = breed_registry;
     while (info != NULL) {
         BreedFieldInfo* next = info->next;
+        free((void*)info->breed_name);
+        for (int i = 0; i < info->field_count; i++) {
+            free((void*)info->field_names[i]);
+        }
         free(info->field_names);
         free(info->field_name_lens);
         free(info);
@@ -291,9 +379,9 @@ static void register_function_defaults(const char* name, int name_len,
                                         ASTNode** defaults, Token* param_names) {
     FunctionDefaultsInfo* info = malloc(sizeof(FunctionDefaultsInfo));
     if (info == NULL) return;
-    info->name = name;
+    info->name = owns_name ? name : copy_span(name, name_len);
     info->name_len = name_len;
-    info->owns_name = owns_name;
+    info->owns_name = true;
     info->param_count = param_count;
     info->required_count = required_count;
 
@@ -306,6 +394,8 @@ static void register_function_defaults(const char* name, int name_len,
             if (defaults[i] != NULL) {
                 heap_defaults[i] = malloc(sizeof(ASTNode));
                 *heap_defaults[i] = *defaults[i];
+                Token* value = &heap_defaults[i]->literal.value;
+                value->start = copy_span(value->start, value->length);
             } else {
                 heap_defaults[i] = NULL;
             }
@@ -316,6 +406,10 @@ static void register_function_defaults(const char* name, int name_len,
     }
 
     info->param_names = param_names;
+    for (int i = 0; i < param_count && param_names != NULL; i++) {
+        param_names[i].start = copy_span(param_names[i].start,
+                                         param_names[i].length);
+    }
     info->next = fn_defaults_registry;
     fn_defaults_registry = info;
 }
@@ -330,16 +424,17 @@ static FunctionDefaultsInfo* find_function_defaults(const char* name, int name_l
     return NULL;
 }
 
-static FunctionDefaultsInfo* find_method_defaults(const char* method_name, int method_name_len) {
-    /* Search for any entry whose key ends with ".methodName" */
+static FunctionDefaultsInfo* find_method_defaults(const char* owner, int owner_len,
+                                                   const char* method_name,
+                                                   int method_name_len) {
+    if (owner == NULL || owner_len == 0) return NULL;
     for (FunctionDefaultsInfo* info = fn_defaults_registry; info != NULL; info = info->next) {
-        /* Check if name contains a dot and the part after is the method name */
-        if (info->name_len > method_name_len + 1) {
-            int dot_pos = info->name_len - method_name_len - 1;
-            if (info->name[dot_pos] == '.' &&
-                memcmp(info->name + dot_pos + 1, method_name, (size_t)method_name_len) == 0) {
-                return info;
-            }
+        if (info->name_len == owner_len + 1 + method_name_len &&
+            memcmp(info->name, owner, (size_t)owner_len) == 0 &&
+            info->name[owner_len] == '.' &&
+            memcmp(info->name + owner_len + 1, method_name,
+                   (size_t)method_name_len) == 0) {
+            return info;
         }
     }
     return NULL;
@@ -353,15 +448,88 @@ static void free_fn_defaults_registry(void) {
         /* Free deep-copied default nodes */
         if (info->defaults != NULL) {
             for (int i = 0; i < info->param_count; i++) {
+                if (info->defaults[i] != NULL) {
+                    free((void*)info->defaults[i]->literal.value.start);
+                }
                 free(info->defaults[i]);
             }
             free(info->defaults);
+        }
+        if (info->param_names != NULL) {
+            for (int i = 0; i < info->param_count; i++) {
+                free((void*)info->param_names[i].start);
+            }
         }
         free(info->param_names);
         free(info);
         info = next;
     }
     fn_defaults_registry = NULL;
+}
+
+static void rollback_breed_registry(BreedFieldInfo* target) {
+    while (breed_registry != target) {
+        BreedFieldInfo* dead = breed_registry;
+        breed_registry = dead->next;
+        free((void*)dead->breed_name);
+        for (int i = 0; i < dead->field_count; i++) {
+            free((void*)dead->field_names[i]);
+        }
+        free(dead->field_names);
+        free(dead->field_name_lens);
+        free(dead);
+    }
+}
+
+static void rollback_enum_registry(EnumValuesInfo* target) {
+    while (enum_registry != target) {
+        EnumValuesInfo* dead = enum_registry;
+        enum_registry = dead->next;
+        free((void*)dead->name);
+        for (int i = 0; i < dead->member_count; i++) {
+            free((void*)dead->member_names[i]);
+        }
+        free(dead->member_names);
+        free(dead->member_name_lens);
+        free(dead->member_values);
+        free(dead);
+    }
+}
+
+static void rollback_fn_defaults_registry(FunctionDefaultsInfo* target) {
+    while (fn_defaults_registry != target) {
+        FunctionDefaultsInfo* dead = fn_defaults_registry;
+        fn_defaults_registry = dead->next;
+        if (dead->owns_name) free((void*)dead->name);
+        if (dead->defaults != NULL) {
+            for (int i = 0; i < dead->param_count; i++) {
+                if (dead->defaults[i] != NULL) {
+                    free((void*)dead->defaults[i]->literal.value.start);
+                }
+                free(dead->defaults[i]);
+            }
+            free(dead->defaults);
+        }
+        if (dead->param_names != NULL) {
+            for (int i = 0; i < dead->param_count; i++) {
+                free((void*)dead->param_names[i].start);
+            }
+        }
+        free(dead->param_names);
+        free(dead);
+    }
+}
+
+void compiler_registry_snapshot_take(CompilerRegistrySnapshot* snapshot) {
+    snapshot->breed_registry = breed_registry;
+    snapshot->enum_registry = enum_registry;
+    snapshot->fn_defaults_registry = fn_defaults_registry;
+}
+
+void compiler_registry_snapshot_restore(const CompilerRegistrySnapshot* snapshot) {
+    rollback_breed_registry((BreedFieldInfo*)snapshot->breed_registry);
+    rollback_enum_registry((EnumValuesInfo*)snapshot->enum_registry);
+    rollback_fn_defaults_registry((FunctionDefaultsInfo*)snapshot->fn_defaults_registry);
 }
 
 /* ---------- Forward declarations ---------- */
@@ -556,7 +724,190 @@ static void emit_literal(Compiler* c, ASTNode* node) {
     }
 }
 
+static bool fold_int_add(int64_t a, int64_t b, int64_t* out) {
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return false;
+    *out = a + b;
+    return true;
+}
+
+static bool fold_int_subtract(int64_t a, int64_t b, int64_t* out) {
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) return false;
+    *out = a - b;
+    return true;
+}
+
+static bool fold_int_multiply(int64_t a, int64_t b, int64_t* out) {
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return true;
+    }
+    if (a > 0) {
+        if ((b > 0 && a > INT64_MAX / b) || (b < 0 && b < INT64_MIN / a)) return false;
+    } else {
+        if ((b > 0 && a < INT64_MIN / b) ||
+            (b < 0 && a != 0 && b < INT64_MAX / a)) return false;
+    }
+    *out = a * b;
+    return true;
+}
+
+static bool fold_int_pow(int64_t base, int64_t exponent, int64_t* out) {
+    if (exponent < 0) return false;
+    int64_t result = 1;
+    while (exponent > 0) {
+        if ((exponent & 1) && !fold_int_multiply(result, base, &result)) return false;
+        exponent >>= 1;
+        if (exponent > 0 && !fold_int_multiply(base, base, &base)) return false;
+    }
+    *out = result;
+    return true;
+}
+
+/* Fold side-effect-free literal expressions. Invalid operations (overflow,
+ * division by zero, invalid shifts) deliberately remain bytecode so runtime
+ * diagnostics retain their existing source behavior. */
+static bool try_fold_constant(Compiler* c, ASTNode* node, Value* out) {
+    if (node == NULL) return false;
+
+    if (node->type == NODE_GROUPING) {
+        return try_fold_constant(c, node->grouping.expr, out);
+    }
+
+    if (node->type == NODE_LITERAL) {
+        Token token = node->literal.value;
+        if (token.type == TOKEN_INT_LITERAL) {
+            bool ok;
+            int64_t value = parse_int_literal(c, token.start, token.length, node->line, &ok);
+            if (!ok) return false;
+            *out = INT_VAL(value);
+            return true;
+        }
+        if (token.type == TOKEN_FLOAT_LITERAL) {
+            errno = 0;
+            double value = strtod(token.start, NULL);
+            if (errno == ERANGE && (value == HUGE_VAL || value == -HUGE_VAL)) return false;
+            *out = FLOAT_VAL(value);
+            return true;
+        }
+        if (token.type == TOKEN_TRUE || token.type == TOKEN_FALSE) {
+            *out = BOOL_VAL(token.type == TOKEN_TRUE);
+            return true;
+        }
+        return false;
+    }
+
+    if (node->type == NODE_UNARY) {
+        Value operand;
+        if (!try_fold_constant(c, node->unary.operand, &operand)) return false;
+        switch (node->unary.op) {
+            case TOKEN_MINUS:
+                if (IS_INT(operand) && AS_INT(operand) != INT64_MIN) {
+                    *out = INT_VAL(-AS_INT(operand));
+                    return true;
+                }
+                if (IS_FLOAT(operand)) {
+                    *out = FLOAT_VAL(-AS_FLOAT(operand));
+                    return true;
+                }
+                return false;
+            case TOKEN_NOT:
+                return false;
+            case TOKEN_TILDE:
+                if (!IS_INT(operand)) return false;
+                *out = INT_VAL(~AS_INT(operand));
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    if (node->type != NODE_BINARY) return false;
+
+    Value left;
+    Value right;
+    if (!try_fold_constant(c, node->binary.left, &left) ||
+        !try_fold_constant(c, node->binary.right, &right)) {
+        return false;
+    }
+
+    TokenType op = node->binary.op;
+    if (IS_INT(left) && IS_INT(right)) {
+        int64_t a = AS_INT(left);
+        int64_t b = AS_INT(right);
+        int64_t result;
+        switch (op) {
+            case TOKEN_PLUS:
+                if (!fold_int_add(a, b, &result)) return false;
+                *out = INT_VAL(result); return true;
+            case TOKEN_MINUS:
+                if (!fold_int_subtract(a, b, &result)) return false;
+                *out = INT_VAL(result); return true;
+            case TOKEN_STAR:
+                if (!fold_int_multiply(a, b, &result)) return false;
+                *out = INT_VAL(result); return true;
+            case TOKEN_SLASH:
+                if (b == 0 || (a == INT64_MIN && b == -1)) return false;
+                *out = INT_VAL(a / b); return true;
+            case TOKEN_PERCENT:
+                if (b == 0 || (a == INT64_MIN && b == -1)) return false;
+                *out = INT_VAL(a % b); return true;
+            case TOKEN_POW:
+                if (!fold_int_pow(a, b, &result)) return false;
+                *out = INT_VAL(result); return true;
+            case TOKEN_AMP:           *out = INT_VAL(a & b); return true;
+            case TOKEN_PIPE:          *out = INT_VAL(a | b); return true;
+            case TOKEN_CARET:         *out = INT_VAL(a ^ b); return true;
+            case TOKEN_SHL:
+                if (b < 0 || b >= 64) return false;
+                *out = INT_VAL((int64_t)((uint64_t)a << b)); return true;
+            case TOKEN_SHR:
+                if (b < 0 || b >= 64) return false;
+                *out = INT_VAL(a >> b); return true;
+            default: return false;
+        }
+    }
+
+    if (IS_FLOAT(left) && IS_FLOAT(right)) {
+        double a = AS_FLOAT(left);
+        double b = AS_FLOAT(right);
+        switch (op) {
+            case TOKEN_PLUS:          *out = FLOAT_VAL(a + b); return true;
+            case TOKEN_MINUS:         *out = FLOAT_VAL(a - b); return true;
+            case TOKEN_STAR:          *out = FLOAT_VAL(a * b); return true;
+            case TOKEN_SLASH:
+                if (b == 0.0) return false;
+                *out = FLOAT_VAL(a / b); return true;
+            case TOKEN_POW:           *out = FLOAT_VAL(pow(a, b)); return true;
+            default: return false;
+        }
+    }
+
+    if (op == TOKEN_POW &&
+        (IS_INT(left) || IS_FLOAT(left)) && (IS_INT(right) || IS_FLOAT(right))) {
+        double a = IS_FLOAT(left) ? AS_FLOAT(left) : (double)AS_INT(left);
+        double b = IS_FLOAT(right) ? AS_FLOAT(right) : (double)AS_INT(right);
+        *out = FLOAT_VAL(pow(a, b));
+        return true;
+    }
+
+    return false;
+}
+
+static void emit_folded_constant(Compiler* c, Value value, int line, int col) {
+    if (IS_BOOL(value)) {
+        emit_byte(c, AS_BOOL(value) ? OP_TRUE : OP_FALSE, line, col);
+    } else {
+        emit_constant(c, value, line, col);
+    }
+}
+
 static void emit_unary(Compiler* c, ASTNode* node) {
+    Value folded;
+    if (try_fold_constant(c, node, &folded)) {
+        emit_folded_constant(c, folded, node->line, node->column);
+        return;
+    }
+
     /* Compile the operand first */
     emit_node(c, node->unary.operand);
 
@@ -584,6 +935,12 @@ static void emit_unary(Compiler* c, ASTNode* node) {
 static void emit_binary(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
+
+    Value folded;
+    if (try_fold_constant(c, node, &folded)) {
+        emit_folded_constant(c, folded, line, col);
+        return;
+    }
 
     /* Short-circuit: 'and' */
     if (node->binary.op == TOKEN_AND) {
@@ -617,6 +974,7 @@ static void emit_binary(Compiler* c, ASTNode* node) {
         case TOKEN_STAR:          emit_byte(c, OP_MULTIPLY, line, col); break;
         case TOKEN_SLASH:         emit_byte(c, OP_DIVIDE, line, col); break;
         case TOKEN_PERCENT:       emit_byte(c, OP_MODULO, line, col); break;
+        case TOKEN_POW:           emit_byte(c, OP_POW, line, col); break;
         case TOKEN_AMP:           emit_byte(c, OP_BIT_AND, line, col); break;
         case TOKEN_PIPE:          emit_byte(c, OP_BIT_OR, line, col); break;
         case TOKEN_CARET:         emit_byte(c, OP_BIT_XOR, line, col); break;
@@ -1166,18 +1524,18 @@ static void emit_dig(Compiler* c, ASTNode* node) {
                 break;
             }
 
-            case BONE_RESULT_GOOD:
-            case BONE_RESULT_BAD:
+            case BONE_RESULT_OK:
+            case BONE_RESULT_ERR:
             case BONE_MAYBE_SOMETHING:
             case BONE_MAYBE_NOTHING: {
                 /* Variant arm: check the discriminant, then (for binding arms)
                  * unwrap the payload into an immutable local for the body.
                  * Mirrors the BONE_TYPE shape. */
                 BonePatternKind bk = node->dig_stmt.bone_kinds[i];
-                bool is_result = (bk == BONE_RESULT_GOOD || bk == BONE_RESULT_BAD);
+                bool is_result = (bk == BONE_RESULT_OK || bk == BONE_RESULT_ERR);
                 uint8_t check_op = is_result ? OP_RESULT_CHECK : OP_MAYBE_CHECK;
-                /* tag 0 = good/something, tag 1 = bad/nothing */
-                uint8_t tag = (bk == BONE_RESULT_BAD || bk == BONE_MAYBE_NOTHING) ? 1 : 0;
+                /* tag 0 = ok/something, tag 1 = err/nothing */
+                uint8_t tag = (bk == BONE_RESULT_ERR || bk == BONE_MAYBE_NOTHING) ? 1 : 0;
                 bool has_binding = (bk != BONE_MAYBE_NOTHING);
 
                 emit_bytes(c, OP_GET_LOCAL, (uint8_t)subject_slot, line, col);
@@ -1251,6 +1609,80 @@ static void restore_loop_context(Compiler* c, LoopContext ctx) {
     c->is_range_loop = ctx.is_range;
 }
 
+/* ---------- Labeled-loop frames (for sit label / stay label) ---------- */
+
+/* Record a compiled loop on the frame stack. Call right where the emitter
+ * initializes its innermost_loop_* fields. */
+static int push_loop_frame(Compiler* c, Token label, bool is_range,
+                           int continue_target) {
+    if (label.length == 0) return -1;
+    if (c->loop_frame_count >= MAX_LOOP_FRAMES) {
+        c->had_error = true;
+        fprintf(stderr, "error: labeled loops nested too deeply\n");
+        return -1;
+    }
+    int i = c->loop_frame_count++;
+    c->loop_frames[i].label = label;
+    c->loop_frames[i].scope_depth = c->innermost_loop_scope;
+    c->loop_frames[i].frame_id = c->next_loop_frame_id++;
+    c->loop_frames[i].is_range = is_range;
+    c->loop_frames[i].continue_target = continue_target;
+    return c->loop_frames[i].frame_id;
+}
+
+static void pop_loop_frame(Compiler* c) {
+    if (c->loop_frame_count > 0) c->loop_frame_count--;
+}
+
+/* Find the innermost enclosing loop whose label matches; -1 if none. */
+static int find_loop_frame(Compiler* c, Token label) {
+    for (int i = c->loop_frame_count - 1; i >= 0; i--) {
+        if (c->loop_frames[i].label.length == label.length &&
+            memcmp(c->loop_frames[i].label.start, label.start,
+                   (size_t)label.length) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Patch pending labeled forward-jumps addressed to `frame_id`. Breaks land at
+ * `break_at`; continues at `continue_at` (-1 = none expected). Patched entries
+ * are removed from the list. Offsets use emit_jump()'s convention: the stored
+ * index points at the first operand byte, distance = target - index - 2. */
+static void patch_labeled_jumps(Compiler* c, int frame_id, int break_at,
+                                int continue_at, int line, int col) {
+    (void)line; (void)col;
+    int out = 0;
+    for (int i = 0; i < c->labeled_jump_count; i++) {
+        if (c->labeled_jumps[i].target_frame == frame_id) {
+            int at = (c->labeled_jumps[i].kind == 0) ? break_at : continue_at;
+            if (at >= 0) {
+                Chunk* chunk = current_chunk(c);
+                int idx = c->labeled_jumps[i].offset;
+                int jump = at - idx - 2;
+                chunk->code[idx] = (uint8_t)((jump >> 8) & 0xFF);
+                chunk->code[idx + 1] = (uint8_t)(jump & 0xFF);
+                continue; /* patched -- drop from the list */
+            }
+        }
+        c->labeled_jumps[out++] = c->labeled_jumps[i];
+    }
+    c->labeled_jump_count = out;
+}
+
+/* Shared cleanup for break/continue: pop or close locals above `scope_depth`. */
+static void emit_locals_cleanup(Compiler* c, int scope_depth, int line, int col) {
+    for (int i = c->local_count - 1; i >= 0; i--) {
+        if (c->locals[i].depth <= scope_depth) break;
+        if (c->locals[i].is_captured) {
+            emit_byte(c, OP_CLOSE_UPVALUE, line, col);
+        } else {
+            emit_byte(c, OP_POP, line, col);
+        }
+    }
+}
+
 /* ---------- Control flow: Range loop (loop i in start..end) ---------- */
 
 static void emit_loop_range(Compiler* c, ASTNode* node) {
@@ -1266,7 +1698,6 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
 
     /* Compile end expression -> hidden local */
     emit_node(c, node->loop_range.end);
-    /* Create a synthetic token for the hidden _end variable */
     Token end_token;
     memset(&end_token, 0, sizeof(Token));
     end_token.start = "$end";
@@ -1276,10 +1707,23 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     add_local(c, end_token, false);
     int end_slot = c->local_count - 1;
 
+    /* Optional step expression -> hidden local. A `step` clause switches to
+     * the generic opcodes that support any direction and magnitude. */
+    int step_slot = -1;
+    if (node->loop_range.step != NULL) {
+        emit_node(c, node->loop_range.step);
+        Token step_token;
+        memset(&step_token, 0, sizeof(Token));
+        step_token.start = "$step";
+        step_token.length = 5;
+        step_token.line = line;
+        step_token.column = col;
+        add_local(c, step_token, false);
+        step_slot = c->local_count - 1;
+    }
+
     LoopContext saved = save_loop_context(c);
 
-    /* OP_FOR_INT_INIT: [opcode][var_slot][end_slot][hi][lo]
-     * If var >= end, jump forward by offset (past body + OP_FOR_INT_STEP). */
     int loop_start = current_chunk(c)->count;
     c->innermost_loop_start = loop_start;
     c->innermost_loop_continue = -1;  /* Will be set after body */
@@ -1288,10 +1732,24 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     c->continue_jump_count = 0;
     c->is_range_loop = true;
 
-    emit_byte(c, OP_FOR_INT_INIT, line, col);
-    emit_byte(c, (uint8_t)var_slot, line, col);
-    emit_byte(c, (uint8_t)end_slot, line, col);
-    int init_offset = current_chunk(c)->count;
+    int frame_id = push_loop_frame(c, node->loop_range.label, true, -1);
+
+    /* INIT: skip body when the range is already exhausted.
+     * Fast +1 form: OP_FOR_INT_INIT [op][var][end][hi][lo] -- exit when var >= end.
+     * Generic form: OP_FOR_RANGE_INIT [op][var][end][step][hi][lo] --
+     * exit when var >= end (step >= 0) or var <= end (step < 0). */
+    int init_offset;
+    if (step_slot >= 0) {
+        emit_byte(c, OP_FOR_RANGE_INIT, line, col);
+        emit_byte(c, (uint8_t)var_slot, line, col);
+        emit_byte(c, (uint8_t)end_slot, line, col);
+        emit_byte(c, (uint8_t)step_slot, line, col);
+    } else {
+        emit_byte(c, OP_FOR_INT_INIT, line, col);
+        emit_byte(c, (uint8_t)var_slot, line, col);
+        emit_byte(c, (uint8_t)end_slot, line, col);
+    }
+    init_offset = current_chunk(c)->count;
     emit_byte(c, 0xFF, line, col);  /* placeholder hi */
     emit_byte(c, 0xFF, line, col);  /* placeholder lo */
 
@@ -1301,15 +1759,23 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     }
 
     /* Patch all pending continue jumps to HERE (the step opcode) */
+    int continue_patch_at = current_chunk(c)->count;
     for (int i = 0; i < c->continue_jump_count; i++) {
         patch_jump(c, c->continue_jumps[i]);
     }
+    patch_labeled_jumps(c, frame_id, -1, continue_patch_at, line, col);
 
-    /* OP_FOR_INT_STEP: [opcode][var_slot][hi][lo]
-     * Increments var by 1, then jumps backward to OP_FOR_INT_INIT. */
-    int step_start = current_chunk(c)->count;
-    emit_byte(c, OP_FOR_INT_STEP, line, col);
-    emit_byte(c, (uint8_t)var_slot, line, col);
+    /* STEP: advance and jump back to the INIT test.
+     * Fast +1: OP_FOR_INT_STEP [op][var][hi][lo].
+     * Generic: OP_FOR_RANGE_STEP [op][var][step][hi][lo]. */
+    if (step_slot >= 0) {
+        emit_byte(c, OP_FOR_RANGE_STEP, line, col);
+        emit_byte(c, (uint8_t)var_slot, line, col);
+        emit_byte(c, (uint8_t)step_slot, line, col);
+    } else {
+        emit_byte(c, OP_FOR_INT_STEP, line, col);
+        emit_byte(c, (uint8_t)var_slot, line, col);
+    }
     /* Backward jump offset: from after this instruction back to loop_start */
     int back_offset = current_chunk(c)->count + 2 - loop_start;
     if (back_offset > UINT16_MAX) {
@@ -1319,7 +1785,7 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     emit_byte(c, (uint8_t)((back_offset >> 8) & 0xFF), line, col);
     emit_byte(c, (uint8_t)(back_offset & 0xFF), line, col);
 
-    /* Patch OP_FOR_INT_INIT's forward jump to HERE (after OP_FOR_INT_STEP) */
+    /* Patch INIT's forward jump to HERE (after the step) */
     int forward_offset = current_chunk(c)->count - init_offset - 2;
     if (forward_offset > UINT16_MAX) {
         c->had_error = true;
@@ -1332,10 +1798,12 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     for (int i = 0; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    patch_labeled_jumps(c, frame_id,
+                        current_chunk(c)->count, -1, line, col);
 
+    if (frame_id >= 0) pop_loop_frame(c);
     restore_loop_context(c, saved);
 
-    (void)step_start; /* suppress unused warning */
     end_scope(c, line, col);
 }
 
@@ -1355,6 +1823,8 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     c->break_count = 0;
     c->continue_jump_count = 0;
     c->is_range_loop = false;
+
+    int frame_id = push_loop_frame(c, node->loop_while.label, false, loop_start);
 
     /* Compile condition */
     emit_node(c, node->loop_while.condition);
@@ -1379,7 +1849,9 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     for (int i = 0; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    patch_labeled_jumps(c, frame_id, current_chunk(c)->count, -1, 0, 0);
 
+    if (frame_id >= 0) pop_loop_frame(c);
     restore_loop_context(c, saved);
 }
 
@@ -1478,6 +1950,8 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     c->continue_jump_count = 0;
     c->is_range_loop = true;  /* Use forward-jump continue (like range loops) */
 
+    int frame_id = push_loop_frame(c, node->loop_each.label, true, -1);
+
     /* Condition: _i < _len */
     emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
     emit_bytes(c, OP_GET_LOCAL, (uint8_t)len_slot, line, col);
@@ -1521,9 +1995,11 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     end_scope(c, line, col);
 
     /* Patch all pending continue jumps to HERE (before increment, after user var cleanup) */
+    int continue_patch_at = current_chunk(c)->count;
     for (int i = 0; i < c->continue_jump_count; i++) {
         patch_jump(c, c->continue_jumps[i]);
     }
+    patch_labeled_jumps(c, frame_id, -1, continue_patch_at, 0, 0);
 
     /* Increment: _i = _i + 1 */
     emit_bytes(c, OP_GET_LOCAL, (uint8_t)i_slot, line, col);
@@ -1543,7 +2019,9 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     for (int i = 0; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    patch_labeled_jumps(c, frame_id, current_chunk(c)->count, -1, 0, 0);
 
+    if (frame_id >= 0) pop_loop_frame(c);
     restore_loop_context(c, saved);
 
     end_scope(c, line, col);
@@ -1554,6 +2032,32 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
 static void emit_break(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
+    Token label = node->jump_label.label;
+
+    if (label.length > 0) {
+        /* Labeled sit: exit the nearest enclosing loop with this label. */
+        int idx = find_loop_frame(c, label);
+        if (idx < 0) {
+            c->had_error = true;
+            fprintf(stderr,
+                    "error: no enclosing loop labeled '%.*s' at line %d\n",
+                    label.length, label.start, line);
+            return;
+        }
+        emit_locals_cleanup(c, c->loop_frames[idx].scope_depth, line, col);
+        int jump = emit_jump(c, OP_JUMP, line, col);
+        if (c->labeled_jump_count < MAX_LABELED_JUMPS) {
+            c->labeled_jumps[c->labeled_jump_count].offset = jump;
+            c->labeled_jumps[c->labeled_jump_count].target_frame =
+                c->loop_frames[idx].frame_id;
+            c->labeled_jumps[c->labeled_jump_count].kind = 0;
+            c->labeled_jump_count++;
+        } else {
+            c->had_error = true;
+            fprintf(stderr, "error: too many labeled jumps at line %d\n", line);
+        }
+        return;
+    }
 
     if (c->innermost_loop_start == -1) {
         c->had_error = true;
@@ -1587,6 +2091,38 @@ static void emit_break(Compiler* c, ASTNode* node) {
 static void emit_continue(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
+    Token label = node->jump_label.label;
+
+    if (label.length > 0) {
+        /* Labeled stay: jump to the continue point of the nearest enclosing
+         * loop with this label. Range/each loops defer the jump to their step
+         * opcode; while loops jump straight back to the condition. */
+        int idx = find_loop_frame(c, label);
+        if (idx < 0) {
+            c->had_error = true;
+            fprintf(stderr,
+                    "error: no enclosing loop labeled '%.*s' at line %d\n",
+                    label.length, label.start, line);
+            return;
+        }
+        emit_locals_cleanup(c, c->loop_frames[idx].scope_depth, line, col);
+        if (c->loop_frames[idx].is_range) {
+            int jump = emit_jump(c, OP_JUMP, line, col);
+            if (c->labeled_jump_count < MAX_LABELED_JUMPS) {
+                c->labeled_jumps[c->labeled_jump_count].offset = jump;
+                c->labeled_jumps[c->labeled_jump_count].target_frame =
+                    c->loop_frames[idx].frame_id;
+                c->labeled_jumps[c->labeled_jump_count].kind = 1;
+                c->labeled_jump_count++;
+            } else {
+                c->had_error = true;
+                fprintf(stderr, "error: too many labeled jumps at line %d\n", line);
+            }
+        } else {
+            emit_loop_op(c, c->loop_frames[idx].continue_target, line, col);
+        }
+        return;
+    }
 
     if (c->innermost_loop_start == -1) {
         c->had_error = true;
@@ -1919,6 +2455,9 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
         Compiler child;
         init_compiler(&child, c, c->source);
         child.repl_globals = c->repl_globals;
+        if (node->breed_def.has_parent) {
+            child.super_breed = node->breed_def.parent_name;
+        }
 
         ObjFunction* fn = new_function();
         fn->arity = member->fn_def.param_count;
@@ -2035,6 +2574,34 @@ static void emit_get_property(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
 
+    /* Enum member access: EnumName.member -> plain int constant. */
+    if (node->member.object != NULL && node->member.object->type == NODE_IDENTIFIER) {
+        Token ename = node->member.object->identifier.name;
+        bool has_runtime_binding = resolve_local(c, &ename) != -1;
+        if (!has_runtime_binding) {
+            has_runtime_binding = resolve_upvalue(c, &ename) != -1;
+        }
+        if (!has_runtime_binding && c->repl_globals != NULL) {
+            has_runtime_binding = find_global_any(c, ename.start, ename.length) != NULL;
+        }
+        EnumValuesInfo* ei = has_runtime_binding
+                                 ? NULL
+                                 : find_enum_values(ename.start, ename.length);
+        if (ei != NULL) {
+            int value = enum_values_member_value(ei, node->member.name.start,
+                                                 node->member.name.length);
+            if (value >= 0) {
+                emit_constant(c, INT_VAL(value), line, col);
+                return;
+            }
+            c->had_error = true;
+            fprintf(stderr, "error: enum '%.*s' has no member '%.*s'\n",
+                    ename.length, ename.start,
+                    node->member.name.length, node->member.name.start);
+            return;
+        }
+    }
+
     /* Emit the object */
     emit_node(c, node->member.object);
 
@@ -2098,23 +2665,6 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     ASTNode* member_node = node->call.callee;
     Token mname = member_node->member.name;
 
-    /* Fast path: .length() with 0 args -> OP_LENGTH */
-    if (node->call.arg_count == 0 &&
-        mname.length == 6 && memcmp(mname.start, "length", 6) == 0) {
-        emit_node(c, member_node->member.object);
-        emit_byte(c, OP_LENGTH, line, col);
-        return;
-    }
-
-    /* Fast path: .push(val) with 1 arg -> OP_ARRAY_PUSH */
-    if (node->call.arg_count == 1 &&
-        mname.length == 4 && memcmp(mname.start, "push", 4) == 0) {
-        emit_node(c, member_node->member.object);
-        emit_node(c, node->call.args[0]);
-        emit_byte(c, OP_ARRAY_PUSH, line, col);
-        return;
-    }
-
     /* --- Check for super.method() call --- */
     ASTNode* recv_obj = member_node->member.object;
     if (recv_obj->type == NODE_IDENTIFIER &&
@@ -2125,7 +2675,9 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
         emit_bytes(c, OP_GET_LOCAL, 0, line, col);
 
         /* Check for method defaults that need filling for super call */
-        FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
+        Token owner = node->call.resolved_method_owner;
+        FunctionDefaultsInfo* fd = find_method_defaults(
+            owner.start, owner.length, mname.start, mname.length);
         int emit_arg_count = node->call.arg_count;
 
         if (fd != NULL && node->call.arg_count < fd->param_count) {
@@ -2142,10 +2694,15 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
             }
         }
 
-        /* Emit OP_SUPER_INVOKE with method name constant and arg count */
+        /* Carry the lexical parent in the bytecode. Runtime receiver type is
+         * insufficient when this closure is inherited by a grandchild. */
         ObjString* name_str = copy_string(mname.start, mname.length);
         int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
+        ObjString* parent_str = copy_string(c->super_breed.start,
+                                            c->super_breed.length);
+        int parent_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(parent_str));
         emit_bytes(c, OP_SUPER_INVOKE, (uint8_t)name_idx, line, col);
+        emit_cidx(c, parent_idx, line, col);
         emit_byte(c, (uint8_t)emit_arg_count, line, col);
         return;
     }
@@ -2156,7 +2713,9 @@ static void emit_invoke(Compiler* c, ASTNode* node) {
     emit_node(c, member_node->member.object);
 
     /* Check for method defaults that need filling */
-    FunctionDefaultsInfo* fd = find_method_defaults(mname.start, mname.length);
+    Token owner = node->call.resolved_method_owner;
+    FunctionDefaultsInfo* fd = find_method_defaults(
+        owner.start, owner.length, mname.start, mname.length);
 
     int emit_arg_count = node->call.arg_count;
 
@@ -2204,8 +2763,18 @@ static void emit_array_literal(Compiler* c, ASTNode* node) {
         emit_node(c, node->array_literal.elements[i]);
     }
 
-    /* Emit OP_ARRAY_NEW with element count */
-    emit_bytes(c, OP_ARRAY_NEW, guard_u8_count(c, count, "array literal elements"), line, col);
+    uint8_t element_type = UINT8_MAX;
+    switch (node->array_literal.element_type_hint) {
+        case TOKEN_INT_TYPE:   element_type = ELEM_INT; break;
+        case TOKEN_FLOAT_TYPE: element_type = ELEM_FLOAT; break;
+        case TOKEN_BOOL_TYPE:  element_type = ELEM_BOOL; break;
+        case TOKEN_STR_TYPE:   element_type = ELEM_STR; break;
+        default: break;
+    }
+
+    emit_byte(c, OP_ARRAY_NEW, line, col);
+    emit_byte(c, guard_u8_count(c, count, "array literal elements"), line, col);
+    emit_byte(c, element_type, line, col);
 }
 
 /* ---------- Dict literal compilation ---------- */
@@ -2560,17 +3129,17 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
 
 /* ---------- Main dispatch ---------- */
 
-/* good(v)/bad(msg)/something(v)/nothing -> construct the variant on the stack. */
+/* ok(v)/err(msg)/something(v)/nothing -> construct the variant on the stack. */
 static void emit_constructor(Compiler* c, ASTNode* node) {
     int line = node->line, col = node->column;
     switch (node->constructor_expr.variant_token) {
-        case TOKEN_GOOD:
+        case TOKEN_OK:
             emit_node(c, node->constructor_expr.payload);
-            emit_bytes(c, OP_RESULT_NEW, 0, line, col);  /* good */
+            emit_bytes(c, OP_RESULT_NEW, 0, line, col);  /* ok */
             break;
-        case TOKEN_BAD:
+        case TOKEN_ERR:
             emit_node(c, node->constructor_expr.payload);
-            emit_bytes(c, OP_RESULT_NEW, 1, line, col);  /* bad */
+            emit_bytes(c, OP_RESULT_NEW, 1, line, col);  /* err */
             break;
         case TOKEN_SOMETHING:
             emit_node(c, node->constructor_expr.payload);
@@ -2585,7 +3154,7 @@ static void emit_constructor(Compiler* c, ASTNode* node) {
     }
 }
 
-/* expr snag -> evaluate operand, then OP_SNAG (unwrap good / propagate bad). */
+/* expr snag -> evaluate operand, then OP_SNAG (unwrap ok / propagate err). */
 static void emit_snag(Compiler* c, ASTNode* node) {
     emit_node(c, node->snag_expr.operand);
     emit_byte(c, OP_SNAG, node->line, node->column);
@@ -2723,6 +3292,10 @@ static void emit_node(Compiler* c, ASTNode* node) {
         case NODE_BREED_DEF:
             emit_breed_def(c, node);
             break;
+        case NODE_ENUM_DEF:
+            /* Enum values are pre-registered by NODE_PROGRAM so references
+             * may appear before their declaration. */
+            break;
 
         /* Property access (non-call context) */
         case NODE_MEMBER:
@@ -2736,6 +3309,12 @@ static void emit_node(Compiler* c, ASTNode* node) {
 
         /* Program root */
         case NODE_PROGRAM: {
+            for (int i = 0; i < node->program.stmt_count; i++) {
+                ASTNode* stmt = node->program.stmts[i];
+                if (stmt != NULL && stmt->type == NODE_ENUM_DEF) {
+                    register_enum_values(stmt);
+                }
+            }
             for (int i = 0; i < node->program.stmt_count; i++) {
                 emit_node(c, node->program.stmts[i]);
             }
@@ -2788,6 +3367,7 @@ CompileResult compile(ASTNode* program, const char* source, bool repl_mode) {
 
     /* Clean up registries */
     free_breed_registry();
+    free_enum_registry();
     free_fn_defaults_registry();
 
     CompileResult result;
@@ -2798,6 +3378,9 @@ CompileResult compile(ASTNode* program, const char* source, bool repl_mode) {
 
 CompileResult compile_repl_persistent(ASTNode* program, const char* source,
                                        CompilerGlobals* globals) {
+    CompilerRegistrySnapshot registry_snapshot;
+    compiler_registry_snapshot_take(&registry_snapshot);
+
     Compiler compiler;
     init_compiler(&compiler, NULL, source);
 
@@ -2816,6 +3399,7 @@ CompileResult compile_repl_persistent(ASTNode* program, const char* source,
         commit_pending_globals(&compiler);
     } else {
         discard_pending_globals(&compiler);
+        compiler_registry_snapshot_restore(&registry_snapshot);
     }
 
     /* In REPL mode, do NOT free breed_registry and fn_defaults_registry.
@@ -2830,5 +3414,6 @@ CompileResult compile_repl_persistent(ASTNode* program, const char* source,
 
 void compiler_cleanup_repl_registries(void) {
     free_breed_registry();
+    free_enum_registry();
     free_fn_defaults_registry();
 }

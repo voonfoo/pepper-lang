@@ -1,6 +1,6 @@
 # Stress Test: Control Flow Edge Cases
-# Tests: deep if/elif/else, break/continue in nested loops,
-# early return, zero-length ranges, while never-execute, nested break
+# Tests: deep if/elif/else, break/continue in nested loops, stepped ranges,
+# labeled break/continue, early return, zero-length ranges, while never-execute
 
 # --- Test 1: Deeply nested if/elif/else (8 levels) ---
 bark("=== Test 1: Deep if/elif/else nesting ===")
@@ -280,6 +280,32 @@ sniff fib0.length() == 0 and fib1.length() == 1:
     bark("PASS: fibonacci edge cases (0, 1)")
 else:
     bark("FAIL: fibonacci edge cases")
+
+# --- Test 11: Stepped ranges and labeled loops ---
+bark("")
+bark("=== Test 11: Stepped ranges and labeled loops ===")
+mut descending_total: int = 0
+loop i in 10..0 step -3:
+    descending_total = descending_total + i
+
+mut visited: int = 0
+loop outer i in 0..4:
+    loop j in 0..4:
+        visited = visited + 1
+        sniff i == 1 and j == 2:
+            sit outer
+
+mut row_starts: int = 0
+loop next_row i in 0..3:
+    loop j in 0..3:
+        row_starts = row_starts + 1
+        sniff j == 0:
+            stay next_row
+
+sniff descending_total == 22 and visited == 7 and row_starts == 3:
+    bark("PASS: stepped ranges and labeled loops")
+else:
+    bark("FAIL: stepped ranges or labeled loops")
 
 bark("")
 bark("=== Control flow stress tests complete ===")

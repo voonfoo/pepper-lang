@@ -257,13 +257,13 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
                 case BONE_WILDCARD:
                     string_buffer_append(buf, "_", 1);
                     break;
-                case BONE_RESULT_GOOD:
-                    string_buffer_append(buf, "good(", 5);
+                case BONE_RESULT_OK:
+                    string_buffer_append(buf, "ok(", 3);
                     append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
                     string_buffer_append_char(buf, ')');
                     break;
-                case BONE_RESULT_BAD:
-                    string_buffer_append(buf, "bad(", 4);
+                case BONE_RESULT_ERR:
+                    string_buffer_append(buf, "err(", 4);
                     append_token_text(buf, node->dig_stmt.bone_binding_names[i]);
                     string_buffer_append_char(buf, ')');
                     break;
@@ -381,6 +381,10 @@ void ast_print(ASTNode* node, StringBuffer* buf) {
             ast_print(node->breed_def.members[i], buf);
         }
         string_buffer_append(buf, "))", 2);
+        break;
+
+    case NODE_ENUM_DEF:
+        string_buffer_append(buf, "(enum-def)", 11);
         break;
     }
 

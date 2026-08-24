@@ -22,10 +22,13 @@ bark("Hello, world!")
 
 `bark` is Pepper's print. Save it as `hello.poodle` and run it.
 
+Line comments start with `#`. Block comments use `#| ... |#`, may span lines,
+and can nest.
+
 ## 2. Variables and types
 
-Bindings are introduced with `let` (immutable) or `mut` (mutable), and carry an
-explicit type annotation:
+Bindings are introduced with `let` (immutable) or `mut` (mutable). Their type
+may be written explicitly or inferred from the initializer:
 
 ```poodle
 let name: str = "Rex"
@@ -34,17 +37,24 @@ age = age + 1          # mut can be reassigned; let cannot
 
 let pi: float = 3.14159
 let happy: bool = true
+let inferred = "Pepper"
 ```
 
-Pepper is statically typed and does not infer types for bindings — write the
-type. There is no implicit int/float conversion.
+Pepper remains statically typed when an annotation is omitted. Empty collection
+literals may need an explicit type because there is nothing to infer from.
+There is no implicit int/float conversion.
+
+Exponentiation is `**`: it is right-associative and binds tighter than unary
+operators, so `2 ** 3 ** 2` is `512` and `-2 ** 2` is `-4`. Compound power
+assignment is `**=`. Strings support lexicographic ordering with `<`, `<=`,
+`>`, and `>=` as well as equality.
 
 ## 3. Talking with f-strings
 
 ```poodle
-let dog: str = "Rex"
+let name: str = "Ada"
 let n: int = 4
-bark(f"{dog} is {n} years old")     # Rex is 4 years old
+bark(f"{name} has {n} tasks")       # Ada has 4 tasks
 ```
 
 Anything inside `{...}` is an expression. Use `{{` and `}}` for literal braces.
@@ -101,13 +111,19 @@ loop n in 1..101:
     total += n         # compound assignment
 bark(total)            # 5050
 
+loop n in 10..0 step -2:
+    bark(n)             # 10, 8, 6, 4, 2
+
 mut x: int = 8
 loop while x > 1:
     x = x / 2
     bark(x)
 ```
 
-`sit` breaks out of a loop; `stay` continues to the next iteration.
+`step` accepts any nonzero `int` expression; its sign determines the direction.
+`sit` breaks out of a loop; `stay` continues to the next iteration. Label a
+loop as `loop outer i in 0..10:` and use `sit outer` or `stay outer` to target
+it from a nested loop.
 
 ## 7. Collections
 
@@ -117,6 +133,14 @@ nums.push(4)
 nums.sort()
 bark(nums.join(", "))          # 1, 2, 3, 4
 bark(f"sum={nums.sum()} max={nums.max()}")
+
+nums.sort_desc()               # mutates and returns nums
+nums.insert(1, 9)
+bark(nums.remove_at(1))        # 9
+nums.extend([7, 8])
+nums.clear()
+
+bark("hé".chars())             # ["h", "é"]
 
 let ages: dict[str, int] = {"Rex": 3, "Fido": 5}
 bark(ages.get("Rex", 0))       # 3
@@ -161,7 +185,31 @@ let kitty: Cat = Cat(name: "Whiskers")
 bark(kitty.speak())            # Meow
 ```
 
-## 9. Pattern matching
+`static trick` defines a breed-level method called as `Cat.method()`. Static
+tricks have no `paw`; a static override is written `override static trick` and
+may call its parent implementation with `super`.
+
+## 9. Enums
+
+Enums are distinct named types with implicit or explicit nonnegative decimal
+values:
+
+```poodle
+enum Status:
+    Pending              # 0
+    Running = 4
+    Done                 # 5
+
+let status: Status = Status.Done
+let labels: dict[Status, str] = {Status.Pending: "waiting"}
+```
+
+An enum may have at most 255 members. Member names and values are unique; enum
+values are not interchangeable with plain integers or other enum types. They
+are hashable for dicts and sets, and top-level enum references may appear before
+their declaration.
+
+## 10. Pattern matching
 
 `dig` matches a value against `bone` arms. An `else` arm is required. All arms
 in one `dig` use the same kind of pattern — either literal values or bindings.
@@ -192,7 +240,7 @@ fn size(n: int): str:
             fetch "non-positive"
 ```
 
-## 10. Using the standard library
+## 11. Using the standard library
 
 Import individual functions with `retrieve ... from`:
 
@@ -202,7 +250,7 @@ bark(sqrt(2.0))                # 1.41421
 bark(PI)                       # 3.14159
 
 retrieve upper from "str"
-bark(upper("woof"))            # WOOF
+bark(upper("pepper"))          # PEPPER
 
 retrieve args from "os"
 bark(f"got {args().length()} arguments")
@@ -210,10 +258,17 @@ bark(f"got {args().length()} arguments")
 
 See [STDLIB.md](STDLIB.md) for the full library.
 
-## 11. The REPL
+Fallible operations use `result[T]`: `ok(value)` represents success and
+`err(message)` failure. Match them with `bone ok(value)` / `bone err(message)`,
+or use postfix `snag` to propagate an `err` from a function returning a result.
+
+## 12. The REPL
 
 Run `build/pepper` with no arguments. Definitions persist across inputs, you get
 type errors immediately, and a bad input never corrupts your session:
+
+Blocks, unclosed brackets, triple-quoted strings, and open `#| ... |#` comments
+use the `...>` continuation prompt. Exiting prints `Goodbye!`.
 
 ```
 🐕 pepper> let x: int = 21
@@ -227,5 +282,5 @@ See [REPL.md](REPL.md) for more.
 
 - [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md) — the full language spec
 - [STDLIB.md](STDLIB.md) — every library function
-- [KEYWORDS.md](KEYWORDS.md) — the dog-themed keyword cheat sheet
+- [KEYWORDS.md](KEYWORDS.md) — the keyword cheat sheet
 - `examples/` — runnable programs, from FizzBuzz to A* pathfinding

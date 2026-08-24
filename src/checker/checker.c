@@ -1,3 +1,4 @@
+
 #include "checker/checker.h"
 #include "diagnostic/diagnostic.h"
 #include "parser/ast.h"
@@ -47,6 +48,7 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_TUPLE:    return "(?)";
         case TYPE_MATRIX:   return "matrix";
         case TYPE_BREED:    return "<breed>";
+        case TYPE_ENUM:     return "<enum>";
         case TYPE_FUNCTION: return "fn(?)";
         case TYPE_RESULT:   return "result[?]";
         case TYPE_MAYBE:    return "maybe[?]";
@@ -109,6 +111,13 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
                 string_buffer_append(buf, type->breed.name, type->breed.name_len);
             } else {
                 string_buffer_append(buf, "<breed>", 7);
+            }
+            break;
+        case TYPE_ENUM:
+            if (type->enum_type.name != NULL) {
+                string_buffer_append(buf, type->enum_type.name, type->enum_type.name_len);
+            } else {
+                string_buffer_append(buf, "<enum>", 6);
             }
             break;
         case TYPE_FUNCTION:
@@ -200,6 +209,14 @@ bool types_equal(const PepperType* a, const PepperType* b) {
         return a->breed.name_len == b->breed.name_len &&
                memcmp(a->breed.name, b->breed.name, (size_t)a->breed.name_len) == 0;
     }
+    if (a->kind == TYPE_ENUM) {
+        if (a->enum_type.name == NULL || b->enum_type.name == NULL) {
+            return a->enum_type.name == b->enum_type.name;
+        }
+        return a->enum_type.name_len == b->enum_type.name_len &&
+               memcmp(a->enum_type.name, b->enum_type.name,
+                      (size_t)a->enum_type.name_len) == 0;
+    }
     if (a->kind == TYPE_FUNCTION) {
         if (a->function.param_count != b->function.param_count) return false;
         for (int i = 0; i < a->function.param_count; i++) {
@@ -254,6 +271,7 @@ typedef struct {
     PepperType return_type;
     bool accepts_any;          /* For bark() built-in: accept any arg type */
     bool numeric_args;         /* For math builtins: accept int OR float args */
+    bool is_static;            /* Breed 'static trick' -- called on the breed itself */
     int decl_line;
     int decl_column;
 } FunctionSignature;
@@ -345,6 +363,28 @@ typedef struct BreedInfo {
      * with prefix "BreedName.methodName" */
 } BreedInfo;
 
+/* ---------- Internal: EnumInfo ---------- */
+
+typedef struct EnumInfo {
+    const char* name;
+    int name_len;
+    const char** member_names;  /* arena */
+    int* member_name_lens;      /* arena */
+    int* member_values;         /* arena */
+    int member_count;
+} EnumInfo;
+
+/* Look up a member of an enum; returns its value or -1 when absent. */
+static int enum_member_value(EnumInfo* ei, const char* name, int len) {
+    for (int i = 0; i < ei->member_count; i++) {
+        if (ei->member_name_lens[i] == len &&
+            memcmp(ei->member_names[i], name, (size_t)len) == 0) {
+            return ei->member_values[i];
+        }
+    }
+    return -1;
+}
+
 /* ---------- Persistent type structs (malloc'd, for REPL CheckerState) ---------- */
 
 /* Persistent (malloc'd) equivalents of arena-allocated checker types.
@@ -364,6 +404,7 @@ typedef struct {
     PepperType return_type;
     bool accepts_any;
     bool numeric_args;
+    bool is_static;
 } PersistentFnSig;
 
 typedef struct PersistentBreedInfo {
@@ -411,6 +452,15 @@ static PepperType clone_type_malloc(const PepperType* src) {
                 for (int i = 0; i < src->tuple.count; i++) {
                     result.tuple.element_types[i] = clone_type_malloc(&src->tuple.element_types[i]);
                 }
+            }
+            break;
+        case TYPE_ENUM:
+            if (src->enum_type.name != NULL) {
+                char* ename_copy = malloc((size_t)(src->enum_type.name_len + 1));
+                memcpy(ename_copy, src->enum_type.name, (size_t)src->enum_type.name_len);
+                ename_copy[src->enum_type.name_len] = '\0';
+                result.enum_type.name = ename_copy;
+                result.enum_type.name_len = src->enum_type.name_len;
             }
             break;
         case TYPE_BREED:
@@ -491,6 +541,11 @@ static void free_type_malloc(PepperType* type) {
                 free((void*)type->breed.name);
             }
             break;
+        case TYPE_ENUM:
+            if (type->enum_type.name != NULL) {
+                free((void*)type->enum_type.name);
+            }
+            break;
         case TYPE_FUNCTION:
             if (type->function.param_types != NULL) {
                 for (int i = 0; i < type->function.param_count; i++) {
@@ -551,6 +606,16 @@ static bool types_assignable(const PepperType* target, const PepperType* source,
     return false;
 }
 
+/* Persistent enum info for REPL CheckerState (all malloc'd). */
+typedef struct {
+    char* name;
+    int name_len;
+    int member_count;
+    char** member_names;
+    int* member_name_lens;
+    int* member_values;
+} PersistentEnumInfo;
+
 /* ---------- Internal: Checker state ---------- */
 
 typedef struct {
@@ -560,21 +625,31 @@ typedef struct {
     SymbolTable symbols;
     Table functions;
     Table breeds;              /* breed name -> BreedInfo* */
+    Table enums;               /* enum name -> EnumInfo* */
     DynArray errors;
     int error_count;
     bool had_error;
     PepperType current_fn_return;
     bool in_function;
     bool in_method;            /* true when checking a breed method */
+    bool in_static;            /* true when checking a 'static trick' body (no paw) */
     const char* current_breed; /* breed name if in_method is true */
     int current_breed_len;
     bool in_override;          /* true when checking an overriding trick (for super validation) */
     const char* current_override_parent_breed;  /* parent breed name for super resolution */
     int current_override_parent_breed_len;
     int loop_depth;            /* 0 = not in loop, >0 = nested loop depth */
+    /* Labels of enclosing loops for `sit label` / `stay label` validation. */
+    struct { const char* name; int len; } loop_labels[32];
+    int loop_label_count;
     bool repl_mode;            /* true when running check_repl() */
     CheckerState* repl_state;  /* persistent state (only set in REPL mode) */
 } Checker;
+
+static PepperType check_breed_trick_call(Checker* c, ASTNode* node, Token method_name,
+                                    PepperType recv_type, bool class_level);
+
+static EnumInfo* find_enum(Checker* c, const char* name, int len);
 
 /* ---------- Error reporting ---------- */
 
@@ -607,6 +682,7 @@ static bool is_hashable_type_full(const PepperType* type) {
         case TYPE_FLOAT:
         case TYPE_STR:
         case TYPE_BOOL:
+        case TYPE_ENUM:
             return true;
         case TYPE_TUPLE:
             /* Tuple is hashable if all elements are hashable */
@@ -733,7 +809,7 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
 
         /* Enforce hashable key type (DICT-07) */
         if (!is_hashable_type_full(&key_type)) {
-            type_error(c, key_ann, "dict key type must be hashable (int, float, str, bool, or hashable tuple), got %s",
+            type_error(c, key_ann, "dict key type must be hashable (int, float, str, bool, enum, or hashable tuple), got %s",
                        type_name_full(&key_type));
             return TYPE_ERROR_VAL;
         }
@@ -761,7 +837,7 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
 
         /* Enforce hashable element type (SET-06) */
         if (!is_hashable_type_full(&elem_type)) {
-            type_error(c, elem_ann, "set element type must be hashable (int, float, str, bool, or hashable tuple), got %s",
+            type_error(c, elem_ann, "set element type must be hashable (int, float, str, bool, enum, or hashable tuple), got %s",
                        type_name_full(&elem_type));
             return TYPE_ERROR_VAL;
         }
@@ -790,6 +866,16 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
             result.kind = TYPE_BREED;
             result.breed.name = bi->name;
             result.breed.name_len = bi->name_len;
+            return result;
+        }
+
+        /* Or a registered enum name (int-backed named constant set) */
+        EnumInfo* ei = find_enum(c, name.start, name.length);
+        if (ei != NULL) {
+            PepperType result;
+            result.kind = TYPE_ENUM;
+            result.enum_type.name = ei->name;
+            result.enum_type.name_len = ei->name_len;
             return result;
         }
     }
@@ -1050,6 +1136,10 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
             type_error(c, node, "'paw' can only be used inside breed methods");
             return TYPE_ERROR_VAL;
         }
+        if (c->in_static) {
+            type_error(c, node, "'paw' is not available inside a static trick");
+            return TYPE_ERROR_VAL;
+        }
         /* Return the current breed type */
         PepperType result;
         result.kind = TYPE_BREED;
@@ -1065,11 +1155,11 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
          * If we reach here, it means super is used outside a call context.
          * Return the parent breed type for member access patterns. */
         if (!c->in_method) {
-            type_error(c, node, "'super' can only be used inside a breed trick, pup!");
+            type_error(c, node, "'super' can only be used inside a breed trick.");
             return TYPE_ERROR_VAL;
         }
         if (!c->in_override) {
-            type_error(c, node, "'super' can only be used inside an overriding trick, pup!");
+            type_error(c, node, "'super' can only be used inside an overriding trick.");
             return TYPE_ERROR_VAL;
         }
         /* Return the parent breed type so super.method() resolves properly */
@@ -1082,6 +1172,16 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
 
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
     if (sym == NULL) {
+        /* A bare enum name is a namespace, not a value. */
+        EnumInfo* ei = find_enum(c, name.start, name.length);
+        if (ei != NULL) {
+            type_error(c, node,
+                       "enum '%.*s' cannot be used as a value; access a member like %.*s.%.*s",
+                       name.length, name.start,
+                       name.length, name.start,
+                       ei->member_name_lens[0], ei->member_names[0]);
+            return TYPE_ERROR_VAL;
+        }
         char sugg[128];
         name_suggestion(c, name.start, name.length, sugg, sizeof(sugg));
         type_error(c, node, "undefined variable '%.*s'%s", name.length, name.start, sugg);
@@ -1145,6 +1245,23 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
         case TOKEN_STAR:
         case TOKEN_SLASH:
         case TOKEN_PERCENT:
+        case TOKEN_POW:
+            if (op == TOKEN_POW) {
+                /* int ** int -> int (negative exponent is a runtime error);
+                 * any float operand -> float. */
+                if (left_type.kind == TYPE_INT && right_type.kind == TYPE_INT)
+                    return TYPE_INT_VAL;
+                if ((left_type.kind == TYPE_FLOAT &&
+                     (right_type.kind == TYPE_FLOAT || right_type.kind == TYPE_INT)) ||
+                    (left_type.kind == TYPE_INT && right_type.kind == TYPE_FLOAT) ||
+                    (left_type.kind == TYPE_FLOAT && right_type.kind == TYPE_FLOAT))
+                    return TYPE_FLOAT_VAL;
+                type_error(c, node,
+                           "type error: operator '**' requires numeric operands, got %s and %s",
+                           type_name(left_type.kind),
+                           type_name(right_type.kind));
+                return TYPE_ERROR_VAL;
+            }
             if (left_type.kind == TYPE_INT && right_type.kind == TYPE_INT)
                 return TYPE_INT_VAL;
             if (left_type.kind == TYPE_FLOAT && right_type.kind == TYPE_FLOAT)
@@ -1157,7 +1274,7 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
             if (left_type.kind == TYPE_MATRIX && right_type.kind == TYPE_MATRIX) {
                 /* Only +, -, * (not / or %) */
                 if (op == TOKEN_SLASH || op == TOKEN_PERCENT) {
-                    type_error(c, node, "type error: operator '%s' not supported for matrix, pup! Use element-wise methods.",
+                    type_error(c, node, "type error: operator '%s' not supported for matrix. Use element-wise methods.",
                                token_type_name(op));
                     return TYPE_ERROR_VAL;
                 }
@@ -1169,7 +1286,7 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
                 ((left_type.kind == TYPE_FLOAT || left_type.kind == TYPE_INT) &&
                  right_type.kind == TYPE_MATRIX)) {
                 if (op == TOKEN_SLASH || op == TOKEN_PERCENT) {
-                    type_error(c, node, "type error: operator '%s' not supported for matrix scalar operations, pup!",
+                    type_error(c, node, "type error: operator '%s' not supported for matrix scalar operations.",
                                token_type_name(op));
                     return TYPE_ERROR_VAL;
                 }
@@ -1200,6 +1317,15 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
         /* Comparison: ==, !=, <, >, <=, >= */
         case TOKEN_EQUAL_EQUAL:
         case TOKEN_BANG_EQUAL:
+            /* Same-enum equality (members compare by int value) */
+            if (left_type.kind == TYPE_ENUM) {
+                if (types_equal(&left_type, &right_type)) return TYPE_BOOL_VAL;
+                type_error(c, node,
+                           "type error: cannot compare %s with %s",
+                           type_name_full(&left_type),
+                           type_name_full(&right_type));
+                return TYPE_ERROR_VAL;
+            }
             /* Same-type equality for int, float, str, bool */
             if (left_type.kind == right_type.kind &&
                 (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
@@ -1223,9 +1349,19 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
         case TOKEN_LESS_EQUAL:
         case TOKEN_GREATER:
         case TOKEN_GREATER_EQUAL:
-            /* Ordering only for int, float */
+            /* Same-enum ordering (members compare by int value) */
+            if (left_type.kind == TYPE_ENUM) {
+                if (types_equal(&left_type, &right_type)) return TYPE_BOOL_VAL;
+                type_error(c, node,
+                           "type error: cannot order %s with %s",
+                           type_name_full(&left_type),
+                           type_name_full(&right_type));
+                return TYPE_ERROR_VAL;
+            }
+            /* Ordering for int, float, and str (lexicographic by code point) */
             if (left_type.kind == right_type.kind &&
-                (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT))
+                (left_type.kind == TYPE_INT || left_type.kind == TYPE_FLOAT ||
+                 left_type.kind == TYPE_STR))
                 return TYPE_BOOL_VAL;
             type_error(c, node,
                        "type error: operator '%s' not supported for %s and %s",
@@ -1296,7 +1432,7 @@ static PepperType check_var_decl(Checker* c, ASTNode* node) {
         PepperType init_type = check_node(c, node->var_decl.initializer, NULL);
         /* No annotation -- infer from initializer */
         if (init_type.kind == TYPE_ARRAY && init_type.array.element_type == NULL) {
-            type_error(c, node, "cannot infer type of empty array, pup! Add a type annotation");
+            type_error(c, node, "cannot infer type of empty array; add a type annotation");
             return TYPE_ERROR_VAL;
         }
         var_type = init_type;
@@ -1342,7 +1478,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
         }
 
         if (obj_type.kind == TYPE_TUPLE) {
-            type_error(c, node, "Ruh-roh! Tuples are immutable -- can't assign to tuple elements, pup!");
+            type_error(c, node, "Tuples are immutable -- can't assign to tuple elements.");
             return TYPE_ERROR_VAL;
         }
 
@@ -1376,7 +1512,7 @@ static PepperType check_assign(Checker* c, ASTNode* node) {
             }
             return TYPE_VOID_VAL;
         }
-        type_error(c, node, "only arrays and dicts support index assignment, pup!");
+        type_error(c, node, "only arrays and dicts support index assignment.");
         return TYPE_ERROR_VAL;
     }
 
@@ -1489,6 +1625,25 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
     Token method_name = member_node->member.name;
 
     /* Type-check the receiver */
+    /* Class-level call: `BreedName.trick(...)` where BreedName is a breed
+     * namespace (breeds are not variables, so plain lookup would fail). */
+    if (receiver != NULL && receiver->type == NODE_IDENTIFIER) {
+        Token oname = receiver->identifier.name;
+        if (symtable_lookup(&c->symbols, oname.start, oname.length) == NULL) {
+            BreedInfo* ns_bi = (BreedInfo*)table_get(&c->breeds,
+                                                      oname.start, oname.length);
+            if (ns_bi != NULL) {
+                PepperType ns_type;
+                ns_type.kind = TYPE_BREED;
+                ns_type.breed.name = ns_bi->name;
+                ns_type.breed.name_len = ns_bi->name_len;
+                PepperType result2 = check_breed_trick_call(c, node, method_name,
+                                                        ns_type, true);
+                return result2;
+            }
+        }
+    }
+
     PepperType recv_type = check_node(c, receiver, NULL);
     if (recv_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
 
@@ -1496,14 +1651,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* String methods */
         if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "length() takes no arguments, pup!");
+                type_error(c, node, "length() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
         }
         if (method_name.length == 8 && memcmp(method_name.start, "contains", 8) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "contains() takes exactly 1 argument, pup!");
+                type_error(c, node, "contains() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1517,7 +1672,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "find() takes exactly 1 argument, pup!");
+                type_error(c, node, "find() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1531,7 +1686,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 5 && memcmp(method_name.start, "slice", 5) == 0) {
             if (node->call.arg_count != 2) {
-                type_error(c, node, "slice() takes exactly 2 arguments, pup!");
+                type_error(c, node, "slice() takes exactly 2 arguments.");
                 return TYPE_ERROR_VAL;
             }
             for (int i = 0; i < 2; i++) {
@@ -1547,7 +1702,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 5 && memcmp(method_name.start, "split", 5) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "split() takes exactly 1 argument, pup!");
+                type_error(c, node, "split() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1563,9 +1718,20 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             result.array.element_type = clone_type(&TYPE_STR_VAL, c->arena);
             return result;
         }
+        if (method_name.length == 5 && memcmp(method_name.start, "chars", 5) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "chars() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            /* Returns [str] -- one single-codepoint string per character */
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = clone_type(&TYPE_STR_VAL, c->arena);
+            return result;
+        }
         if (method_name.length == 5 && memcmp(method_name.start, "count", 5) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "count() takes exactly 1 argument, pup!");
+                type_error(c, node, "count() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1579,14 +1745,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "reverse() takes no arguments, pup!");
+                type_error(c, node, "reverse() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_STR_VAL;
         }
         if (method_name.length == 7 && memcmp(method_name.start, "char_at", 7) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "char_at() takes exactly 1 argument, pup!");
+                type_error(c, node, "char_at() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1599,10 +1765,10 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             return TYPE_STR_VAL;
         }
         if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
-            type_error(c, node, "join() is not available on strings, pup! (use on arrays)");
+            type_error(c, node, "join() is not available on strings (arrays only)");
             return TYPE_ERROR_VAL;
         }
-        type_error(c, node, "string has no method '%.*s', pup! Available methods: length, contains, slice, split",
+        type_error(c, node, "string has no method '%.*s'. Available methods: length, contains, slice, split, chars, count, reverse, char_at",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -1611,14 +1777,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* Array methods */
         if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "length() takes no arguments, pup!");
+                type_error(c, node, "length() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
         }
         if (method_name.length == 4 && memcmp(method_name.start, "push", 4) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "push() takes exactly 1 argument, pup!");
+                type_error(c, node, "push() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1634,14 +1800,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 4 && memcmp(method_name.start, "sort", 4) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "sort() takes no arguments, pup!");
+                type_error(c, node, "sort() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             if (recv_type.array.element_type != NULL) {
                 PepperTypeKind ek = recv_type.array.element_type->kind;
                 if (ek != TYPE_INT && ek != TYPE_FLOAT && ek != TYPE_STR &&
                     ek != TYPE_BOOL && ek != TYPE_ERROR) {
-                    type_error(c, node, "sort() needs an array of int, float, str, or bool, pup!");
+                    type_error(c, node, "sort() needs an array of int, float, str, or bool.");
                     return TYPE_ERROR_VAL;
                 }
             }
@@ -1649,14 +1815,98 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 7 && memcmp(method_name.start, "reverse", 7) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "reverse() takes no arguments, pup!");
+                type_error(c, node, "reverse() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return recv_type;  /* reverses in place, returns the array */
         }
+
+        if (method_name.length == 9 && memcmp(method_name.start, "sort_desc", 9) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "sort_desc() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            if (recv_type.array.element_type != NULL) {
+                PepperTypeKind ek = recv_type.array.element_type->kind;
+                if (ek != TYPE_INT && ek != TYPE_FLOAT && ek != TYPE_STR &&
+                    ek != TYPE_BOOL && ek != TYPE_ERROR) {
+                    type_error(c, node, "sort_desc() needs an array of int, float, str, or bool.");
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return recv_type;  /* sorts in place descending, returns the array */
+        }
+        if (method_name.length == 5 && memcmp(method_name.start, "clear", 5) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "clear() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* removes all elements, returns the array */
+        }
+        if (method_name.length == 6 && memcmp(method_name.start, "insert", 6) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "insert() takes exactly 2 arguments (index, value).");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType idx_type = check_node(c, node->call.args[0], NULL);
+            if (idx_type.kind != TYPE_INT && idx_type.kind != TYPE_ERROR) {
+                type_error(c, node->call.args[0],
+                           "insert() index must be int, got %s",
+                           type_name(idx_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[1], NULL);
+            if (arg_type.kind != TYPE_ERROR && recv_type.array.element_type != NULL &&
+                !types_equal(&arg_type, recv_type.array.element_type)) {
+                type_error(c, node->call.args[1],
+                           "insert() value must be %s, got %s",
+                           type_name_full(recv_type.array.element_type),
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* inserts in place, returns the array */
+        }
+        if (method_name.length == 9 && memcmp(method_name.start, "remove_at", 9) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "remove_at() takes exactly 1 argument (index).");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType idx_type = check_node(c, node->call.args[0], NULL);
+            if (idx_type.kind != TYPE_INT && idx_type.kind != TYPE_ERROR) {
+                type_error(c, node->call.args[0],
+                           "remove_at() index must be int, got %s",
+                           type_name(idx_type.kind));
+                return TYPE_ERROR_VAL;
+            }
+            return (recv_type.array.element_type != NULL)
+                       ? *recv_type.array.element_type : TYPE_ERROR_VAL;
+        }
+        if (method_name.length == 6 && memcmp(method_name.start, "extend", 6) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "extend() takes exactly 1 argument (an array).");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_ARRAY) {
+                type_error(c, node->call.args[0],
+                           "extend() argument must be an array, got %s",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            if (arg_type.kind == TYPE_ARRAY &&
+                recv_type.array.element_type != NULL &&
+                arg_type.array.element_type != NULL &&
+                !types_equal(recv_type.array.element_type, arg_type.array.element_type)) {
+                type_error(c, node->call.args[0],
+                           "extend() argument must be %s, got %s",
+                           type_name_full(&recv_type), type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return recv_type;  /* appends in place, returns the array */
+        }
         if (method_name.length == 3 && memcmp(method_name.start, "sum", 3) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "sum() takes no arguments, pup!");
+                type_error(c, node, "sum() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             if (recv_type.array.element_type != NULL) {
@@ -1664,7 +1914,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                 if (ek == TYPE_INT) return TYPE_INT_VAL;
                 if (ek == TYPE_FLOAT) return TYPE_FLOAT_VAL;
                 if (ek != TYPE_ERROR) {
-                    type_error(c, node, "sum() needs an array of int or float, pup!");
+                    type_error(c, node, "sum() needs an array of int or float.");
                     return TYPE_ERROR_VAL;
                 }
             }
@@ -1672,7 +1922,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 8 && memcmp(method_name.start, "index_of", 8) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "index_of() takes exactly 1 argument, pup!");
+                type_error(c, node, "index_of() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1688,7 +1938,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 5 && memcmp(method_name.start, "count", 5) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "count() takes exactly 1 argument, pup!");
+                type_error(c, node, "count() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1704,14 +1954,14 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 6 && memcmp(method_name.start, "unique", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "unique() takes no arguments, pup!");
+                type_error(c, node, "unique() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return recv_type;  /* same array type [T] */
         }
         if (method_name.length == 9 && memcmp(method_name.start, "enumerate", 9) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "enumerate() takes no arguments, pup!");
+                type_error(c, node, "enumerate() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             /* enumerate() -> [(int, T)] : array of (index, element) tuples. */
@@ -1731,7 +1981,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         if (method_name.length == 3 &&
             (memcmp(method_name.start, "min", 3) == 0 || memcmp(method_name.start, "max", 3) == 0)) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "min()/max() takes no arguments, pup!");
+                type_error(c, node, "min()/max() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             if (recv_type.array.element_type != NULL) {
@@ -1740,7 +1990,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                     return *recv_type.array.element_type;
                 }
                 if (ek != TYPE_ERROR) {
-                    type_error(c, node, "min()/max() needs an array of int, float, or str, pup!");
+                    type_error(c, node, "min()/max() needs an array of int, float, or str.");
                     return TYPE_ERROR_VAL;
                 }
             }
@@ -1748,7 +1998,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 3 && memcmp(method_name.start, "pop", 3) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "pop() takes no arguments, pup!");
+                type_error(c, node, "pop() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             if (recv_type.array.element_type != NULL) {
@@ -1758,7 +2008,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         }
         if (method_name.length == 4 && memcmp(method_name.start, "join", 4) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "join() takes exactly 1 argument, pup!");
+                type_error(c, node, "join() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1773,12 +2023,12 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* elements() -> [T] -- returns self (arrays are already indexable) */
         if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "elements() takes no arguments, pup!");
+                type_error(c, node, "elements() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return recv_type;  /* Returns same array type */
         }
-        type_error(c, node, "array has no method '%.*s', pup! Available methods: push, pop, length, join, elements",
+        type_error(c, node, "array has no method '%.*s'. Available methods: length, push, pop, sort, sort_desc, reverse, clear, insert, remove_at, extend, sum, min, max, index_of, count, unique, enumerate, join, elements",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -1787,7 +2037,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* has(key) -> bool */
         if (method_name.length == 3 && memcmp(method_name.start, "has", 3) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "has() takes exactly 1 argument, pup!");
+                type_error(c, node, "has() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1804,7 +2054,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* get(key, default) -> V */
         if (method_name.length == 3 && memcmp(method_name.start, "get", 3) == 0) {
             if (node->call.arg_count != 2) {
-                type_error(c, node, "get() takes exactly 2 arguments (key, default), pup!");
+                type_error(c, node, "get() takes exactly 2 arguments (key, default).");
                 return TYPE_ERROR_VAL;
             }
             PepperType key_arg = check_node(c, node->call.args[0], NULL);
@@ -1831,7 +2081,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* find(key) -> maybe[V] : safe lookup without a default */
         if (method_name.length == 4 && memcmp(method_name.start, "find", 4) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "find() takes exactly 1 argument (key), pup!");
+                type_error(c, node, "find() takes exactly 1 argument (key).");
                 return TYPE_ERROR_VAL;
             }
             PepperType key_arg = check_node(c, node->call.args[0], NULL);
@@ -1850,7 +2100,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* remove(key) -> void */
         if (method_name.length == 6 && memcmp(method_name.start, "remove", 6) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "remove() takes exactly 1 argument, pup!");
+                type_error(c, node, "remove() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1867,7 +2117,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* length() -> int */
         if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "length() takes no arguments, pup!");
+                type_error(c, node, "length() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
@@ -1875,7 +2125,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* keys() -> [K] */
         if (method_name.length == 4 && memcmp(method_name.start, "keys", 4) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "keys() takes no arguments, pup!");
+                type_error(c, node, "keys() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             PepperType result;
@@ -1886,7 +2136,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* values() -> [V] */
         if (method_name.length == 6 && memcmp(method_name.start, "values", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "values() takes no arguments, pup!");
+                type_error(c, node, "values() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             PepperType result;
@@ -1897,7 +2147,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* items() -> [(K, V)] : array of (key, value) tuples */
         if (method_name.length == 5 && memcmp(method_name.start, "items", 5) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "items() takes no arguments, pup!");
+                type_error(c, node, "items() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             PepperType* tup = arena_new(c->arena, PepperType, 2);
@@ -1917,7 +2167,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* merge(other) -> dict[K, V] */
         if (method_name.length == 5 && memcmp(method_name.start, "merge", 5) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "merge() takes exactly 1 argument, pup!");
+                type_error(c, node, "merge() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1930,7 +2180,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             }
             return recv_type;  /* Returns a new dict of the same type */
         }
-        type_error(c, node, "%s has no method '%.*s', pup! Available methods: has, get, remove, length, keys, values, merge",
+        type_error(c, node, "%s has no method '%.*s'. Available methods: has, get, remove, length, keys, values, merge",
                    type_name_full(&recv_type), method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -1939,7 +2189,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* add(value) -> void */
         if (method_name.length == 3 && memcmp(method_name.start, "add", 3) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "add() takes exactly 1 argument, pup!");
+                type_error(c, node, "add() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1956,7 +2206,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* remove(value) -> void */
         if (method_name.length == 6 && memcmp(method_name.start, "remove", 6) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "remove() takes exactly 1 argument, pup!");
+                type_error(c, node, "remove() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1973,7 +2223,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* has(value) -> bool */
         if (method_name.length == 3 && memcmp(method_name.start, "has", 3) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "has() takes exactly 1 argument, pup!");
+                type_error(c, node, "has() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -1990,7 +2240,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* length() -> int */
         if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "length() takes no arguments, pup!");
+                type_error(c, node, "length() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
@@ -1998,7 +2248,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* union(other) -> set[T] */
         if (method_name.length == 5 && memcmp(method_name.start, "union", 5) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "union() takes exactly 1 argument, pup!");
+                type_error(c, node, "union() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -2014,7 +2264,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* intersect(other) -> set[T] */
         if (method_name.length == 9 && memcmp(method_name.start, "intersect", 9) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "intersect() takes exactly 1 argument, pup!");
+                type_error(c, node, "intersect() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -2030,7 +2280,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* diff(other) -> set[T] */
         if (method_name.length == 4 && memcmp(method_name.start, "diff", 4) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "diff() takes exactly 1 argument, pup!");
+                type_error(c, node, "diff() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
@@ -2046,7 +2296,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* elements() -> [T] -- returns array of set elements */
         if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "elements() takes no arguments, pup!");
+                type_error(c, node, "elements() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             PepperType result;
@@ -2054,7 +2304,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             result.array.element_type = recv_type.set.element_type;
             return result;
         }
-        type_error(c, node, "%s has no method '%.*s', pup! Available methods: add, remove, has, length, union, intersect, diff, elements",
+        type_error(c, node, "%s has no method '%.*s'. Available methods: add, remove, has, length, union, intersect, diff, elements",
                    type_name_full(&recv_type), method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -2063,7 +2313,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* length() -> int */
         if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "length() takes no arguments, pup!");
+                type_error(c, node, "length() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
@@ -2071,7 +2321,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* elements() -> [?] (for for-each loop compatibility) */
         if (method_name.length == 8 && memcmp(method_name.start, "elements", 8) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "elements() takes no arguments, pup!");
+                type_error(c, node, "elements() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             /* Returns an array -- pick element type from tuple elements.
@@ -2093,7 +2343,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             result.array.element_type = elem_type;
             return result;
         }
-        type_error(c, node, "tuple has no method '%.*s', pup! Available methods: length, elements",
+        type_error(c, node, "tuple has no method '%.*s'. Available methods: length, elements",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
@@ -2102,13 +2352,13 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* get(row, col) -> float */
         if (method_name.length == 3 && memcmp(method_name.start, "get", 3) == 0) {
             if (node->call.arg_count != 2) {
-                type_error(c, node, "get() takes exactly 2 arguments (row, col), pup!");
+                type_error(c, node, "get() takes exactly 2 arguments (row, col).");
                 return TYPE_ERROR_VAL;
             }
             for (int i = 0; i < 2; i++) {
                 PepperType arg_type = check_node(c, node->call.args[i], NULL);
                 if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
-                    type_error(c, node->call.args[i], "get() argument %d must be int, got %s, pup!",
+                    type_error(c, node->call.args[i], "get() argument %d must be int, got %s.",
                                i + 1, type_name_full(&arg_type));
                     return TYPE_ERROR_VAL;
                 }
@@ -2118,13 +2368,13 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* set(row, col, value) -> void */
         if (method_name.length == 3 && memcmp(method_name.start, "set", 3) == 0) {
             if (node->call.arg_count != 3) {
-                type_error(c, node, "set() takes exactly 3 arguments (row, col, value), pup!");
+                type_error(c, node, "set() takes exactly 3 arguments (row, col, value).");
                 return TYPE_ERROR_VAL;
             }
             for (int i = 0; i < 2; i++) {
                 PepperType arg_type = check_node(c, node->call.args[i], NULL);
                 if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
-                    type_error(c, node->call.args[i], "set() argument %d must be int, got %s, pup!",
+                    type_error(c, node->call.args[i], "set() argument %d must be int, got %s.",
                                i + 1, type_name_full(&arg_type));
                     return TYPE_ERROR_VAL;
                 }
@@ -2132,7 +2382,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
             PepperType val_type = check_node(c, node->call.args[2], NULL);
             if (val_type.kind != TYPE_ERROR &&
                 val_type.kind != TYPE_INT && val_type.kind != TYPE_FLOAT) {
-                type_error(c, node->call.args[2], "set() value must be numeric (int or float), got %s, pup!",
+                type_error(c, node->call.args[2], "set() value must be numeric (int or float), got %s.",
                            type_name_full(&val_type));
                 return TYPE_ERROR_VAL;
             }
@@ -2141,7 +2391,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* rows() -> int */
         if (method_name.length == 4 && memcmp(method_name.start, "rows", 4) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "rows() takes no arguments, pup!");
+                type_error(c, node, "rows() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
@@ -2149,7 +2399,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* cols() -> int */
         if (method_name.length == 4 && memcmp(method_name.start, "cols", 4) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "cols() takes no arguments, pup!");
+                type_error(c, node, "cols() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_INT_VAL;
@@ -2157,7 +2407,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* transpose() -> matrix */
         if (method_name.length == 9 && memcmp(method_name.start, "transpose", 9) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "transpose() takes no arguments, pup!");
+                type_error(c, node, "transpose() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_MATRIX_VAL;
@@ -2165,12 +2415,12 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* dot(other) -> matrix */
         if (method_name.length == 3 && memcmp(method_name.start, "dot", 3) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "dot() takes exactly 1 argument, pup!");
+                type_error(c, node, "dot() takes exactly 1 argument.");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_MATRIX) {
-                type_error(c, node->call.args[0], "dot() argument must be matrix, got %s, pup!",
+                type_error(c, node->call.args[0], "dot() argument must be matrix, got %s.",
                            type_name_full(&arg_type));
                 return TYPE_ERROR_VAL;
             }
@@ -2179,7 +2429,7 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* trace() -> float */
         if (method_name.length == 5 && memcmp(method_name.start, "trace", 5) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "trace() takes no arguments, pup!");
+                type_error(c, node, "trace() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_FLOAT_VAL;
@@ -2187,21 +2437,43 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         /* determinant() -> float */
         if (method_name.length == 11 && memcmp(method_name.start, "determinant", 11) == 0) {
             if (node->call.arg_count != 0) {
-                type_error(c, node, "determinant() takes no arguments, pup!");
+                type_error(c, node, "determinant() takes no arguments.");
                 return TYPE_ERROR_VAL;
             }
             return TYPE_FLOAT_VAL;
         }
-        type_error(c, node, "matrix has no method '%.*s', pup! Available: get, set, rows, cols, transpose, dot, trace, determinant",
+        type_error(c, node, "matrix has no method '%.*s'. Available: get, set, rows, cols, transpose, dot, trace, determinant",
                    method_name.length, method_name.start);
         return TYPE_ERROR_VAL;
     }
 
     if (recv_type.kind == TYPE_BREED) {
-        /* Breed instance method call */
-        BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
-                                               recv_type.breed.name,
-                                               recv_type.breed.name_len);
+        /* Breed trick call -- full validation lives in check_method_call. */
+        return check_breed_trick_call(c, node, method_name, recv_type,
+                                 receiver != NULL && receiver->type == NODE_MEMBER &&
+                                 receiver->member.object != NULL &&
+                                 receiver->member.object->type == NODE_IDENTIFIER &&
+                                 symtable_lookup(&c->symbols,
+                                     receiver->member.object->identifier.name.start,
+                                     receiver->member.object->identifier.name.length) == NULL &&
+                                 table_get(&c->breeds,
+                                     receiver->member.object->identifier.name.start,
+                                     receiver->member.object->identifier.name.length) != NULL);
+    }
+
+    type_error(c, node, "type '%s' has no methods.",
+               type_name_full(&recv_type));
+    return TYPE_ERROR_VAL;
+}
+
+/* Type-check a call of the form <breed-expr>.<trick>(args).
+ * class_level marks a breed-namespace call: Breed.trick(...). */
+static PepperType check_breed_trick_call(Checker* c, ASTNode* node, Token method_name,
+                                    PepperType recv_type, bool class_level) {
+    BreedInfo* bi = (BreedInfo*)table_get(&c->breeds,
+                                           recv_type.breed.name,
+                                           recv_type.breed.name_len);
+
         if (bi == NULL) {
             type_error(c, node, "unknown breed '%.*s'",
                        recv_type.breed.name_len, recv_type.breed.name);
@@ -2223,6 +2495,31 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         FunctionSignature* sig = (FunctionSignature*)table_get(&c->functions, key_buf, key_len);
         if (sig == NULL) {
             type_error(c, node, "breed '%.*s' has no method '%.*s'",
+                       bi->name_len, bi->name,
+                       method_name.length, method_name.start);
+            return TYPE_ERROR_VAL;
+        }
+
+        memset(&node->call.resolved_method_owner, 0, sizeof(Token));
+        node->call.resolved_method_owner.start = bi->name;
+        node->call.resolved_method_owner.length = bi->name_len;
+
+        /* static tricks are called on the breed itself (Breed.trick(...));
+         * instance tricks on an instance (paw/variable.trick(...)). */
+        bool class_level_call = class_level;
+
+        if (sig->is_static && !class_level_call) {
+            type_error(c, node,
+                       "static trick '%.*s' must be called on the breed: %.*s.%.*s(...)",
+                       method_name.length, method_name.start,
+                       bi->name_len, bi->name,
+                       method_name.length, method_name.start);
+            return TYPE_ERROR_VAL;
+        }
+        if (!sig->is_static && class_level_call) {
+            type_error(c, node,
+                       "trick '%.*s' needs an instance; %.*s.%.*s(...) is a breed-level call",
+                       method_name.length, method_name.start,
                        bi->name_len, bi->name,
                        method_name.length, method_name.start);
             return TYPE_ERROR_VAL;
@@ -2260,16 +2557,12 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
                            method_name.length, method_name.start,
                            type_name_full(&sig->param_types[i]),
                            type_name_full(&arg_type));
-            }
         }
 
-        return sig->return_type;
-    }
-
-    type_error(c, node, "type '%s' has no methods, pup!",
-               type_name_full(&recv_type));
-    return TYPE_ERROR_VAL;
 }
+    return sig->return_type;
+}
+
 
 /* ---------- Index expression type checking ---------- */
 
@@ -2326,14 +2619,14 @@ static PepperType check_index_expr(Checker* c, ASTNode* node) {
         /* Constant-only index access for type safety */
         ASTNode* idx_node = node->index_expr.index;
         if (idx_node->type != NODE_LITERAL || idx_node->literal.value.type != TOKEN_INT_LITERAL) {
-            type_error(c, node, "tuple index must be a constant integer, pup! Destructure with 'let (x, y) = t' for dynamic access.");
+            type_error(c, node, "tuple index must be a constant integer. Destructure with 'let (x, y) = t' for dynamic access.");
             return TYPE_ERROR_VAL;
         }
 
         /* Parse the integer value from the token */
         int64_t idx = strtoll(idx_node->literal.value.start, NULL, 10);
         if (idx < 0 || idx >= obj_type.tuple.count) {
-            type_error(c, node, "tuple index %d out of bounds (tuple has %d elements), pup!",
+            type_error(c, node, "tuple index %d out of bounds (tuple has %d elements).",
                        (int)idx, obj_type.tuple.count);
             return TYPE_ERROR_VAL;
         }
@@ -2342,7 +2635,7 @@ static PepperType check_index_expr(Checker* c, ASTNode* node) {
         return obj_type.tuple.element_types[idx];
     }
 
-    type_error(c, node, "type '%s' is not indexable, pup!",
+    type_error(c, node, "type '%s' is not indexable.",
                type_name_full(&obj_type));
     return TYPE_ERROR_VAL;
 }
@@ -2367,12 +2660,12 @@ static PepperType check_call(Checker* c, ASTNode* node) {
 
         if (method.length == 8 && memcmp(method.start, "identity", 8) == 0) {
             if (node->call.arg_count != 1) {
-                type_error(c, node, "Matrix.identity() takes exactly 1 argument (n), pup!");
+                type_error(c, node, "Matrix.identity() takes exactly 1 argument (n).");
                 return TYPE_ERROR_VAL;
             }
             PepperType arg_type = check_node(c, node->call.args[0], NULL);
             if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
-                type_error(c, node->call.args[0], "Matrix.identity() argument must be int, got %s, pup!",
+                type_error(c, node->call.args[0], "Matrix.identity() argument must be int, got %s.",
                            type_name_full(&arg_type));
                 return TYPE_ERROR_VAL;
             }
@@ -2381,13 +2674,13 @@ static PepperType check_call(Checker* c, ASTNode* node) {
 
         if (method.length == 5 && memcmp(method.start, "zeros", 5) == 0) {
             if (node->call.arg_count != 2) {
-                type_error(c, node, "Matrix.zeros() takes exactly 2 arguments (rows, cols), pup!");
+                type_error(c, node, "Matrix.zeros() takes exactly 2 arguments (rows, cols).");
                 return TYPE_ERROR_VAL;
             }
             for (int i = 0; i < 2; i++) {
                 PepperType arg_type = check_node(c, node->call.args[i], NULL);
                 if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
-                    type_error(c, node->call.args[i], "Matrix.zeros() argument %d must be int, got %s, pup!",
+                    type_error(c, node->call.args[i], "Matrix.zeros() argument %d must be int, got %s.",
                                i + 1, type_name_full(&arg_type));
                     return TYPE_ERROR_VAL;
                 }
@@ -2395,7 +2688,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             return TYPE_MATRIX_VAL;
         }
 
-        type_error(c, node, "Matrix has no static method '%.*s', pup! Available: identity(n), zeros(rows, cols)",
+        type_error(c, node, "Matrix has no static method '%.*s'. Available: identity(n), zeros(rows, cols)",
                    method.length, method.start);
         return TYPE_ERROR_VAL;
     }
@@ -2407,11 +2700,11 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         memcmp(callee->member.object->identifier.name.start, "super", 5) == 0) {
 
         if (!c->in_method) {
-            type_error(c, node, "'super' can only be used inside a breed trick, pup!");
+            type_error(c, node, "'super' can only be used inside a breed trick.");
             return TYPE_ERROR_VAL;
         }
         if (!c->in_override) {
-            type_error(c, node, "'super' can only be used inside an overriding trick, pup!");
+            type_error(c, node, "'super' can only be used inside an overriding trick.");
             return TYPE_ERROR_VAL;
         }
 
@@ -2427,18 +2720,30 @@ static PepperType check_call(Checker* c, ASTNode* node) {
 
         FunctionSignature* sig = (FunctionSignature*)table_get(&c->functions, pkey, pkey_len);
         if (sig == NULL) {
-            type_error(c, node, "parent breed '%.*s' has no trick '%.*s', pup!",
+            type_error(c, node, "parent breed '%.*s' has no trick '%.*s'.",
                        c->current_override_parent_breed_len, c->current_override_parent_breed,
                        method_name.length, method_name.start);
             return TYPE_ERROR_VAL;
         }
+        if (sig->is_static != c->in_static) {
+            type_error(c, node,
+                       "super.%.*s() is %s, but the overriding trick is %s.",
+                       method_name.length, method_name.start,
+                       sig->is_static ? "static" : "an instance trick",
+                       c->in_static ? "static" : "an instance trick");
+            return TYPE_ERROR_VAL;
+        }
+
+        memset(&node->call.resolved_method_owner, 0, sizeof(Token));
+        node->call.resolved_method_owner.start = c->current_override_parent_breed;
+        node->call.resolved_method_owner.length = c->current_override_parent_breed_len;
 
         /* Check arguments match parent signature */
         int arg_count = node->call.arg_count;
-        if (arg_count != sig->param_count) {
-            type_error(c, node, "super.%.*s() expects %d arguments, got %d, pup!",
+        if (arg_count < sig->required_param_count || arg_count > sig->param_count) {
+            type_error(c, node, "super.%.*s() expects %d to %d arguments, got %d.",
                        method_name.length, method_name.start,
-                       sig->param_count, arg_count);
+                       sig->required_param_count, sig->param_count, arg_count);
             return TYPE_ERROR_VAL;
         }
         for (int i = 0; i < arg_count; i++) {
@@ -2446,7 +2751,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             if (arg_type.kind != TYPE_ERROR &&
                 !types_assignable(&sig->param_types[i], &arg_type, &c->breeds)) {
                 type_error(c, node->call.args[i],
-                           "super.%.*s() argument %d: expected %s, got %s, pup!",
+                           "super.%.*s() argument %d: expected %s, got %s.",
                            method_name.length, method_name.start,
                            i + 1,
                            type_name_full(&sig->param_types[i]),
@@ -2549,21 +2854,21 @@ static PepperType check_call(Checker* c, ASTNode* node) {
     /* Built-in Matrix constructor: Matrix(rows, cols) or Matrix(rows, cols, fill) */
     if (fn_name_len == 6 && memcmp(fn_name, "Matrix", 6) == 0) {
         if (node->call.arg_count < 2 || node->call.arg_count > 3) {
-            type_error(c, node, "Matrix() takes 2 or 3 arguments (rows, cols [, fill]), got %d, pup!",
+            type_error(c, node, "Matrix() takes 2 or 3 arguments (rows, cols [, fill]), got %d.",
                        node->call.arg_count);
             return TYPE_ERROR_VAL;
         }
         /* Check rows arg: must be int */
         PepperType rows_type = check_node(c, node->call.args[0], NULL);
         if (rows_type.kind != TYPE_ERROR && rows_type.kind != TYPE_INT) {
-            type_error(c, node->call.args[0], "Matrix rows must be int, got %s, pup!",
+            type_error(c, node->call.args[0], "Matrix rows must be int, got %s.",
                        type_name_full(&rows_type));
             return TYPE_ERROR_VAL;
         }
         /* Check cols arg: must be int */
         PepperType cols_type = check_node(c, node->call.args[1], NULL);
         if (cols_type.kind != TYPE_ERROR && cols_type.kind != TYPE_INT) {
-            type_error(c, node->call.args[1], "Matrix cols must be int, got %s, pup!",
+            type_error(c, node->call.args[1], "Matrix cols must be int, got %s.",
                        type_name_full(&cols_type));
             return TYPE_ERROR_VAL;
         }
@@ -2572,7 +2877,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
             PepperType fill_type = check_node(c, node->call.args[2], NULL);
             if (fill_type.kind != TYPE_ERROR &&
                 fill_type.kind != TYPE_INT && fill_type.kind != TYPE_FLOAT) {
-                type_error(c, node->call.args[2], "Matrix fill must be numeric (int or float), got %s, pup!",
+                type_error(c, node->call.args[2], "Matrix fill must be numeric (int or float), got %s.",
                            type_name_full(&fill_type));
                 return TYPE_ERROR_VAL;
             }
@@ -2886,39 +3191,39 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
 
     if (subj_is_variant) {
         /* 2a. result[T]/maybe[T] digs use variant arms. The arms form their own
-         * dominant-kind group (good + bad coexist, something + nothing coexist),
+         * dominant-kind group (ok + err coexist, something + nothing coexist),
          * so they bypass the standard one-kind-per-dig rule. Verify the required
          * arms are present and no foreign arm kinds appear. */
         bool has_good = false, has_bad = false, has_some = false, has_nothing = false;
         for (int i = 0; i < bone_count; i++) {
             switch (node->dig_stmt.bone_kinds[i]) {
-                case BONE_RESULT_GOOD:
-                    if (has_good) type_error(c, node, "duplicate bone good arm -- already handled in an earlier arm, pup!");
+                case BONE_RESULT_OK:
+                    if (has_good) type_error(c, node, "duplicate bone ok arm -- already handled in an earlier arm.");
                     has_good = true; break;
-                case BONE_RESULT_BAD:
-                    if (has_bad) type_error(c, node, "duplicate bone bad arm -- already handled in an earlier arm, pup!");
+                case BONE_RESULT_ERR:
+                    if (has_bad) type_error(c, node, "duplicate bone err arm -- already handled in an earlier arm.");
                     has_bad = true; break;
                 case BONE_MAYBE_SOMETHING:
-                    if (has_some) type_error(c, node, "duplicate bone something arm -- already handled in an earlier arm, pup!");
+                    if (has_some) type_error(c, node, "duplicate bone something arm -- already handled in an earlier arm.");
                     has_some = true; break;
                 case BONE_MAYBE_NOTHING:
-                    if (has_nothing) type_error(c, node, "duplicate bone nothing arm -- already handled in an earlier arm, pup!");
+                    if (has_nothing) type_error(c, node, "duplicate bone nothing arm -- already handled in an earlier arm.");
                     has_nothing = true; break;
                 case BONE_WILDCARD:        break;  /* always allowed */
                 default:
                     type_error(c, node,
-                        "dig on %s expects variant arms (%s), pup!",
+                        "dig on %s expects variant arms (%s).",
                         type_name_full(&subject_type),
-                        subj_is_result ? "bone good(...) / bone bad(...)"
+                        subj_is_result ? "bone ok(...) / bone err(...)"
                                        : "bone something(...) / bone nothing");
                     break;
             }
         }
         if (subj_is_result && (!has_good || !has_bad)) {
-            type_error(c, node, "dig on result[T] requires both bone good(binding) and bone bad(binding) arms, pup!");
+            type_error(c, node, "dig on result[T] requires both bone ok(binding) and bone err(binding) arms.");
         }
         if (subj_is_maybe && (!has_some || !has_nothing)) {
-            type_error(c, node, "dig on maybe[T] requires both bone something(binding) and bone nothing arms, pup!");
+            type_error(c, node, "dig on maybe[T] requires both bone something(binding) and bone nothing arms.");
         }
     } else if (bone_count > 0) {
         /* 2b. Non-variant subject: enforce one pattern kind per dig (wildcards
@@ -2937,15 +3242,15 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
         for (int i = 0; i < bone_count; i++) {
             BonePatternKind kind = node->dig_stmt.bone_kinds[i];
             if (kind == BONE_WILDCARD) continue;  /* Wildcards always OK */
-            if (kind == BONE_RESULT_GOOD || kind == BONE_RESULT_BAD ||
+            if (kind == BONE_RESULT_OK || kind == BONE_RESULT_ERR ||
                 kind == BONE_MAYBE_SOMETHING || kind == BONE_MAYBE_NOTHING) {
                 type_error(c, node,
-                    "variant bone arms (good/bad/something/nothing) only apply to a result[T] or maybe[T] subject, got %s, pup!",
+                    "variant bone arms (ok/err/something/nothing) only apply to a result[T] or maybe[T] subject, got %s.",
                     type_name_full(&subject_type));
                 break;
             }
             if (kind != dominant_kind) {
-                type_error(c, node, "all bone arms in a dig must use the same pattern kind -- cannot mix %s with %s, pup!",
+                type_error(c, node, "all bone arms in a dig must use the same pattern kind -- cannot mix %s with %s.",
                     kind == BONE_VALUE ? "value patterns" :
                     kind == BONE_TYPE ? "type patterns" : "binding patterns",
                     dominant_kind == BONE_VALUE ? "value patterns" :
@@ -2969,7 +3274,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                     if (val_type.kind != TYPE_ERROR &&
                         !types_equal(&subject_type, &val_type)) {
                         type_error(c, val_node,
-                            "bone value type mismatch: dig subject is %s but bone value is %s, pup!",
+                            "bone value type mismatch: dig subject is %s but bone value is %s.",
                             type_name(subject_type.kind),
                             type_name(val_type.kind));
                     }
@@ -2986,7 +3291,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                                 if (a.type == b.type && a.length == b.length &&
                                     memcmp(a.start, b.start, (size_t)a.length) == 0) {
                                     type_error(c, val_node,
-                                        "duplicate bone value '%.*s' -- already matched in an earlier arm, pup!",
+                                        "duplicate bone value '%.*s' -- already matched in an earlier arm.",
                                         a.length, a.start);
                                 }
                             }
@@ -3001,7 +3306,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                                     if (a.type == b.type && a.length == b.length &&
                                         memcmp(a.start, b.start, (size_t)a.length) == 0) {
                                         type_error(c, val_node,
-                                            "duplicate bone value '-%.*s' -- already matched in an earlier arm, pup!",
+                                            "duplicate bone value '-%.*s' -- already matched in an earlier arm.",
                                             a.length, a.start);
                                     }
                                 }
@@ -3017,7 +3322,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                             if (a.type == b.type && a.length == b.length &&
                                 memcmp(a.start, b.start, (size_t)a.length) == 0) {
                                 type_error(c, val_node,
-                                    "duplicate bone value '%.*s' in multi-value arm, pup!",
+                                    "duplicate bone value '%.*s' in multi-value arm.",
                                     a.length, a.start);
                             }
                         }
@@ -3053,7 +3358,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
 
                 if (!valid_type) {
                     type_error(c, node,
-                        "unknown type '%.*s' in bone is pattern, pup!",
+                        "unknown type '%.*s' in bone is pattern.",
                         type_tok.length, type_tok.start);
                 }
 
@@ -3069,7 +3374,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                             if (ancestor->name_len == prev_tok.length &&
                                 memcmp(ancestor->name, prev_tok.start, (size_t)prev_tok.length) == 0) {
                                 type_error(c, node,
-                                    "bone is %.*s is unreachable -- earlier arm 'bone is %.*s' already matches all %.*s instances (parent type before child type), pup!",
+                                    "bone is %.*s is unreachable -- earlier arm 'bone is %.*s' already matches all %.*s instances (parent type before child type).",
                                     type_tok.length, type_tok.start,
                                     prev_tok.length, prev_tok.start,
                                     type_tok.length, type_tok.start);
@@ -3082,7 +3387,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                     if (type_tok.length == prev_tok.length &&
                         memcmp(type_tok.start, prev_tok.start, (size_t)type_tok.length) == 0) {
                         type_error(c, node,
-                            "duplicate type '%.*s' in bone is pattern -- already matched in an earlier arm, pup!",
+                            "duplicate type '%.*s' in bone is pattern -- already matched in an earlier arm.",
                             type_tok.length, type_tok.start);
                     }
                 }
@@ -3138,7 +3443,7 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                     PepperType guard_type = check_node(c, node->dig_stmt.bone_guards[i], NULL);
                     if (guard_type.kind != TYPE_ERROR && guard_type.kind != TYPE_BOOL) {
                         type_error(c, node->dig_stmt.bone_guards[i],
-                            "bone 'when' guard must be a bool expression, got %s, pup!",
+                            "bone 'when' guard must be a bool expression, got %s.",
                             type_name(guard_type.kind));
                     }
                 }
@@ -3156,13 +3461,13 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                 break;
             }
 
-            case BONE_RESULT_GOOD:
-            case BONE_RESULT_BAD:
+            case BONE_RESULT_OK:
+            case BONE_RESULT_ERR:
             case BONE_MAYBE_SOMETHING:
             case BONE_MAYBE_NOTHING: {
                 /* Variant arms: bind the payload with its precise type.
-                 *   good(n)       -> n : ok_type T
-                 *   bad(msg)      -> msg : str
+                 *   ok(n)         -> n : ok_type T
+                 *   err(msg)      -> msg : str
                  *   something(v)  -> v : element_type T
                  *   nothing       -> no binding */
                 symtable_push_scope(&c->symbols);
@@ -3170,11 +3475,11 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
                     Token binding = node->dig_stmt.bone_binding_names[i];
                     if (binding.length > 0) {
                         PepperType bind_type = TYPE_ERROR_VAL;
-                        if (kind == BONE_RESULT_GOOD &&
+                        if (kind == BONE_RESULT_OK &&
                             subject_type.kind == TYPE_RESULT &&
                             subject_type.result.ok_type != NULL) {
                             bind_type = *subject_type.result.ok_type;
-                        } else if (kind == BONE_RESULT_BAD) {
+                        } else if (kind == BONE_RESULT_ERR) {
                             bind_type = TYPE_STR_VAL;
                         } else if (kind == BONE_MAYBE_SOMETHING &&
                                    subject_type.kind == TYPE_MAYBE &&
@@ -3207,6 +3512,36 @@ static PepperType check_dig(Checker* c, ASTNode* node) {
 
 /* ---------- Loop range type checking ---------- */
 
+/* Find an enum by type name; NULL when absent. */
+static EnumInfo* find_enum(Checker* c, const char* name, int len) {
+    return (EnumInfo*)table_get(&c->enums, name, len);
+}
+
+/* Push/pop an enclosing-loop label for labeled sit/stay validation. */
+static void push_loop_label(Checker* c, Token label) {
+    if (label.length == 0) return;
+    if (c->loop_label_count < 32) {
+        c->loop_labels[c->loop_label_count].name = label.start;
+        c->loop_labels[c->loop_label_count].len = label.length;
+        c->loop_label_count++;
+    }
+}
+
+static void pop_loop_label(Checker* c, Token label) {
+    if (label.length == 0) return;
+    if (c->loop_label_count > 0) c->loop_label_count--;
+}
+
+static bool has_loop_label(Checker* c, Token label) {
+    for (int i = c->loop_label_count - 1; i >= 0; i--) {
+        if (c->loop_labels[i].len == (int)label.length &&
+            memcmp(c->loop_labels[i].name, label.start, label.length) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static PepperType check_loop_range(Checker* c, ASTNode* node) {
     /* Check start and end expressions -- both must be int */
     PepperType start_type = check_node(c, node->loop_range.start, NULL);
@@ -3223,8 +3558,32 @@ static PepperType check_loop_range(Checker* c, ASTNode* node) {
                    type_name(end_type.kind));
     }
 
+    /* Optional step expression -- must be int; a literal zero is rejected. */
+    if (node->loop_range.step != NULL) {
+        PepperType step_type = check_node(c, node->loop_range.step, NULL);
+        if (step_type.kind != TYPE_INT && step_type.kind != TYPE_ERROR) {
+            type_error(c, node->loop_range.step,
+                       "loop step must be int, got %s",
+                       type_name(step_type.kind));
+        } else if (step_type.kind == TYPE_INT &&
+                   node->loop_range.step->type == NODE_LITERAL &&
+                   node->loop_range.step->literal.value.length > 0) {
+            const char* t = node->loop_range.step->literal.value.start;
+            int len = node->loop_range.step->literal.value.length;
+            bool all_zero = true;
+            for (int i = 0; i < len; i++) {
+                if (t[i] != '0') { all_zero = false; break; }
+            }
+            if (all_zero) {
+                type_error(c, node->loop_range.step,
+                           "loop step must not be zero");
+            }
+        }
+    }
+
     /* Push scope for loop body */
     symtable_push_scope(&c->symbols);
+    push_loop_label(c, node->loop_range.label);
 
     /* Define loop variable as immutable int */
     Token var = node->loop_range.var;
@@ -3241,6 +3600,7 @@ static PepperType check_loop_range(Checker* c, ASTNode* node) {
         check_block_stmts(c, node->loop_range.body);
     }
     c->loop_depth--;
+    pop_loop_label(c, node->loop_range.label);
 
     /* Pop loop scope */
     symtable_pop_scope(&c->symbols);
@@ -3260,6 +3620,7 @@ static PepperType check_loop_while(Checker* c, ASTNode* node) {
     }
 
     /* Check body */
+    push_loop_label(c, node->loop_while.label);
     c->loop_depth++;
     if (node->loop_while.body != NULL) {
         symtable_push_scope(&c->symbols);
@@ -3267,6 +3628,7 @@ static PepperType check_loop_while(Checker* c, ASTNode* node) {
         symtable_pop_scope(&c->symbols);
     }
     c->loop_depth--;
+    pop_loop_label(c, node->loop_while.label);
 
     return TYPE_VOID_VAL;
 }
@@ -3333,11 +3695,13 @@ static PepperType check_loop_each(Checker* c, ASTNode* node) {
     }
 
     /* Type-check the loop body */
+    push_loop_label(c, node->loop_each.label);
     c->loop_depth++;
     if (node->loop_each.body != NULL) {
         check_block_stmts(c, node->loop_each.body);
     }
     c->loop_depth--;
+    pop_loop_label(c, node->loop_each.label);
 
     /* Pop scope */
     symtable_pop_scope(&c->symbols);
@@ -3499,7 +3863,7 @@ static PepperType check_matrix_literal(Checker* c, ASTNode* node) {
     /* node is NODE_ARRAY_LITERAL whose elements should be NODE_ARRAY_LITERAL (rows) */
     int row_count = node->array_literal.element_count;
     if (row_count == 0) {
-        type_error(c, node, "empty matrix literal is not allowed -- use Matrix(rows, cols), pup!");
+        type_error(c, node, "empty matrix literal is not allowed -- use Matrix(rows, cols).");
         return TYPE_ERROR_VAL;
     }
 
@@ -3508,20 +3872,20 @@ static PepperType check_matrix_literal(Checker* c, ASTNode* node) {
     for (int r = 0; r < row_count; r++) {
         ASTNode* row = node->array_literal.elements[r];
         if (row->type != NODE_ARRAY_LITERAL) {
-            type_error(c, row, "matrix literal rows must be arrays, e.g. [[1, 2], [3, 4]], pup!");
+            type_error(c, row, "matrix literal rows must be arrays, e.g. [[1, 2], [3, 4]].");
             return TYPE_ERROR_VAL;
         }
 
         int this_col_count = row->array_literal.element_count;
         if (this_col_count == 0) {
-            type_error(c, row, "matrix literal row %d is empty, pup!", r);
+            type_error(c, row, "matrix literal row %d is empty.", r);
             return TYPE_ERROR_VAL;
         }
 
         if (col_count == -1) {
             col_count = this_col_count;
         } else if (this_col_count != col_count) {
-            type_error(c, row, "matrix literal row %d has %d elements, expected %d (all rows must be same length), pup!",
+            type_error(c, row, "matrix literal row %d has %d elements, expected %d (all rows must be same length).",
                        r, this_col_count, col_count);
             return TYPE_ERROR_VAL;
         }
@@ -3532,7 +3896,7 @@ static PepperType check_matrix_literal(Checker* c, ASTNode* node) {
             if (elem_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
             if (elem_type.kind != TYPE_INT && elem_type.kind != TYPE_FLOAT) {
                 type_error(c, row->array_literal.elements[ci],
-                           "matrix literal elements must be numeric (int or float), got %s, pup!",
+                           "matrix literal elements must be numeric (int or float), got %s.",
                            type_name_full(&elem_type));
                 return TYPE_ERROR_VAL;
             }
@@ -3559,6 +3923,15 @@ static PepperType check_array_literal(Checker* c, ASTNode* node,
          * annotation), adopt that type. Otherwise return [?] for the caller
          * to decide. */
         if (expected != NULL && expected->kind == TYPE_ARRAY) {
+            if (expected->array.element_type != NULL) {
+                switch (expected->array.element_type->kind) {
+                    case TYPE_INT:   node->array_literal.element_type_hint = TOKEN_INT_TYPE; break;
+                    case TYPE_FLOAT: node->array_literal.element_type_hint = TOKEN_FLOAT_TYPE; break;
+                    case TYPE_BOOL:  node->array_literal.element_type_hint = TOKEN_BOOL_TYPE; break;
+                    case TYPE_STR:   node->array_literal.element_type_hint = TOKEN_STR_TYPE; break;
+                    default: break;
+                }
+            }
             return *expected;
         }
         PepperType result;
@@ -3570,6 +3943,13 @@ static PepperType check_array_literal(Checker* c, ASTNode* node,
     /* Check first element to determine array type */
     PepperType first_type = check_node(c, node->array_literal.elements[0], NULL);
     if (first_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
+    switch (first_type.kind) {
+        case TYPE_INT:   node->array_literal.element_type_hint = TOKEN_INT_TYPE; break;
+        case TYPE_FLOAT: node->array_literal.element_type_hint = TOKEN_FLOAT_TYPE; break;
+        case TYPE_BOOL:  node->array_literal.element_type_hint = TOKEN_BOOL_TYPE; break;
+        case TYPE_STR:   node->array_literal.element_type_hint = TOKEN_STR_TYPE; break;
+        default: break;
+    }
 
     /* All elements must have the same type */
     for (int i = 1; i < count; i++) {
@@ -3599,7 +3979,7 @@ static PepperType check_dict_literal(Checker* c, ASTNode* node, const PepperType
         if (expected != NULL && expected->kind == TYPE_DICT) {
             return *expected;
         }
-        type_error(c, node, "empty dict literal needs a type annotation, pup! Use: let d: dict[K, V] = {}");
+        type_error(c, node, "empty dict literal needs a type annotation. Use: let d: dict[K, V] = {}");
         return TYPE_ERROR_VAL;
     }
 
@@ -3611,7 +3991,7 @@ static PepperType check_dict_literal(Checker* c, ASTNode* node, const PepperType
     /* Enforce hashable key type */
     if (!is_hashable_type_full(&first_key_type)) {
         type_error(c, node->dict_literal.keys[0],
-                   "dict keys must be hashable (int, float, str, bool, or hashable tuple), got %s",
+                   "dict keys must be hashable (int, float, str, bool, enum, or hashable tuple), got %s",
                    type_name_full(&first_key_type));
         return TYPE_ERROR_VAL;
     }
@@ -3669,7 +4049,7 @@ static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType*
         if (expected != NULL && expected->kind == TYPE_SET) {
             return *expected;
         }
-        type_error(c, node, "empty set needs a type annotation, pup! Use: set[T]() or let s: set[T] = set[T]()");
+        type_error(c, node, "empty set needs a type annotation. Use: set[T]() or let s: set[T] = set[T]()");
         return TYPE_ERROR_VAL;
     }
 
@@ -3680,7 +4060,7 @@ static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType*
     /* Enforce hashable element type */
     if (!is_hashable_type_full(&first_type)) {
         type_error(c, node->set_literal.elements[0],
-                   "set elements must be hashable (int, float, str, bool, or hashable tuple), got %s",
+                   "set elements must be hashable (int, float, str, bool, enum, or hashable tuple), got %s",
                    type_name_full(&first_type));
         return TYPE_ERROR_VAL;
     }
@@ -3714,6 +4094,16 @@ static PepperType check_set_literal(Checker* c, ASTNode* node, const PepperType*
 
 static void register_breed(Checker* c, ASTNode* node) {
     Token name = node->breed_def.name;
+
+    if (table_get(&c->breeds, name.start, name.length) != NULL) {
+        type_error(c, node, "duplicate breed '%.*s'", name.length, name.start);
+        return;
+    }
+    if (table_get(&c->enums, name.start, name.length) != NULL) {
+        type_error(c, node, "type name '%.*s' is already used by an enum",
+                   name.length, name.start);
+        return;
+    }
 
     /* Resolve parent breed if extends is present */
     BreedInfo* parent_bi = NULL;
@@ -3829,6 +4219,13 @@ static void register_breed(Checker* c, ASTNode* node) {
             memcpy(key + name.length + 1, method_name.start, (size_t)method_name.length);
             key[key_len] = '\0';
 
+            if (table_get(&c->functions, key, key_len) != NULL) {
+                type_error(c, member, "duplicate trick '%.*s' in breed '%.*s'",
+                           method_name.length, method_name.start,
+                           name.length, name.start);
+                continue;
+            }
+
             /* Resolve return type */
             PepperType return_type = resolve_type(c, member->fn_def.return_type);
 
@@ -3864,6 +4261,7 @@ static void register_breed(Checker* c, ASTNode* node) {
             sig->has_default = m_has_default;
             sig->return_type = return_type;
             sig->accepts_any = false;
+            sig->is_static = member->fn_def.is_static;
             sig->decl_line = member->line;
             sig->decl_column = member->column;
 
@@ -3987,6 +4385,13 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
                                    member->fn_def.name.length, member->fn_def.name.start);
                     } else {
                         /* Validate signature match: exact parameter types and return type */
+                        if (member->fn_def.is_static != parent_sig->is_static) {
+                            type_error(c, member,
+                                       "override trick '%.*s' must remain %s to match parent '%.*s'",
+                                       member->fn_def.name.length, member->fn_def.name.start,
+                                       parent_sig->is_static ? "static" : "an instance trick",
+                                       found_breed_name_len, found_breed_name);
+                        }
                         int child_param_count = member->fn_def.param_count;
                         if (child_param_count != parent_sig->param_count) {
                             type_error(c, member,
@@ -4058,6 +4463,7 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
             /* Set method context */
             c->in_function = true;
             c->in_method = true;
+            c->in_static = member->fn_def.is_static;
             c->current_breed = name.start;
             c->current_breed_len = name.length;
             c->current_fn_return = resolve_type(c, member->fn_def.return_type);
@@ -4118,6 +4524,7 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
             c->current_fn_return = saved_return;
             c->in_function = saved_in_function;
             c->in_method = saved_in_method;
+            c->in_static = false;
             c->current_breed = saved_breed;
             c->current_breed_len = saved_breed_len;
             c->in_override = saved_in_override;
@@ -4127,6 +4534,65 @@ static PepperType check_breed_def(Checker* c, ASTNode* node) {
         /* NODE_PARAM fields don't need Pass 2 checking beyond what register_breed did */
     }
 
+    return TYPE_VOID_VAL;
+}
+
+/* ---------- Enum definitions ---------- */
+
+static void register_enum(Checker* c, ASTNode* node) {
+    Token name = node->enum_def.name;
+    if (table_get(&c->enums, name.start, name.length) != NULL) {
+        type_error(c, node, "duplicate enum '%.*s'", name.length, name.start);
+        return;
+    }
+    if (table_get(&c->breeds, name.start, name.length) != NULL) {
+        type_error(c, node, "type name '%.*s' is already used by a breed",
+                   name.length, name.start);
+        return;
+    }
+    EnumInfo* ei = arena_alloc(c->arena, sizeof(EnumInfo), 1);
+    ei->name = name.start;
+    ei->name_len = name.length;
+    ei->member_count = node->enum_def.member_count;
+    int n = ei->member_count;
+    ei->member_names = arena_alloc(c->arena, sizeof(char*) * (size_t)(n > 0 ? n : 1), 1);
+    ei->member_name_lens = arena_alloc(c->arena, sizeof(int) * (size_t)(n > 0 ? n : 1), 1);
+    ei->member_values = arena_alloc(c->arena, sizeof(int) * (size_t)(n > 0 ? n : 1), 1);
+    for (int i = 0; i < n; i++) {
+        Token m = node->enum_def.member_names[i];
+        ei->member_names[i] = m.start;
+        ei->member_name_lens[i] = m.length;
+        ei->member_values[i] = node->enum_def.member_values[i];
+        /* Duplicate member detection */
+        for (int j = 0; j < i; j++) {
+            if (ei->member_name_lens[j] == m.length &&
+                memcmp(ei->member_names[j], m.start, (size_t)m.length) == 0) {
+                type_error(c, node, "duplicate enum member '%.*s' in enum '%.*s'",
+                           m.length, m.start, name.length, name.start);
+            }
+        }
+    }
+    table_set(&c->enums, name.start, name.length, ei);
+}
+
+static PepperType check_enum_def(Checker* c, ASTNode* node) {
+    /* Members were validated during registration. Reject explicit values that
+     * collide (same value from differently-named members). */
+    Token name = node->enum_def.name;
+    EnumInfo* ei = find_enum(c, name.start, name.length);
+    if (ei == NULL) return TYPE_VOID_VAL;
+    for (int i = 0; i < ei->member_count; i++) {
+        for (int j = i + 1; j < ei->member_count; j++) {
+            if (ei->member_values[i] == ei->member_values[j]) {
+                type_error(c, node,
+                           "enum '%.*s' members '%.*s' and '%.*s' share value %d",
+                           ei->name_len, ei->name,
+                           ei->member_name_lens[i], ei->member_names[i],
+                           ei->member_name_lens[j], ei->member_names[j],
+                           ei->member_values[i]);
+            }
+        }
+    }
     return TYPE_VOID_VAL;
 }
 
@@ -4143,6 +4609,9 @@ static PepperType check_program(Checker* c, ASTNode* node) {
         }
         if (stmt != NULL && stmt->type == NODE_BREED_DEF) {
             register_breed(c, stmt);
+        }
+        if (stmt != NULL && stmt->type == NODE_ENUM_DEF) {
+            register_enum(c, stmt);
         }
     }
 
@@ -4368,7 +4837,7 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
         /* For stdlib modules, validate that the name is a known member */
         if (is_stdlib && !is_known_stdlib_member(path, path_len, name.start, name.length)) {
             type_error(c, node,
-                       "Module \"%.*s\" has no member '%.*s' -- check your spelling, pup!",
+                       "Module \"%.*s\" has no member '%.*s' -- check your spelling.",
                        path_len, path, name.length, name.start);
         }
 
@@ -4466,23 +4935,23 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
 
 /* ---------- Error-handling expressions ---------- */
 
-/* good(v) / bad(msg) / something(v) / nothing. The success/element type T is
+/* ok(v) / err(msg) / something(v) / nothing. The success/element type T is
  * taken from the surrounding hint (`expected`) when available, otherwise
- * inferred from the payload (good/something) or reported as ambiguous
- * (bad/nothing, whose payload does not determine T). */
+ * inferred from the payload (ok/something) or reported as ambiguous
+ * (err/nothing, whose payload does not determine T). */
 static PepperType check_constructor(Checker* c, ASTNode* node, const PepperType* expected) {
     TokenType vt = node->constructor_expr.variant_token;
 
     if (vt == TOKEN_NOTHING) {
         if (expected != NULL && expected->kind == TYPE_MAYBE) return *expected;
-        type_error(c, node, "nothing requires a surrounding maybe[T] context, pup!");
+        type_error(c, node, "nothing requires a surrounding maybe[T] context.");
         return TYPE_ERROR_VAL;
     }
 
-    if (vt == TOKEN_GOOD || vt == TOKEN_SOMETHING) {
+    if (vt == TOKEN_OK || vt == TOKEN_SOMETHING) {
         const PepperType* inner_hint = NULL;
         if (expected != NULL) {
-            if (vt == TOKEN_GOOD && expected->kind == TYPE_RESULT)
+            if (vt == TOKEN_OK && expected->kind == TYPE_RESULT)
                 inner_hint = expected->result.ok_type;
             else if (vt == TOKEN_SOMETHING && expected->kind == TYPE_MAYBE)
                 inner_hint = expected->maybe.element_type;
@@ -4490,48 +4959,48 @@ static PepperType check_constructor(Checker* c, ASTNode* node, const PepperType*
         PepperType payload = check_node(c, node->constructor_expr.payload, inner_hint);
         if (payload.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
         if (payload.kind == TYPE_VOID) {
-            type_error(c, node, "%s(...) needs a value, not void, pup!",
-                       vt == TOKEN_GOOD ? "good" : "something");
+            type_error(c, node, "%s(...) needs a value, not void.",
+                       vt == TOKEN_OK ? "ok" : "something");
             return TYPE_ERROR_VAL;
         }
         if (inner_hint != NULL) {
             if (!types_assignable(inner_hint, &payload, &c->breeds)) {
-                type_error(c, node, "type error: %s expects %s, got %s, pup!",
-                           vt == TOKEN_GOOD ? "good" : "something",
+                type_error(c, node, "type error: %s expects %s, got %s.",
+                           vt == TOKEN_OK ? "ok" : "something",
                            type_name_full(inner_hint), type_name_full(&payload));
                 return TYPE_ERROR_VAL;
             }
             return *expected;
         }
-        return vt == TOKEN_GOOD ? make_result_type(c, &payload)
+        return vt == TOKEN_OK ? make_result_type(c, &payload)
                                 : make_maybe_type(c, &payload);
     }
 
-    /* vt == TOKEN_BAD: the str message never determines T, so a result[T] hint
+    /* vt == TOKEN_ERR: the str message never determines T, so a result[T] hint
      * is required. */
     PepperType msg = check_node(c, node->constructor_expr.payload, NULL);
     if (msg.kind != TYPE_ERROR && msg.kind != TYPE_STR) {
-        type_error(c, node, "bad(...) requires a str message, got %s, pup!",
+        type_error(c, node, "err(...) requires a str message, got %s.",
                    type_name_full(&msg));
         return TYPE_ERROR_VAL;
     }
     if (expected != NULL && expected->kind == TYPE_RESULT) return *expected;
-    type_error(c, node, "bad(...) requires a surrounding result[T] context, pup!");
+    type_error(c, node, "err(...) requires a surrounding result[T] context.");
     return TYPE_ERROR_VAL;
 }
 
-/* expr snag -- unwrap a good result or propagate a bad one. Valid only inside a
+/* expr snag -- unwrap an ok result or propagate an err one. Valid only inside a
  * result[T]-returning function; yields the operand's ok type. */
 static PepperType check_snag(Checker* c, ASTNode* node) {
     PepperType operand = check_node(c, node->snag_expr.operand, NULL);
     if (operand.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
     if (operand.kind != TYPE_RESULT) {
-        type_error(c, node, "snag can only be applied to result[T], got %s, pup!",
+        type_error(c, node, "snag can only be applied to result[T], got %s.",
                    type_name_full(&operand));
         return TYPE_ERROR_VAL;
     }
     if (c->current_fn_return.kind != TYPE_RESULT) {
-        type_error(c, node, "snag can only be used inside a result[T]-returning function, pup!");
+        type_error(c, node, "snag can only be used inside a result[T]-returning function.");
         return TYPE_ERROR_VAL;
     }
     if (operand.result.ok_type == NULL) return TYPE_ERROR_VAL;
@@ -4543,7 +5012,7 @@ static PepperType check_or_else(Checker* c, ASTNode* node) {
     PepperType lhs = check_node(c, node->or_else.maybe_expr, NULL);
     if (lhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
     if (lhs.kind != TYPE_MAYBE) {
-        type_error(c, node, "'or else' left side must be maybe[T], got %s, pup!",
+        type_error(c, node, "'or else' left side must be maybe[T], got %s.",
                    type_name_full(&lhs));
         return TYPE_ERROR_VAL;
     }
@@ -4552,7 +5021,7 @@ static PepperType check_or_else(Checker* c, ASTNode* node) {
     PepperType rhs = check_node(c, node->or_else.default_expr, &elem);
     if (rhs.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
     if (!types_assignable(&elem, &rhs, &c->breeds)) {
-        type_error(c, node, "'or else' default must be %s, got %s, pup!",
+        type_error(c, node, "'or else' default must be %s, got %s.",
                    type_name_full(&elem), type_name_full(&rhs));
         return TYPE_ERROR_VAL;
     }
@@ -4566,7 +5035,7 @@ static PepperType check_ternary(Checker* c, ASTNode* node, const PepperType* exp
     PepperType cond = check_node(c, node->ternary.condition, NULL);
     if (cond.kind != TYPE_BOOL && cond.kind != TYPE_ERROR) {
         type_error(c, node->ternary.condition,
-                   "condition of a conditional expression must be bool, got %s, pup!",
+                   "condition of a conditional expression must be bool, got %s.",
                    type_name_full(&cond));
         return TYPE_ERROR_VAL;
     }
@@ -4575,7 +5044,7 @@ static PepperType check_ternary(Checker* c, ASTNode* node, const PepperType* exp
     if (then_t.kind == TYPE_ERROR || else_t.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
     if (!types_equal(&then_t, &else_t)) {
         type_error(c, node,
-                   "both branches of a conditional expression must have the same type; got %s and %s, pup!",
+                   "both branches of a conditional expression must have the same type; got %s and %s.",
                    type_name_full(&then_t), type_name_full(&else_t));
         return TYPE_ERROR_VAL;
     }
@@ -4609,16 +5078,31 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
         case NODE_RETURN:          return check_return(c, node);
         case NODE_FSTRING:         return check_fstring(c, node);
         case NODE_BREED_DEF:       return check_breed_def(c, node);
+        case NODE_ENUM_DEF:        return check_enum_def(c, node);
         case NODE_RETRIEVE:        return check_retrieve(c, node);
 
         /* Loop control: sit (break) and stay (continue) */
         case NODE_BREAK:
-            if (c->loop_depth == 0) {
+            if (node->jump_label.label.length > 0) {
+                if (!has_loop_label(c, node->jump_label.label)) {
+                    type_error(c, node,
+                               "no enclosing loop labeled '%.*s'",
+                               node->jump_label.label.length,
+                               node->jump_label.label.start);
+                }
+            } else if (c->loop_depth == 0) {
                 type_error(c, node, "'sit' can only be used inside a loop");
             }
             return TYPE_VOID_VAL;
         case NODE_CONTINUE:
-            if (c->loop_depth == 0) {
+            if (node->jump_label.label.length > 0) {
+                if (!has_loop_label(c, node->jump_label.label)) {
+                    type_error(c, node,
+                               "no enclosing loop labeled '%.*s'",
+                               node->jump_label.label.length,
+                               node->jump_label.label.start);
+                }
+            } else if (c->loop_depth == 0) {
                 type_error(c, node, "'stay' can only be used inside a loop");
             }
             return TYPE_VOID_VAL;
@@ -4627,6 +5111,29 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
         case NODE_INDEX:
             return check_index_expr(c, node);
         case NODE_MEMBER: {
+            /* Enum member access: EnumName.member */
+            if (node->member.object->type == NODE_IDENTIFIER &&
+                symtable_lookup(&c->symbols,
+                                node->member.object->identifier.name.start,
+                                node->member.object->identifier.name.length) == NULL) {
+                Token ename = node->member.object->identifier.name;
+                EnumInfo* ei = find_enum(c, ename.start, ename.length);
+                if (ei != NULL) {
+                    Token mname = node->member.name;
+                    int val = enum_member_value(ei, mname.start, mname.length);
+                    if (val < 0) {
+                        type_error(c, node, "enum '%.*s' has no member '%.*s'",
+                                   ei->name_len, ei->name,
+                                   mname.length, mname.start);
+                        return TYPE_ERROR_VAL;
+                    }
+                    PepperType result;
+                    result.kind = TYPE_ENUM;
+                    result.enum_type.name = ei->name;
+                    result.enum_type.name_len = ei->name_len;
+                    return result;
+                }
+            }
             /* Standalone member access: expr.field */
             PepperType obj_type = check_node(c, node->member.object, NULL);
             if (obj_type.kind == TYPE_ERROR) return TYPE_ERROR_VAL;
@@ -4651,7 +5158,7 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
                 }
             }
 
-            type_error(c, node, "type '%s' has no fields, pup!",
+            type_error(c, node, "type '%s' has no fields.",
                        type_name_full(&obj_type));
             return TYPE_ERROR_VAL;
         }
@@ -4690,7 +5197,7 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
 /* ---------- Public API: check() ---------- */
 
 CheckResult check(ASTNode* program, const char* source, Arena* arena) {
-    Checker c;
+    Checker c = {0};
     c.program = program;
     c.source = source;
     c.arena = arena;
@@ -4711,6 +5218,7 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     symtable_init(&c.symbols);
     table_init(&c.functions);
     table_init(&c.breeds);
+    table_init(&c.enums);
     ARRAY_INIT(c.errors, TypeErrorInfo);
 
     if (program != NULL) {
@@ -4736,6 +5244,7 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     symtable_free(&c.symbols);
     table_free(&c.functions);
     table_free(&c.breeds);
+    table_free(&c.enums);
     ARRAY_FREE(c.errors);
 
     return result;
@@ -4749,6 +5258,7 @@ void checker_state_init(CheckerState* cs) {
     table_init(&cs->symbols);
     table_init(&cs->functions);
     table_init(&cs->breeds);
+    table_init(&cs->enums);
 }
 
 void checker_state_free(CheckerState* cs) {
@@ -4805,6 +5315,157 @@ void checker_state_free(CheckerState* cs) {
         free((void*)e->key);
     }
     table_free(&cs->breeds);
+
+    /* Free all PersistentEnumInfo entries */
+    for (int i = 0; i < cs->enums.capacity; i++) {
+        Entry* e = &cs->enums.entries[i];
+        if (!e->is_occupied || e->is_tombstone) continue;
+        PersistentEnumInfo* pei = (PersistentEnumInfo*)e->value;
+        free(pei->name);
+        if (pei->member_names != NULL) {
+            for (int m = 0; m < pei->member_count; m++) {
+                free(pei->member_names[m]);
+            }
+            free(pei->member_names);
+        }
+        if (pei->member_name_lens != NULL) free(pei->member_name_lens);
+        if (pei->member_values != NULL) free(pei->member_values);
+        free(pei);
+        free((void*)e->key);
+    }
+    table_free(&cs->enums);
+}
+
+void checker_state_snapshot_take(const CheckerState* state,
+                                 CheckerStateSnapshot* snapshot) {
+    checker_state_init(&snapshot->saved);
+    snapshot->active = false;
+
+    for (int i = 0; i < state->symbols.capacity; i++) {
+        Entry* entry = &state->symbols.entries[i];
+        if (!entry->is_occupied || entry->is_tombstone) continue;
+        PersistentSymbol* src = (PersistentSymbol*)entry->value;
+        PersistentSymbol* copy = malloc(sizeof(PersistentSymbol));
+        copy->type = clone_type_malloc(&src->type);
+        copy->is_mutable = src->is_mutable;
+        char* key = checker_strndup(entry->key, entry->key_length);
+        table_set(&snapshot->saved.symbols, key, entry->key_length, copy);
+    }
+
+    for (int i = 0; i < state->functions.capacity; i++) {
+        Entry* entry = &state->functions.entries[i];
+        if (!entry->is_occupied || entry->is_tombstone) continue;
+        PersistentFnSig* src = (PersistentFnSig*)entry->value;
+        PersistentFnSig* copy = malloc(sizeof(PersistentFnSig));
+        copy->name = checker_strndup(src->name, src->name_len);
+        copy->name_len = src->name_len;
+        copy->param_count = src->param_count;
+        copy->required_param_count = src->required_param_count;
+        copy->return_type = clone_type_malloc(&src->return_type);
+        copy->accepts_any = src->accepts_any;
+        copy->numeric_args = src->numeric_args;
+        copy->is_static = src->is_static;
+        if (src->param_types != NULL && src->param_count > 0) {
+            copy->param_types = malloc(sizeof(PepperType) * (size_t)src->param_count);
+            for (int p = 0; p < src->param_count; p++) {
+                copy->param_types[p] = clone_type_malloc(&src->param_types[p]);
+            }
+        } else {
+            copy->param_types = NULL;
+        }
+        if (src->has_default != NULL) {
+            copy->has_default = malloc(sizeof(bool) * (size_t)src->param_count);
+            memcpy(copy->has_default, src->has_default,
+                   sizeof(bool) * (size_t)src->param_count);
+        } else {
+            copy->has_default = NULL;
+        }
+        char* key = checker_strndup(entry->key, entry->key_length);
+        table_set(&snapshot->saved.functions, key, entry->key_length, copy);
+    }
+
+    for (int i = 0; i < state->breeds.capacity; i++) {
+        Entry* entry = &state->breeds.entries[i];
+        if (!entry->is_occupied || entry->is_tombstone) continue;
+        PersistentBreedInfo* src = (PersistentBreedInfo*)entry->value;
+        PersistentBreedInfo* copy = malloc(sizeof(PersistentBreedInfo));
+        copy->name = checker_strndup(src->name, src->name_len);
+        copy->name_len = src->name_len;
+        copy->field_count = src->field_count;
+        copy->own_field_count = src->own_field_count;
+        copy->parent = NULL;
+        if (src->field_count > 0) {
+            copy->field_types = malloc(sizeof(PepperType) * (size_t)src->field_count);
+            copy->field_names = malloc(sizeof(char*) * (size_t)src->field_count);
+            copy->field_name_lens = malloc(sizeof(int) * (size_t)src->field_count);
+            for (int f = 0; f < src->field_count; f++) {
+                copy->field_types[f] = clone_type_malloc(&src->field_types[f]);
+                copy->field_names[f] = checker_strndup(src->field_names[f],
+                                                       src->field_name_lens[f]);
+                copy->field_name_lens[f] = src->field_name_lens[f];
+            }
+        } else {
+            copy->field_types = NULL;
+            copy->field_names = NULL;
+            copy->field_name_lens = NULL;
+        }
+        char* key = checker_strndup(entry->key, entry->key_length);
+        table_set(&snapshot->saved.breeds, key, entry->key_length, copy);
+    }
+    for (int i = 0; i < state->breeds.capacity; i++) {
+        Entry* entry = &state->breeds.entries[i];
+        if (!entry->is_occupied || entry->is_tombstone) continue;
+        PersistentBreedInfo* src = (PersistentBreedInfo*)entry->value;
+        if (src->parent == NULL) continue;
+        PersistentBreedInfo* copy = table_get(&snapshot->saved.breeds,
+                                               entry->key, entry->key_length);
+        copy->parent = table_get(&snapshot->saved.breeds,
+                                 src->parent->name, src->parent->name_len);
+    }
+
+    for (int i = 0; i < state->enums.capacity; i++) {
+        Entry* entry = &state->enums.entries[i];
+        if (!entry->is_occupied || entry->is_tombstone) continue;
+        PersistentEnumInfo* src = (PersistentEnumInfo*)entry->value;
+        PersistentEnumInfo* copy = malloc(sizeof(PersistentEnumInfo));
+        copy->name = checker_strndup(src->name, src->name_len);
+        copy->name_len = src->name_len;
+        copy->member_count = src->member_count;
+        if (src->member_count > 0) {
+            copy->member_names = malloc(sizeof(char*) * (size_t)src->member_count);
+            copy->member_name_lens = malloc(sizeof(int) * (size_t)src->member_count);
+            copy->member_values = malloc(sizeof(int) * (size_t)src->member_count);
+            for (int m = 0; m < src->member_count; m++) {
+                copy->member_names[m] = checker_strndup(src->member_names[m],
+                                                        src->member_name_lens[m]);
+                copy->member_name_lens[m] = src->member_name_lens[m];
+                copy->member_values[m] = src->member_values[m];
+            }
+        } else {
+            copy->member_names = NULL;
+            copy->member_name_lens = NULL;
+            copy->member_values = NULL;
+        }
+        char* key = checker_strndup(entry->key, entry->key_length);
+        table_set(&snapshot->saved.enums, key, entry->key_length, copy);
+    }
+
+    snapshot->active = true;
+}
+
+void checker_state_snapshot_restore(CheckerState* state,
+                                    CheckerStateSnapshot* snapshot) {
+    if (!snapshot->active) return;
+    checker_state_free(state);
+    *state = snapshot->saved;
+    checker_state_init(&snapshot->saved);
+    snapshot->active = false;
+}
+
+void checker_state_snapshot_discard(CheckerStateSnapshot* snapshot) {
+    if (!snapshot->active) return;
+    checker_state_free(&snapshot->saved);
+    snapshot->active = false;
 }
 
 void checker_state_preregister_natives(CheckerState* cs) {
@@ -4820,6 +5481,7 @@ void checker_state_preregister_natives(CheckerState* cs) {
         psig->return_type = TYPE_VOID_VAL;
         psig->accepts_any = true;
         psig->numeric_args = false;
+        psig->is_static = false;
         char* key = checker_strdup("bark");
         table_set(&cs->functions, key, 4, psig);
 
@@ -4847,6 +5509,7 @@ void checker_state_preregister_natives(CheckerState* cs) {
         psig->return_type = TYPE_STR_VAL;
         psig->accepts_any = false;
         psig->numeric_args = false;
+        psig->is_static = false;
         char* key = checker_strdup("input");
         table_set(&cs->functions, key, 5, psig);
 
@@ -4906,6 +5569,7 @@ static void seed_persistent_state(Checker* c, CheckerState* state) {
             sig->required_param_count = psig->required_param_count;
             sig->return_type = psig->return_type;
             sig->accepts_any = psig->accepts_any;
+            sig->is_static = psig->is_static;
             sig->numeric_args = psig->numeric_args;
             sig->decl_line = 0;
             sig->decl_column = 0;
@@ -4979,6 +5643,29 @@ static void seed_persistent_state(Checker* c, CheckerState* state) {
             }
         }
     }
+
+    /* Seed enums: rebuild arena EnumInfo from persistent copies */
+    if (state->enums.entries != NULL) {
+        for (int i = 0; i < state->enums.capacity; i++) {
+            Entry* e = &state->enums.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            PersistentEnumInfo* pei = (PersistentEnumInfo*)e->value;
+            EnumInfo* ei = arena_new(c->arena, EnumInfo, 1);
+            ei->name = pei->name;
+            ei->name_len = pei->name_len;
+            ei->member_count = pei->member_count;
+            int n = ei->member_count;
+            ei->member_names = arena_new(c->arena, const char*, n > 0 ? n : 1);
+            ei->member_name_lens = arena_new(c->arena, int, n > 0 ? n : 1);
+            ei->member_values = arena_new(c->arena, int, n > 0 ? n : 1);
+            for (int m = 0; m < n; m++) {
+                ei->member_names[m] = pei->member_names[m];
+                ei->member_name_lens[m] = pei->member_name_lens[m];
+                ei->member_values[m] = pei->member_values[m];
+            }
+            table_set(&c->enums, e->key, e->key_length, ei);
+        }
+    }
 }
 
 /* --- Harvest new definitions from Checker into CheckerState --- */
@@ -5021,6 +5708,7 @@ static void harvest_new_definitions(Checker* c, CheckerState* state) {
             psig->return_type = clone_type_malloc(&sig->return_type);
             psig->accepts_any = sig->accepts_any;
             psig->numeric_args = sig->numeric_args;
+            psig->is_static = sig->is_static;
 
             if (sig->param_count > 0 && sig->param_types != NULL) {
                 psig->param_types = malloc(sizeof(PepperType) * (size_t)sig->param_count);
@@ -5094,6 +5782,39 @@ static void harvest_new_definitions(Checker* c, CheckerState* state) {
             }
         }
     }
+
+    /* Harvest enums */
+    if (c->enums.entries != NULL) {
+        for (int i = 0; i < c->enums.capacity; i++) {
+            Entry* e = &c->enums.entries[i];
+            if (!e->is_occupied || e->is_tombstone) continue;
+            if (table_get(&state->enums, e->key, e->key_length) != NULL) continue;
+
+            EnumInfo* ei = (EnumInfo*)e->value;
+            PersistentEnumInfo* pei = malloc(sizeof(PersistentEnumInfo));
+            pei->name = checker_strdup(ei->name);
+            pei->name_len = ei->name_len;
+            pei->member_count = ei->member_count;
+            int n = pei->member_count;
+            if (n > 0) {
+                pei->member_names = malloc(sizeof(char*) * (size_t)n);
+                pei->member_name_lens = malloc(sizeof(int) * (size_t)n);
+                pei->member_values = malloc(sizeof(int) * (size_t)n);
+                for (int m = 0; m < n; m++) {
+                    pei->member_names[m] = checker_strndup(ei->member_names[m], ei->member_name_lens[m]);
+                    pei->member_name_lens[m] = ei->member_name_lens[m];
+                    pei->member_values[m] = ei->member_values[m];
+                }
+            } else {
+                pei->member_names = NULL;
+                pei->member_name_lens = NULL;
+                pei->member_values = NULL;
+            }
+
+            char* key = checker_strndup(e->key, e->key_length);
+            table_set(&state->enums, key, e->key_length, pei);
+        }
+    }
 }
 
 /* --- check_program_repl: REPL variant of check_program --- */
@@ -5111,6 +5832,8 @@ static PepperType check_program_repl(Checker* c, CheckerState* state) {
             register_function_signature(c, stmt);
         if (stmt != NULL && stmt->type == NODE_BREED_DEF)
             register_breed(c, stmt);
+        if (stmt != NULL && stmt->type == NODE_ENUM_DEF)
+            register_enum(c, stmt);
     }
     /* Skip register_builtin_bark/input -- already in persistent state */
 
@@ -5128,7 +5851,7 @@ static PepperType check_program_repl(Checker* c, CheckerState* state) {
 
 CheckResult check_repl(ASTNode* program, const char* source,
                        Arena* arena, CheckerState* state) {
-    Checker c;
+    Checker c = {0};
     c.program = program;
     c.source = source;
     c.arena = arena;
@@ -5149,6 +5872,7 @@ CheckResult check_repl(ASTNode* program, const char* source,
     symtable_init(&c.symbols);
     table_init(&c.functions);
     table_init(&c.breeds);
+    table_init(&c.enums);
     ARRAY_INIT(c.errors, TypeErrorInfo);
 
     if (program != NULL) {
@@ -5179,6 +5903,7 @@ CheckResult check_repl(ASTNode* program, const char* source,
     symtable_free(&c.symbols);
     table_free(&c.functions);
     table_free(&c.breeds);
+    table_free(&c.enums);
     ARRAY_FREE(c.errors);
 
     return result;

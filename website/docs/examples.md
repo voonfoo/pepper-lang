@@ -144,28 +144,28 @@ bark(tick())   # 3
 
 ## Error handling
 
-Fallibility is explicit: `result[T]` is good/bad, `maybe[T]` is something/nothing. `snag` propagates failures like an early return; `or else` unwraps with a fallback.
+Fallibility is explicit: `result[T]` is `ok`/`err`, `maybe[T]` is `something`/`nothing`. `snag` propagates failures like an early return; `or else` unwraps with a fallback.
 
 ```poodle title="error_handling.poodle"
 retrieve try_int from "str"
 
 fn sum_two(a: str, b: str): result[int]:
-    let x: int = try_int(a) snag      # if a isn't an int, return its bad(...)
+    let x: int = try_int(a) snag      # if a isn't an int, return its err(...)
     let y: int = try_int(b) snag      # likewise for b
-    fetch good(x + y)
+    fetch ok(x + y)
 
 dig sum_two("20", "22"):
-    bone good(total):
+    bone ok(total):
         bark(f"sum is {total}")
-    bone bad(err):
-        bark(f"could not add: {err}")
+    bone err(message):
+        bark(f"could not add: {message}")
     else:
         bark("unreachable")
 
-dig sum_two("20", "woof"):
-    bone good(total):
+dig sum_two("20", "not-a-number"):
+    bone ok(total):
         bark(f"sum is {total}")
-    bone bad(err):
+    bone err(message):
         bark("could not add the two strings")
     else:
         bark("unreachable")
@@ -201,7 +201,7 @@ bark(3 |> add(4))               # add(3, 4)            -> 7
 bark(5 |> double |> double)     # double(double(5))    -> 20
 
 # Pipe into standard-library functions.
-bark("  woof  " |> trim |> upper)   # upper(trim("  woof  ")) -> "WOOF"
+bark("  pepper  " |> trim |> upper)   # upper(trim("  pepper  ")) -> "PEPPER"
 
 # Trailing operators apply to the pipeline's result.
 bark(5 |> double == 10)         # true
@@ -209,7 +209,7 @@ bark(5 |> double == 10)         # true
 # Composes with error handling: snag stays outermost.
 fn parse_doubled(s: str): result[int]:
     let n: int = s |> trim |> try_int snag
-    fetch good(n * 2)
+    fetch ok(n * 2)
 
 # Bitwise OR is untouched -- only `|` immediately followed by `>` is a pipe.
 bark(f"12 | 10 = {12 | 10}")    # 14

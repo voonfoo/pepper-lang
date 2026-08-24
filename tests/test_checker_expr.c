@@ -170,10 +170,15 @@ void test_string_equality(void) {
     TEST_ASSERT_EQUAL_INT(0, r.error_count);
 }
 
-void test_string_ordering_is_error(void) {
+void test_string_ordering_is_supported(void) {
+    /* String ordering is now supported: lexicographic by code point. */
     CheckResult r = check_source("let x = \"a\" < \"b\"\n");
-    TEST_ASSERT_TRUE(r.had_error);
-    TEST_ASSERT_EQUAL_INT(1, r.error_count);
+    TEST_ASSERT_FALSE(r.had_error);
+    TEST_ASSERT_EQUAL_INT(0, r.error_count);
+
+    /* Mixed-type ordering is still an error. */
+    CheckResult r2 = check_source("let y = \"a\" < 1\n");
+    TEST_ASSERT_TRUE(r2.had_error);
 }
 
 void test_bool_equality(void) {
@@ -407,23 +412,23 @@ void test_format_type_error(void) {
  *  Error handling: result[T] / maybe[T]
  * ================================================================ */
 
-void test_good_in_result_context(void) {
-    CheckResult r = check_source("let r: result[int] = good(42)\n");
+void test_ok_in_result_context(void) {
+    CheckResult r = check_source("let r: result[int] = ok(42)\n");
     TEST_ASSERT_FALSE(r.had_error);
 }
 
-void test_good_wrong_payload_type(void) {
-    CheckResult r = check_source("let r: result[int] = good(\"oops\")\n");
+void test_ok_wrong_payload_type(void) {
+    CheckResult r = check_source("let r: result[int] = ok(\"oops\")\n");
     TEST_ASSERT_TRUE(r.had_error);
 }
 
-void test_bad_in_result_context(void) {
-    CheckResult r = check_source("let r: result[int] = bad(\"nope\")\n");
+void test_err_in_result_context(void) {
+    CheckResult r = check_source("let r: result[int] = err(\"nope\")\n");
     TEST_ASSERT_FALSE(r.had_error);
 }
 
-void test_bad_requires_str(void) {
-    CheckResult r = check_source("let r: result[int] = bad(123)\n");
+void test_err_requires_str(void) {
+    CheckResult r = check_source("let r: result[int] = err(123)\n");
     TEST_ASSERT_TRUE(r.had_error);
 }
 
@@ -437,16 +442,16 @@ void test_something_infers_maybe(void) {
     TEST_ASSERT_FALSE(r.had_error);
 }
 
-void test_good_infers_result_without_hint(void) {
-    /* good(42) with no annotation infers result[int]; r is then usable. */
-    CheckResult r = check_source("let r = good(42)\n");
+void test_ok_infers_result_without_hint(void) {
+    /* ok(42) with no annotation infers result[int]; r is then usable. */
+    CheckResult r = check_source("let r = ok(42)\n");
     TEST_ASSERT_FALSE(r.had_error);
 }
 
 void test_snag_outside_result_fn_is_error(void) {
     CheckResult r = check_source(
         "fn f(): int:\n"
-        "    let r: result[int] = good(1)\n"
+        "    let r: result[int] = ok(1)\n"
         "    fetch r snag\n");
     TEST_ASSERT_TRUE(r.had_error);
 }
@@ -454,9 +459,9 @@ void test_snag_outside_result_fn_is_error(void) {
 void test_snag_inside_result_fn_ok(void) {
     CheckResult r = check_source(
         "fn f(): result[int]:\n"
-        "    let r: result[int] = good(1)\n"
+        "    let r: result[int] = ok(1)\n"
         "    let n: int = r snag\n"
-        "    fetch good(n)\n");
+        "    fetch ok(n)\n");
     TEST_ASSERT_FALSE(r.had_error);
 }
 
@@ -464,7 +469,7 @@ void test_snag_on_non_result_is_error(void) {
     CheckResult r = check_source(
         "fn f(): result[int]:\n"
         "    let x: int = 5\n"
-        "    fetch good(x snag)\n");
+        "    fetch ok(x snag)\n");
     TEST_ASSERT_TRUE(r.had_error);
 }
 
@@ -484,11 +489,11 @@ void test_or_else_default_type_mismatch(void) {
 
 void test_dig_result_exhaustive_ok(void) {
     CheckResult r = check_source(
-        "let r: result[int] = good(1)\n"
+        "let r: result[int] = ok(1)\n"
         "dig r:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(m)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -497,24 +502,24 @@ void test_dig_result_exhaustive_ok(void) {
 
 void test_dig_result_missing_arm_is_error(void) {
     CheckResult r = check_source(
-        "let r: result[int] = good(1)\n"
+        "let r: result[int] = ok(1)\n"
         "dig r:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
         "    else:\n"
         "        bark(\"x\")\n");
     TEST_ASSERT_TRUE(r.had_error);
 }
 
-void test_dig_good_binding_typed_as_ok(void) {
+void test_dig_ok_binding_typed_as_ok(void) {
     /* n is bound as int, so int math works. */
     CheckResult r = check_source(
-        "let r: result[int] = good(1)\n"
+        "let r: result[int] = ok(1)\n"
         "dig r:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        let x: int = n + 1\n"
         "        bark(x)\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(m)\n"
         "    else:\n"
         "        bark(\"x\")\n");
@@ -531,7 +536,7 @@ void test_result_keyword_as_identifier_still_ok(void) {
  * cascade into a spurious 'undefined variable' error: exactly one error. */
 void test_let_mismatch_no_undefined_cascade(void) {
     CheckResult r = check_source(
-        "let n: int = good(1)\n"   /* result[int] -> int mismatch: 1 error */
+        "let n: int = ok(1)\n"   /* result[int] -> int mismatch: 1 error */
         "bark(n)\n");              /* n must still resolve (no cascade) */
     TEST_ASSERT_TRUE(r.had_error);
     TEST_ASSERT_EQUAL_INT(1, r.error_count);
@@ -573,7 +578,7 @@ int main(void) {
     RUN_TEST(test_int_comparison_returns_bool);
     RUN_TEST(test_float_comparison);
     RUN_TEST(test_string_equality);
-    RUN_TEST(test_string_ordering_is_error);
+    RUN_TEST(test_string_ordering_is_supported);
     RUN_TEST(test_bool_equality);
     RUN_TEST(test_bool_ordering_is_error);
     RUN_TEST(test_mixed_type_comparison_is_error);
@@ -614,13 +619,13 @@ int main(void) {
     RUN_TEST(test_format_type_error);
 
     /* Error handling: result[T] / maybe[T] */
-    RUN_TEST(test_good_in_result_context);
-    RUN_TEST(test_good_wrong_payload_type);
-    RUN_TEST(test_bad_in_result_context);
-    RUN_TEST(test_bad_requires_str);
+    RUN_TEST(test_ok_in_result_context);
+    RUN_TEST(test_ok_wrong_payload_type);
+    RUN_TEST(test_err_in_result_context);
+    RUN_TEST(test_err_requires_str);
     RUN_TEST(test_nothing_requires_maybe_context);
     RUN_TEST(test_something_infers_maybe);
-    RUN_TEST(test_good_infers_result_without_hint);
+    RUN_TEST(test_ok_infers_result_without_hint);
     RUN_TEST(test_snag_outside_result_fn_is_error);
     RUN_TEST(test_snag_inside_result_fn_ok);
     RUN_TEST(test_snag_on_non_result_is_error);
@@ -628,7 +633,7 @@ int main(void) {
     RUN_TEST(test_or_else_default_type_mismatch);
     RUN_TEST(test_dig_result_exhaustive_ok);
     RUN_TEST(test_dig_result_missing_arm_is_error);
-    RUN_TEST(test_dig_good_binding_typed_as_ok);
+    RUN_TEST(test_dig_ok_binding_typed_as_ok);
     RUN_TEST(test_result_keyword_as_identifier_still_ok);
     RUN_TEST(test_let_mismatch_no_undefined_cascade);
 

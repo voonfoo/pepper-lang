@@ -92,9 +92,9 @@ retrieve upper, trim from "str"
 | `contains(s, sub)` | `contains("hi world", "world")` | `true` |
 | `starts_with(s, p)` / `ends_with(s, x)` | `starts_with("pepper", "pep")` | `true` |
 | `replace(s, old, new)` | `replace("aaa", "a", "b")` | `"bbb"` |
-| `repeat(s, n)` | `repeat("woof", 3)` | `"woofwoofwoof"` |
+| `repeat(s, n)` | `repeat("go", 3)` | `"gogogo"` |
 | `to_int(s)` / `to_float(s)` | `to_int("42")` | parses; runtime error on failure |
-| `try_int(s)` / `try_float(s)` | `try_int("42")` | `result[T]` — good/bad, never raises |
+| `try_int(s)` / `try_float(s)` | `try_int("42")` | `result[T]` — ok/err, never raises |
 | `is_numeric(s)` | `is_numeric("3.14")` | `true` |
 | `pad_left(s, w, c)` / `pad_right` | `pad_left("42", 6, "0")` | `"000042"` |
 
@@ -103,10 +103,10 @@ retrieve try_int, pad_left from "str"
 
 # try_int returns result[int] -- pair with dig or snag
 dig try_int("42"):
-    bone good(n):
+    bone ok(n):
         bark(n + 1)            # 43
-    bone bad(err):
-        bark(err)
+    bone err(message):
+        bark(message)
     else:
         bark("unreachable")
 
@@ -137,16 +137,16 @@ The IO module keeps a process-global table of up to **64 handles**, shared acros
 ```poodle
 # convenience style
 retrieve read_file, write_file from "io"
-let ok: bool = write_file("output.txt", "Hello from Pepper!\n")
+let written: bool = write_file("output.txt", "Hello from Pepper!\n")
 bark(read_file("output.txt"))
 
 # safe variant + dig
 retrieve read_file_result from "io"
 dig read_file_result("config.txt"):
-    bone good(text):
+    bone ok(text):
         bark(text)
-    bone bad(err):
-        bark(f"could not read: {err}")
+    bone err(message):
+        bark(f"could not read: {message}")
     else:
         bark("unreachable")
 
@@ -203,7 +203,10 @@ bark("hello world".count("o")) # 2  (non-overlapping)
 bark("café".reverse())         # éfac
 bark("café".char_at(3))        # é
 bark("hello world".find("world"))  # index, or -1 when absent
+bark("hé".chars())             # ["h", "é"]
 ```
+
+Pepper has no separate `char` type. `char_at()` returns a one-code-point `str`, and `chars()` returns `[str]`.
 
 ## Array methods
 
@@ -213,6 +216,11 @@ nums.push(4)                   # append in place
 bark(nums.pop())               # 4, removed from the end
 nums.sort()                    # ascending, in place
 nums.reverse()
+nums.sort_desc()               # descending, in place
+nums.insert(1, 9)              # insert at index; index may equal length
+bark(nums.remove_at(2))        # remove and return the indexed element
+nums.extend([7, 8])            # append another [int]
+nums.clear()                   # remove every element
 
 let xs: [int] = [1, 2, 3]
 bark(xs.sum())                 # 6
@@ -226,6 +234,8 @@ loop p in xs.enumerate():      # [(index, element)]
 
 bark(xs.join("-"))             # 1-2-3
 ```
+
+`sort()` and `sort_desc()` accept arrays of `int`, `float`, `str`, or `bool`. `insert()` accepts indices from `0` through `length()`; `remove_at()` requires an existing index. Invalid indices are runtime errors, and `extend()` requires the same array element type (extending an array with itself is supported).
 
 ## Dict methods
 
@@ -340,8 +350,8 @@ bark(prod.get(0, 0))        # matrix product
 
 | Type | Methods |
 |---|---|
-| `str` | length contains find slice split count reverse char_at |
-| `[T]` | length push pop sort reverse sum min max index_of count unique enumerate join elements |
+| `str` | length contains find slice split chars count reverse char_at |
+| `[T]` | length push pop sort sort_desc reverse insert remove_at extend clear sum min max index_of count unique enumerate join elements |
 | `dict[K,V]` | has get find remove length keys values items merge elements |
 | `set[T]` | add remove has length union intersect diff elements |
 | tuple | length elements |

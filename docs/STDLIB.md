@@ -442,7 +442,7 @@ Returns a new string consisting of `s` repeated `count` times. If `count` is zer
 
 ```poodle
 retrieve repeat from "str"
-bark(repeat("woof", 3))  # "woofwoofwoof"
+bark(repeat("go", 3))  # "gogogo"
 bark(repeat("-", 10))    # "----------"
 ```
 
@@ -475,16 +475,16 @@ bark(x)  # 3.14
 ### `try_int(s: str) -> result[int]`
 
 Like `to_int`, but returns a `result[int]` instead of raising on failure:
-`good(n)` when `s` parses as an integer, `bad(message)` otherwise. Compose with
+`ok(n)` when `s` parses as an integer, `err(message)` otherwise. Compose with
 `snag` or `dig`.
 
 ```poodle
 retrieve try_int from "str"
 dig try_int("42"):
-    bone good(n):
+    bone ok(n):
         bark(n + 1)            # 43
-    bone bad(err):
-        bark(err)
+    bone err(message):
+        bark(message)
     else:
         bark("unreachable")
 ```
@@ -493,7 +493,7 @@ dig try_int("42"):
 
 ### `try_float(s: str) -> result[float]`
 
-Like `to_float`, but returns `good(x)` on success and `bad(message)` on failure
+Like `to_float`, but returns `ok(x)` on success and `err(message)` on failure
 instead of raising a runtime error.
 
 ```poodle
@@ -576,24 +576,24 @@ Creates or overwrites the file at `path` with `content`. Returns `true` on succe
 
 ```poodle
 retrieve write_file from "io"
-let ok: bool = write_file("output.txt", "Hello from Pepper!\n")
-bark(ok)  # true
+let wrote: bool = write_file("output.txt", "Hello from Pepper!\n")
+bark(wrote)  # true
 ```
 
 ---
 
 ### `read_file_result(path: str) -> result[str]`
 
-Like `read_file`, but returns `good(contents)` on success and `bad(message)` on
+Like `read_file`, but returns `ok(contents)` on success and `err(message)` on
 failure instead of raising a runtime error.
 
 ```poodle
 retrieve read_file_result from "io"
 dig read_file_result("config.txt"):
-    bone good(text):
+    bone ok(text):
         bark(text)
-    bone bad(err):
-        bark(f"could not read: {err}")
+    bone err(message):
+        bark(f"could not read: {message}")
     else:
         bark("unreachable")
 ```
@@ -602,12 +602,12 @@ dig read_file_result("config.txt"):
 
 ### `write_file_result(path: str, content: str) -> result[bool]`
 
-Like `write_file`, but returns `good(true)` on success and `bad(message)` on
+Like `write_file`, but returns `ok(true)` on success and `err(message)` on
 failure instead of raising a runtime error.
 
 ```poodle
 retrieve write_file_result from "io"
-let r: result[bool] = write_file_result("out.txt", "woof\n")
+let r: result[bool] = write_file_result("out.txt", "data\n")
 ```
 
 ---
@@ -784,6 +784,16 @@ bark(parts[0])        # "one"
 
 ---
 
+### `s.chars() -> [str]`
+
+Returns one string per Unicode code point in `s`.
+
+```poodle
+bark("hé".chars())  # ["h", "é"]
+```
+
+---
+
 ### `s.count(sub: str) -> int`
 
 Returns the number of non-overlapping occurrences of `sub` in `s`.
@@ -835,16 +845,32 @@ bark(nums.length())  # 3
 
 ---
 
-### `arr.push(val: T)`
+### `arr.push(val: T) -> [T]`
 
-Appends `val` to the end of `arr`. Mutates the array in place.
+Appends `val` to the end of `arr`, mutates it in place, and returns the same
+array for chaining.
 
 ```poodle
 mut words: [str] = []
-words.push("woof")
+words.push("alpha")
 words.push("bark")
 bark(words.length())  # 2
 ```
+
+---
+
+### Additional mutating array methods
+
+| Method | Behavior |
+|---|---|
+| `arr.sort_desc() -> [T]` | Sort `int`, `float`, `str`, or `bool` elements in place, descending; return `arr` |
+| `arr.clear() -> [T]` | Remove every element; return `arr` |
+| `arr.insert(index: int, val: T) -> [T]` | Insert before `index` (`0..length`); return `arr` |
+| `arr.remove_at(index: int) -> T` | Remove and return the element at `index` |
+| `arr.extend(other: [T]) -> [T]` | Append every element of `other`; return `arr` |
+
+Invalid `insert` or `remove_at` indices raise a runtime error. Extending an
+array with itself appends one copy of its original elements.
 
 ---
 
@@ -1314,11 +1340,17 @@ bark(m.determinant())  # -2.0   (1*4 - 2*3)
 | `str` | `find` | `s.find(substr)` | `int` (code-point index, or -1) |
 | `str` | `slice` | `s.slice(start, end)` | `str` |
 | `str` | `split` | `s.split(delim)` | `[str]` |
+| `str` | `chars` | `s.chars()` | `[str]` (one string per code point) |
 | `[T]` | `length` | `arr.length()` | `int` |
-| `[T]` | `push` | `arr.push(val)` | (void) |
+| `[T]` | `push` | `arr.push(val)` | `[T]` (same array) |
 | `[T]` | `pop` | `arr.pop()` | `T` |
 | `[T]` | `sort` | `arr.sort()` | `[T]` (in place, ascending) |
+| `[T]` | `sort_desc` | `arr.sort_desc()` | `[T]` (in place, descending) |
 | `[T]` | `reverse` | `arr.reverse()` | `[T]` (in place) |
+| `[T]` | `clear` | `arr.clear()` | `[T]` (same, now empty, array) |
+| `[T]` | `insert` | `arr.insert(index, val)` | `[T]` (same array) |
+| `[T]` | `remove_at` | `arr.remove_at(index)` | `T` |
+| `[T]` | `extend` | `arr.extend(other)` | `[T]` (same array) |
 | `[int]`/`[float]` | `sum` | `arr.sum()` | `int` / `float` |
 | `[int]`/`[float]`/`[str]` | `min` / `max` | `arr.min()` | `T` |
 | `[T]` | `index_of` | `arr.index_of(val)` | `int` (or -1) |

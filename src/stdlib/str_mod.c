@@ -10,7 +10,7 @@
  * against int overflow producing an undersized malloc and a NULL dereference. */
 #define STR_MAX_LEN (256 * 1024 * 1024)
 
-/* Build a bad(msg) result[T] from a C-string message. */
+/* Build an err(msg) result[T] from a C-string message. */
 static Value result_err_cstr(const char* msg) {
     return OBJ_VAL(new_result_err(copy_string(msg, (int)strlen(msg))));
 }
@@ -20,7 +20,7 @@ static Value result_err_cstr(const char* msg) {
 static Value native_trim(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("trim", "expected a string, pup!");
+        native_error("trim", "expected a string.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -38,7 +38,7 @@ static Value native_trim(VM* vm, int arg_count, Value* args) {
 static Value native_upper(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("upper", "expected a string, pup!");
+        native_error("upper", "expected a string.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -53,7 +53,7 @@ static Value native_upper(VM* vm, int arg_count, Value* args) {
 static Value native_lower(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("lower", "expected a string, pup!");
+        native_error("lower", "expected a string.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -68,7 +68,7 @@ static Value native_lower(VM* vm, int arg_count, Value* args) {
 static Value native_starts_with(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        native_error("starts_with", "expected two strings, pup!");
+        native_error("starts_with", "expected two strings.");
         return BOOL_VAL(false);
     }
     ObjString* s = AS_STRING(args[0]);
@@ -80,7 +80,7 @@ static Value native_starts_with(VM* vm, int arg_count, Value* args) {
 static Value native_ends_with(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        native_error("ends_with", "expected two strings, pup!");
+        native_error("ends_with", "expected two strings.");
         return BOOL_VAL(false);
     }
     ObjString* s = AS_STRING(args[0]);
@@ -93,7 +93,7 @@ static Value native_ends_with(VM* vm, int arg_count, Value* args) {
 static Value native_replace(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1]) || !IS_STRING(args[2])) {
-        native_error("replace", "expected three strings, pup!");
+        native_error("replace", "expected three strings.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* haystack = AS_STRING(args[0]);
@@ -120,13 +120,13 @@ static Value native_replace(VM* vm, int arg_count, Value* args) {
     int64_t new_len64 = (int64_t)haystack->length
                       + (int64_t)count * ((int64_t)replacement->length - needle->length);
     if (new_len64 < 0 || new_len64 > STR_MAX_LEN) {
-        native_error("replace", "resulting string is too large, pup!");
+        native_error("replace", "resulting string is too large.");
         return OBJ_VAL(copy_string("", 0));
     }
     int new_len = (int)new_len64;
     char* buf = (char*)malloc((size_t)new_len + 1);
     if (buf == NULL) {
-        native_error("replace", "out of memory building string, pup!");
+        native_error("replace", "out of memory building string.");
         return OBJ_VAL(copy_string("", 0));
     }
     char* dst = buf;
@@ -152,7 +152,7 @@ static Value native_replace(VM* vm, int arg_count, Value* args) {
 static Value native_repeat(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_INT(args[1])) {
-        native_error("repeat", "expected a string and an integer, pup!");
+        native_error("repeat", "expected a string and an integer.");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -160,13 +160,13 @@ static Value native_repeat(VM* vm, int arg_count, Value* args) {
     if (count <= 0) return OBJ_VAL(copy_string("", 0));
 
     if (s->length > 0 && count > (int64_t)STR_MAX_LEN / s->length) {
-        native_error("repeat", "repeat count is too large, pup!");
+        native_error("repeat", "repeat count is too large.");
         return OBJ_VAL(copy_string("", 0));
     }
     int new_len = (int)((int64_t)s->length * count);
     char* buf = (char*)malloc((size_t)new_len + 1);
     if (buf == NULL) {
-        native_error("repeat", "out of memory building string, pup!");
+        native_error("repeat", "out of memory building string.");
         return OBJ_VAL(copy_string("", 0));
     }
     char* dst = buf;
@@ -182,7 +182,7 @@ static Value native_repeat(VM* vm, int arg_count, Value* args) {
 static Value native_to_int(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("to_int", "expected a string, pup!");
+        native_error("to_int", "expected a string.");
         return INT_VAL(0);
     }
     ObjString* s = AS_STRING(args[0]);
@@ -190,7 +190,7 @@ static Value native_to_int(VM* vm, int arg_count, Value* args) {
     errno = 0;
     long long val = strtoll(s->chars, &endptr, 10);
     if (errno != 0 || endptr == s->chars || *endptr != '\0') {
-        native_error("to_int", "could not parse string as integer, pup!");
+        native_error("to_int", "could not parse string as integer.");
         return INT_VAL(0);
     }
     return INT_VAL((int64_t)val);
@@ -199,7 +199,7 @@ static Value native_to_int(VM* vm, int arg_count, Value* args) {
 static Value native_to_float(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        native_error("to_float", "expected a string, pup!");
+        native_error("to_float", "expected a string.");
         return FLOAT_VAL(0.0);
     }
     ObjString* s = AS_STRING(args[0]);
@@ -207,42 +207,42 @@ static Value native_to_float(VM* vm, int arg_count, Value* args) {
     errno = 0;
     double val = strtod(s->chars, &endptr);
     if (errno != 0 || endptr == s->chars || *endptr != '\0') {
-        native_error("to_float", "could not parse string as float, pup!");
+        native_error("to_float", "could not parse string as float.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(val);
 }
 
-/* try_int(s) -> result[int] : like to_int, but returns bad(msg) on failure
+/* try_int(s) -> result[int] : like to_int, but returns err(msg) on failure
  * instead of raising a runtime error. */
 static Value native_try_int(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        return result_err_cstr("try_int expects a string, pup!");
+        return result_err_cstr("try_int expects a string.");
     }
     ObjString* s = AS_STRING(args[0]);
     char* endptr = NULL;
     errno = 0;
     long long val = strtoll(s->chars, &endptr, 10);
     if (errno != 0 || endptr == s->chars || *endptr != '\0') {
-        return result_err_cstr("could not parse string as integer, pup!");
+        return result_err_cstr("could not parse string as integer.");
     }
     return OBJ_VAL(new_result_ok(INT_VAL((int64_t)val)));
 }
 
-/* try_float(s) -> result[float] : like to_float, but returns bad(msg) on
+/* try_float(s) -> result[float] : like to_float, but returns err(msg) on
  * failure instead of raising a runtime error. */
 static Value native_try_float(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0])) {
-        return result_err_cstr("try_float expects a string, pup!");
+        return result_err_cstr("try_float expects a string.");
     }
     ObjString* s = AS_STRING(args[0]);
     char* endptr = NULL;
     errno = 0;
     double val = strtod(s->chars, &endptr);
     if (errno != 0 || endptr == s->chars || *endptr != '\0') {
-        return result_err_cstr("could not parse string as float, pup!");
+        return result_err_cstr("could not parse string as float.");
     }
     return OBJ_VAL(new_result_ok(FLOAT_VAL(val)));
 }
@@ -263,7 +263,7 @@ static Value native_is_numeric(VM* vm, int arg_count, Value* args) {
 static Value native_pad_left(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_INT(args[1]) || !IS_STRING(args[2])) {
-        native_error("pad_left", "expected (string, int, string), pup!");
+        native_error("pad_left", "expected (string, int, string).");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -290,7 +290,7 @@ static Value native_pad_left(VM* vm, int arg_count, Value* args) {
 static Value native_pad_right(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_INT(args[1]) || !IS_STRING(args[2])) {
-        native_error("pad_right", "expected (string, int, string), pup!");
+        native_error("pad_right", "expected (string, int, string).");
         return OBJ_VAL(copy_string("", 0));
     }
     ObjString* s = AS_STRING(args[0]);
@@ -316,7 +316,7 @@ static Value native_pad_right(VM* vm, int arg_count, Value* args) {
 static Value native_contains(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_STRING(args[0]) || !IS_STRING(args[1])) {
-        native_error("contains", "expected two strings, pup!");
+        native_error("contains", "expected two strings.");
         return BOOL_VAL(false);
     }
     return BOOL_VAL(strstr(AS_CSTRING(args[0]), AS_CSTRING(args[1])) != NULL);

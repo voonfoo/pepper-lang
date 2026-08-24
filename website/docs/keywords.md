@@ -1,15 +1,15 @@
 ---
 id: keywords
 title: Keyword Cheat Sheet
-description: Every dog-themed Pepper keyword mapped to its conventional equivalent.
+description: Every Pepper keyword mapped to its conventional equivalent.
 sidebar_position: 3
 ---
 
 # Keyword Cheat Sheet
 
-Pepper uses dog-themed keywords for most control-flow and declaration constructs — every keyword mapped to its conventional equivalent, with one-line examples.
+Pepper uses a compact keyword vocabulary for control-flow and declaration constructs — every keyword mapped to its conventional equivalent, with one-line examples.
 
-## Dog-themed keywords
+## Pepper keywords
 
 | Pepper | Equivalent | One-line example |
 |---|---|---|
@@ -30,15 +30,17 @@ Pepper uses dog-themed keywords for most control-flow and declaration constructs
 | `retrieve ... from` | import | `retrieve sqrt from "math"` |
 | `dig` | match (subject) | `dig x:` |
 | `bone` | case / arm | `bone 1:` / `bone n when n > 10:` |
-| `good` | result ok ctor | `fetch good(42)` |
-| `bad` | result err ctor | `fetch bad("nope")` |
+| `ok` | result success ctor | `fetch ok(42)` |
+| `err` | result failure ctor | `fetch err("nope")` |
 | `something` | maybe present ctor | `fetch something(x)` |
 | `nothing` | maybe absent value | `fetch nothing` |
-| `snag` | propagate bad result | `let v: int = parse(s) snag` |
+| `snag` | propagate err result | `let v: int = parse(s) snag` |
 | `true` / `false` | booleans | `let active: bool = true` |
 
 :::note Contextual names
 `result` and `maybe` are **not reserved** — they name types only in `result[T]`/`maybe[T]` position and remain valid identifiers elsewhere.
+
+`static`, `step`, and `while` are also recognized contextually in their grammar positions. The retired constructor names `good` and `bad` are ordinary identifiers.
 :::
 
 ## Detailed examples
@@ -72,12 +74,18 @@ else:
     bark(i)
 ```
 
-### loop — three flavors
+### loop — ranges, collections, while, and labels
 
 ```poodle
 # range loop (inclusive start, exclusive end)
 loop i in 1..11:
     bark(i)
+
+# stepped and descending ranges
+loop i in 0..7 step 2:
+    bark(i)            # 0, 2, 4, 6
+loop i in 5..0 step -2:
+    bark(i)            # 5, 3, 1
 
 # while loop
 mut swapped: bool = true
@@ -89,6 +97,12 @@ loop while swapped:
 let nums: [int] = [10, 20, 30]
 loop item in nums:
     bark(item)
+
+# label any loop; target it from a nested loop
+loop outer i in 0..10:
+    loop j in 0..10:
+        sniff i + j == 12:
+            sit outer
 ```
 
 ### sit / stay — break and continue
@@ -119,6 +133,8 @@ let a: Vector2 = Vector2(x: 3, y: 4)
 bark(a.to_str())
 ```
 
+Use `static trick` for a breed-level method called as `Vector2.origin()`. Static tricks have no `paw`.
+
 ### extends / override / super — single inheritance
 
 ```poodle
@@ -144,7 +160,7 @@ retrieve sqrt from "math"
 bark(sqrt(16.0))
 
 retrieve write_file, read_file from "io"
-write_file("out.txt", "hello pup")
+write_file("out.txt", "hello")
 
 # import from another .poodle file too
 retrieve double from "./utils.poodle"
@@ -182,12 +198,13 @@ dig value:
         bark("something else")
 ```
 
-## Conventional keywords (unchanged)
+## Conventional keywords
 
 | Keyword | Meaning |
 |---|---|
 | `fn` | function definition |
 | `let` / `mut` | immutable / mutable binding |
+| `enum` | distinct int-backed enum declaration |
 | `and` / `or` / `not` | logical operators |
 | `in` | membership / loop iteration |
 | `as`, `is`, `when` | pattern-arm binding, type check, guard |
@@ -213,6 +230,7 @@ counter = counter + 1
 | `matrix` | 2-D numeric matrix |
 | `fn(T): R` | Function type annotation |
 | `result[T]` / `maybe[T]` | Fallible / optional values |
+| enum name | Distinct enum type, e.g. `Status` |
 
 ```poodle
 let scores: dict[str, int] = {}
@@ -258,16 +276,20 @@ bark(expr)                    # print
 fetch expr                    # return
 sniff cond: / esniff cond: / else:   # if / elif / else
 loop i in start..end:         # range loop
+loop i in start..end step n:  # stepped/descending range
+loop outer i in start..end:   # labeled loop
 loop while cond:              # while loop
 loop item in collection:      # iterator loop
 sit                           # break
 stay                          # continue
+sit outer / stay outer        # target an enclosing labeled loop
 fn name(p: T): R:             # function
 let x: T = val                # immutable binding
 mut x: T = val                # mutable binding
 breed Name:                   # class/struct
     field: T                  # field declaration
     trick method(...): R:     # method (paw = self)
+    static trick make(): R:   # breed-level method (no paw)
 breed Child extends Parent:   # single inheritance
     override trick method():  # override a parent method
     super.method()            # call parent method
@@ -277,4 +299,7 @@ dig expr:                     # pattern match
     bone is Type as binding:  # type arm
     else:                     # fallthrough (required)
 retrieve name from "module"   # import
+enum Name:                    # distinct int-backed enum
+    First                     # 0
+    Next = 4                  # explicit nonnegative decimal value
 ```

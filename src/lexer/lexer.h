@@ -24,6 +24,8 @@ typedef struct {
     int pending_dedents;    /* Dedents queued for emission */
     bool at_line_start;     /* True after newline (need indent check) */
     int paren_depth;        /* Track ()[]{}  nesting -- suppress indent */
+    bool comment_newline_pending; /* Multiline block comment ended after a newline */
+    int pending_line_indent;      /* Closing line indent after a multiline comment */
     bool eof_newline_emitted; /* Synthetic newline emitted before EOF */
     TokenType last_type;      /* Type of last token returned (for synthetic newline logic) */
 } Lexer;

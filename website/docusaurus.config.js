@@ -2,7 +2,7 @@
 
 const config = {
   title: "Pepper",
-  tagline: "A dog-themed, statically typed, compiled language",
+  tagline: "A statically typed, compiled language with a custom bytecode VM",
   favicon: "img/favicon.svg",
   url: "https://voonfoo.github.io",
   baseUrl: "/pepper-lang/",

@@ -376,8 +376,8 @@ void test_block_multiple_stmts(void) {
  * ================================================================ */
 
 void test_let_result_type(void) {
-    /* let r: result[int] = good(1) */
-    ASTNode* n = parse_stmt("let r: result[int] = good(1)\n");
+    /* let r: result[int] = ok(1) */
+    ASTNode* n = parse_stmt("let r: result[int] = ok(1)\n");
     TEST_ASSERT_EQUAL_INT(NODE_LET_DECL, n->type);
     TEST_ASSERT_NOT_NULL(n->var_decl.type_ann);
     assert_token_eq("result", n->var_decl.type_ann->type_ann.name);
@@ -408,21 +408,21 @@ void test_result_as_identifier(void) {
 }
 
 void test_dig_result_arms(void) {
-    /* dig r: bone good(n): ... bone bad(m): ... else: ... */
+    /* dig r: bone ok(n): ... bone err(m): ... else: ... */
     const char* src =
         "dig r:\n"
-        "    bone good(n):\n"
+        "    bone ok(n):\n"
         "        bark(n)\n"
-        "    bone bad(m):\n"
+        "    bone err(m):\n"
         "        bark(m)\n"
         "    else:\n"
         "        bark(\"x\")\n";
     ASTNode* n = parse_stmt(src);
     TEST_ASSERT_EQUAL_INT(NODE_DIG, n->type);
     TEST_ASSERT_EQUAL_INT(2, n->dig_stmt.bone_count);
-    TEST_ASSERT_EQUAL_INT(BONE_RESULT_GOOD, n->dig_stmt.bone_kinds[0]);
+    TEST_ASSERT_EQUAL_INT(BONE_RESULT_OK, n->dig_stmt.bone_kinds[0]);
     assert_token_eq("n", n->dig_stmt.bone_binding_names[0]);
-    TEST_ASSERT_EQUAL_INT(BONE_RESULT_BAD, n->dig_stmt.bone_kinds[1]);
+    TEST_ASSERT_EQUAL_INT(BONE_RESULT_ERR, n->dig_stmt.bone_kinds[1]);
     assert_token_eq("m", n->dig_stmt.bone_binding_names[1]);
 }
 

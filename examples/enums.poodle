@@ -1,0 +1,24 @@
+# Typed enum declarations
+
+enum Status:
+    Pending
+    Running = 10
+    Done
+
+fn describe(status: Status): str:
+    sniff status == Status.Pending:
+        fetch "pending"
+    esniff status == Status.Running:
+        fetch "running"
+    fetch "done"
+
+let current: Status = Status.Running
+let labels: dict[Status, str] = {
+    Status.Pending: "waiting",
+    Status.Running: "in progress",
+    Status.Done: "complete"
+}
+
+bark(f"Current status: {describe(current)}")
+bark(f"Stored label: {labels[Status.Done]}")
+bark(f"Done value follows Running: {Status.Done}")

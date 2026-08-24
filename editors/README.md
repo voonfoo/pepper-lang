@@ -6,9 +6,14 @@ Syntax highlighting for Pepper (`.poodle`) source files.
 
 - `pepper.tmLanguage.json` — a TextMate grammar (scope `source.poodle`) covering
   keywords, types, strings (including `f"..."`, `r"..."`, and `"""..."""`),
-  numbers (decimal, `0x`, `0b`, float), comments, and operators.
-- `language-configuration.json` — comment, bracket, and indentation rules.
+  numbers (decimal, `0x`, `0b`, float), nested `#| ... |#` block comments, and
+  operators including `**` / `**=`.
+- `language-configuration.json` — line/block comment, bracket, and indentation
+  rules.
 - `package.json` — a minimal VS Code extension manifest.
+
+The grammar includes the current `enum`, `static`, `step`, `ok`, and `err`
+keywords alongside the rest of the language.
 
 ## Use in VS Code
 

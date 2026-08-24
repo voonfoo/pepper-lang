@@ -1,0 +1,15 @@
+# Benchmark: integer arithmetic + local variables + control flow
+# Reports elapsed seconds measured internally via os.clock().
+retrieve clock from "os"
+
+fn main(): int:
+    let start: float = clock()
+    mut acc: int = 0
+    loop i in 0..20000000:
+        acc += i % 7 * 3 - 1
+    let end: float = clock()
+    bark(f"arith: {acc}")
+    bark(f"arith seconds: {end - start}")
+    fetch 0
+
+main()

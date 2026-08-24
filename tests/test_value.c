@@ -300,6 +300,14 @@ void test_copy_string_different_content_different_pointer(void) {
     TEST_ASSERT_NOT_EQUAL(a, b);
 }
 
+void test_string_codepoint_count_is_cached(void) {
+    const char text[] = "h\xc3\xa9\xf0\x9f\x99\x82";
+    ObjString* str = copy_string(text, 7);
+    TEST_ASSERT_EQUAL_INT(-1, str->codepoint_count);
+    TEST_ASSERT_EQUAL_INT(3, string_codepoint_count(str));
+    TEST_ASSERT_EQUAL_INT(3, str->codepoint_count);
+}
+
 void test_obj_retain_increments_ref_count(void) {
     ObjString* str = copy_string("test", 4);
     TEST_ASSERT_EQUAL_INT(1, str->obj.ref_count);
@@ -591,6 +599,7 @@ int main(void) {
     RUN_TEST(test_copy_string_creates_objstring);
     RUN_TEST(test_copy_string_interning_returns_same_pointer);
     RUN_TEST(test_copy_string_different_content_different_pointer);
+    RUN_TEST(test_string_codepoint_count_is_cached);
     RUN_TEST(test_obj_retain_increments_ref_count);
     RUN_TEST(test_obj_release_decrements_ref_count);
     RUN_TEST(test_is_string_macro);

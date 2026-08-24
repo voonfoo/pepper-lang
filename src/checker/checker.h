@@ -20,6 +20,7 @@ typedef enum PepperTypeKind {
     TYPE_TUPLE,     /* tuple type (int, str, bool) -- element_types gives per-position types */
     TYPE_MATRIX,    /* matrix type -- 2D numeric array, no inner types */
     TYPE_BREED,     /* breed (user-defined struct type) */
+    TYPE_ENUM,      /* enum (int-backed named constant set) */
     TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
     TYPE_RESULT,    /* result[T] -- ok_type gives T; error payload is always str */
     TYPE_MAYBE,     /* maybe[T] -- element_type gives T */
@@ -34,6 +35,7 @@ struct PepperType {
         struct { PepperType* element_type; } set;   /* For TYPE_SET */
         struct { PepperType* element_types; int count; } tuple;  /* For TYPE_TUPLE */
         struct { const char* name; int name_len; } breed; /* For TYPE_BREED */
+        struct { const char* name; int name_len; } enum_type; /* For TYPE_ENUM */
         struct {
             PepperType* param_types;  /* Arena-allocated array */
             int param_count;
@@ -117,7 +119,13 @@ typedef struct {
     Table symbols;    /* name -> PersistentSymbol* (malloc'd) */
     Table functions;  /* name -> PersistentFnSig* (malloc'd) */
     Table breeds;     /* name -> PersistentBreedInfo* (malloc'd) */
+    Table enums;      /* name -> PersistentEnumInfo* (malloc'd, private) */
 } CheckerState;
+
+typedef struct {
+    CheckerState saved;
+    bool active;
+} CheckerStateSnapshot;
 
 /* Initialize a CheckerState (empty tables). */
 void checker_state_init(CheckerState* cs);
@@ -128,6 +136,13 @@ void checker_state_free(CheckerState* cs);
 /* Pre-register native functions (bark, input) into CheckerState.
  * Called once at REPL startup, before any user input. */
 void checker_state_preregister_natives(CheckerState* cs);
+
+/* Deep snapshot for REPL transaction rollback after a runtime failure. */
+void checker_state_snapshot_take(const CheckerState* state,
+                                 CheckerStateSnapshot* snapshot);
+void checker_state_snapshot_restore(CheckerState* state,
+                                    CheckerStateSnapshot* snapshot);
+void checker_state_snapshot_discard(CheckerStateSnapshot* snapshot);
 
 /* Type-check a REPL input with persistent state.
  * Seeds the Checker from CheckerState before checking, and on success,

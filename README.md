@@ -5,8 +5,8 @@
 <h1 align="center">Pepper</h1>
 
 <p align="center">
-  A statically typed, compiled language with Python-style indentation,<br>
-  a custom bytecode VM, and dog-themed keywords. Good boy. Fast boy.
+  A statically typed, compiled language with Python-style indentation<br>
+  and a custom bytecode VM.
 </p>
 
 ---
@@ -33,7 +33,7 @@ bark(greet("world"))     # Hello, world!
 
 ## Keywords
 
-Control flow speaks fluent dog; types and operators stay conventional
+Pepper uses a compact keyword vocabulary; types and operators stay conventional
 (`fn`, `let`, `mut`, `int`, `float`, `str`, `bool`, `and` / `or` / `not`).
 
 | Pepper | Means | Pepper | Means |
@@ -43,16 +43,23 @@ Control flow speaks fluent dog; types and operators stay conventional
 | `sniff` / `esniff` | if / elif | `extends` / `override` / `super` | inheritance |
 | `else` | else | `dig` / `bone` | match / case |
 | `loop` | for / while | `retrieve ... from` | import |
-| `let` / `mut` | immutable / mutable binding | `good` / `bad` | result ok / err |
+| `let` / `mut` | immutable / mutable binding | `ok` / `err` | result success / failure |
+| `enum` | typed integer enum | `static trick` | type-level method |
 
 ## Highlights
 
 - **Fully compiled pipeline** — lexer → parser → type checker → bytecode → stack-based VM, all in C
 - **Statically typed** — errors caught before running, including in the REPL; no implicit int/float conversion
 - **Explicit errors** — no exceptions, no null: fallible functions return `result[T]`, propagate with `snag`
-- **Expressive** — closures, arrow lambdas, single inheritance, pattern matching (`dig`/`bone`), f-strings
-- **Rich collections** — arrays, dicts, sets, tuples, matrices, and a pipe operator: `"  woof  " |> trim |> upper`
+- **Expressive** — enums, closures, arrow lambdas, inheritance, pattern matching (`dig`/`bone`), f-strings
+- **Rich collections** — arrays, dicts, sets, tuples, matrices, and a pipe operator: `"  pepper  " |> trim |> upper`
 - **Friendly stdlib** — `math`, `str`, `io`, `os` modules plus built-ins `bark()` and `input()`
+
+## Release highlights
+
+- Typed `enum` declarations and inherited, overridable `static trick` methods
+- Stepped and descending ranges, labeled `sit`/`stay`, and right-associative `**` exponentiation
+- Nested `#| ... |#` comments, `ok`/`err` results, string ordering, and expanded array/string methods
 
 ## Documentation
 

@@ -55,6 +55,7 @@ struct Compiler {
     const char* source;
     bool had_error;
     CompilerUpvalue upvalues[256];  /* Upvalues captured by this function */
+    Token super_breed;              /* Lexical parent for super calls in a method */
 
     /* Loop context for break/continue */
     int innermost_loop_start;       /* Bytecode offset of loop condition (-1 = not in loop) */
@@ -65,6 +66,27 @@ struct Compiler {
     int continue_jumps[MAX_BREAK_JUMPS]; /* Pending continue forward-jumps (range loops only) */
     int continue_jump_count;        /* Number of pending continues */
     bool is_range_loop;             /* true if innermost loop is a range loop */
+
+    /* Labeled-loop frames (for `sit label` / `stay label`) and the pending
+     * labeled jumps that target them. Frames nest; each compiled loop pushes
+     * one and patches jumps addressed to its frame id when it ends. */
+#define MAX_LOOP_FRAMES 32
+#define MAX_LABELED_JUMPS 256
+    struct {
+        Token label;       /* zero length = unlabeled */
+        int scope_depth;   /* scope depth at loop entry (locals <= this survive) */
+        int frame_id;      /* unique per compiled loop */
+        bool is_range;     /* range loops defer continues to their step opcode */
+        int continue_target; /* non-range: bytecode offset of continue landing point */
+    } loop_frames[MAX_LOOP_FRAMES];
+    int loop_frame_count;
+    int next_loop_frame_id;
+    struct {
+        int offset;        /* emitted OP_JUMP/OP_LOOP site to patch or fixed */
+        int target_frame;  /* frame id of the matched loop */
+        uint8_t kind;      /* 0 = break, 1 = continue */
+    } labeled_jumps[MAX_LABELED_JUMPS];
+    int labeled_jump_count;
 
     /* REPL globals state (NULL in script mode) */
     CompilerGlobals* repl_globals;
@@ -80,6 +102,14 @@ typedef struct {
     bool had_error;            /* true if any compilation errors occurred */
     ObjFunction* function;     /* The compiled function (valid if !had_error) */
 } CompileResult;
+
+/* Opaque heads for the REPL-only compiler registries. A snapshot lets the
+ * REPL roll declarations back when execution fails after successful compile. */
+typedef struct {
+    void* breed_registry;
+    void* enum_registry;
+    void* fn_defaults_registry;
+} CompilerRegistrySnapshot;
 
 /* Compile an AST program node into bytecode.
  * Takes the root NODE_PROGRAM from the parser/checker and the original source.
@@ -98,6 +128,9 @@ void compiler_globals_free(CompilerGlobals* cg);
 /* Pre-register native function names in the compiler globals list.
  * Must be called after compiler_globals_init(). */
 void compiler_globals_preregister_natives(CompilerGlobals* cg);
+
+void compiler_registry_snapshot_take(CompilerRegistrySnapshot* snapshot);
+void compiler_registry_snapshot_restore(const CompilerRegistrySnapshot* snapshot);
 
 /* Compile with persistent REPL globals state.
  * On success, new globals are committed to `globals`.

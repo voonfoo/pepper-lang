@@ -911,7 +911,7 @@ void test_vm_debug_mode_no_crash(void) {
 void test_vm_peak_stack_depth(void) {
     Chunk chunk;
     chunk_init(&chunk);
-    /* Push 3 values, pop 2, push 1 -- peak should be 3 */
+    /* Push 3 values, pop 2, push 1 -- runs fine either way */
     emit_constant(&chunk, INT_VAL(1), 1);
     emit_constant(&chunk, INT_VAL(2), 1);
     emit_constant(&chunk, INT_VAL(3), 1);
@@ -922,7 +922,13 @@ void test_vm_peak_stack_depth(void) {
 
     InterpretResult result = run_chunk(&vm, &chunk, "peak test", "test.poodle");
     TEST_ASSERT_EQUAL_INT(INTERPRET_OK, result);
+#ifdef PEPPER_TRACK_STACK_DEPTH
+    /* High-water mark is only maintained when explicitly enabled. */
     TEST_ASSERT_TRUE(vm.peak_stack_depth >= 3);
+#else
+    /* Disabled by default: no per-push bookkeeping on the hot path. */
+    TEST_ASSERT_EQUAL_INT(0, vm.peak_stack_depth);
+#endif
 
 }
 

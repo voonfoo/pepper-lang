@@ -18,7 +18,7 @@ static bool to_double(Value v, double* out) {
  * returns false on failure. 2^63 = 9223372036854775808.0 is one past INT64_MAX. */
 static bool checked_to_int64(double x, const char* fn, int64_t* out) {
     if (isnan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
-        native_error(fn, "value is out of integer range, pup!");
+        native_error(fn, "value is out of integer range.");
         return false;
     }
     *out = (int64_t)x;
@@ -36,7 +36,7 @@ static Value native_abs(VM* vm, int arg_count, Value* args) {
     if (IS_FLOAT(args[0])) {
         return FLOAT_VAL(fabs(AS_FLOAT(args[0])));
     }
-    native_error("abs", "expected a number, pup!");
+    native_error("abs", "expected a number.");
     return INT_VAL(0);
 }
 
@@ -44,7 +44,7 @@ static Value native_min(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double a, b;
     if (!to_double(args[0], &a) || !to_double(args[1], &b)) {
-        native_error("min", "expected numbers, pup!");
+        native_error("min", "expected numbers.");
         return INT_VAL(0);
     }
     /* If both are int, return int */
@@ -58,7 +58,7 @@ static Value native_max(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double a, b;
     if (!to_double(args[0], &a) || !to_double(args[1], &b)) {
-        native_error("max", "expected numbers, pup!");
+        native_error("max", "expected numbers.");
         return INT_VAL(0);
     }
     /* If both are int, return int */
@@ -72,7 +72,7 @@ static Value native_pow_fn(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double base, exp_val;
     if (!to_double(args[0], &base) || !to_double(args[1], &exp_val)) {
-        native_error("pow", "expected numbers, pup!");
+        native_error("pow", "expected numbers.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(pow(base, exp_val));
@@ -82,11 +82,11 @@ static Value native_sqrt(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("sqrt", "expected a number, pup!");
+        native_error("sqrt", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x < 0) {
-        native_error("sqrt", "cannot take square root of a negative number, pup!");
+        native_error("sqrt", "cannot take square root of a negative number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(sqrt(x));
@@ -96,7 +96,7 @@ static Value native_floor(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("floor", "expected a number, pup!");
+        native_error("floor", "expected a number.");
         return INT_VAL(0);
     }
     int64_t r;
@@ -108,7 +108,7 @@ static Value native_ceil(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("ceil", "expected a number, pup!");
+        native_error("ceil", "expected a number.");
         return INT_VAL(0);
     }
     int64_t r;
@@ -120,7 +120,7 @@ static Value native_sin(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("sin", "expected a number, pup!");
+        native_error("sin", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(sin(x));
@@ -130,7 +130,7 @@ static Value native_cos(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("cos", "expected a number, pup!");
+        native_error("cos", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(cos(x));
@@ -140,7 +140,7 @@ static Value native_tan(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("tan", "expected a number, pup!");
+        native_error("tan", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(tan(x));
@@ -150,7 +150,7 @@ static Value native_clamp(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double val, lo, hi;
     if (!to_double(args[0], &val) || !to_double(args[1], &lo) || !to_double(args[2], &hi)) {
-        native_error("clamp", "expected numbers, pup!");
+        native_error("clamp", "expected numbers.");
         return INT_VAL(0);
     }
     double result = val < lo ? lo : (val > hi ? hi : val);
@@ -175,7 +175,7 @@ static Value native_round(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("round", "expected a number, pup!");
+        native_error("round", "expected a number.");
         return INT_VAL(0);
     }
     int64_t r;
@@ -187,7 +187,7 @@ static Value native_sign(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("sign", "expected a number, pup!");
+        native_error("sign", "expected a number.");
         return INT_VAL(0);
     }
     return INT_VAL(x > 0 ? 1 : (x < 0 ? -1 : 0));
@@ -197,7 +197,7 @@ static Value native_exp(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("exp", "expected a number, pup!");
+        native_error("exp", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(exp(x));
@@ -208,11 +208,11 @@ static Value native_log(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("log", "expected a number, pup!");
+        native_error("log", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x <= 0) {
-        native_error("log", "logarithm needs a positive number, pup!");
+        native_error("log", "logarithm needs a positive number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(log(x));
@@ -222,11 +222,11 @@ static Value native_log2(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("log2", "expected a number, pup!");
+        native_error("log2", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x <= 0) {
-        native_error("log2", "logarithm needs a positive number, pup!");
+        native_error("log2", "logarithm needs a positive number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(log2(x));
@@ -236,11 +236,11 @@ static Value native_log10(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("log10", "expected a number, pup!");
+        native_error("log10", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x <= 0) {
-        native_error("log10", "logarithm needs a positive number, pup!");
+        native_error("log10", "logarithm needs a positive number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(log10(x));
@@ -251,11 +251,11 @@ static Value native_asin(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("asin", "expected a number, pup!");
+        native_error("asin", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x < -1.0 || x > 1.0) {
-        native_error("asin", "asin needs a number between -1 and 1, pup!");
+        native_error("asin", "asin needs a number between -1 and 1.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(asin(x));
@@ -265,11 +265,11 @@ static Value native_acos(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("acos", "expected a number, pup!");
+        native_error("acos", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     if (x < -1.0 || x > 1.0) {
-        native_error("acos", "acos needs a number between -1 and 1, pup!");
+        native_error("acos", "acos needs a number between -1 and 1.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(acos(x));
@@ -279,7 +279,7 @@ static Value native_atan(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x;
     if (!to_double(args[0], &x)) {
-        native_error("atan", "expected a number, pup!");
+        native_error("atan", "expected a number.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(atan(x));
@@ -289,7 +289,7 @@ static Value native_atan2(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double y, x;
     if (!to_double(args[0], &y) || !to_double(args[1], &x)) {
-        native_error("atan2", "expected numbers, pup!");
+        native_error("atan2", "expected numbers.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(atan2(y, x));
@@ -301,7 +301,7 @@ static Value native_atan2(VM* vm, int arg_count, Value* args) {
 static Value native_gcd(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0]) || !IS_INT(args[1])) {
-        native_error("gcd", "expected two ints, pup!");
+        native_error("gcd", "expected two ints.");
         return INT_VAL(0);
     }
     int64_t a = AS_INT(args[0]); if (a < 0) a = -a;
@@ -314,7 +314,7 @@ static Value native_gcd(VM* vm, int arg_count, Value* args) {
 static Value native_lcm(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0]) || !IS_INT(args[1])) {
-        native_error("lcm", "expected two ints, pup!");
+        native_error("lcm", "expected two ints.");
         return INT_VAL(0);
     }
     int64_t a = AS_INT(args[0]); if (a < 0) a = -a;
@@ -324,7 +324,7 @@ static Value native_lcm(VM* vm, int arg_count, Value* args) {
     while (y != 0) { int64_t t = y; y = x % y; x = t; }  /* x = gcd(a, b) */
     int64_t q = a / x;
     if (q > INT64_MAX / b) {
-        native_error("lcm", "that least common multiple is too big for this pup!");
+        native_error("lcm", "least common multiple is too large.");
         return INT_VAL(0);
     }
     return INT_VAL(q * b);
@@ -334,18 +334,18 @@ static Value native_lcm(VM* vm, int arg_count, Value* args) {
 static Value native_factorial(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     if (!IS_INT(args[0])) {
-        native_error("factorial", "expected an int, pup!");
+        native_error("factorial", "expected an int.");
         return INT_VAL(0);
     }
     int64_t n = AS_INT(args[0]);
     if (n < 0) {
-        native_error("factorial", "factorial isn't defined for negative numbers, pup!");
+        native_error("factorial", "factorial isn't defined for negative numbers.");
         return INT_VAL(0);
     }
     int64_t result = 1;
     for (int64_t i = 2; i <= n; i++) {
         if (result > INT64_MAX / i) {
-            native_error("factorial", "that factorial is too big for this pup!");
+            native_error("factorial", "factorial result is too large.");
             return INT_VAL(0);
         }
         result *= i;
@@ -358,7 +358,7 @@ static Value native_hypot(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count;
     double x, y;
     if (!to_double(args[0], &x) || !to_double(args[1], &y)) {
-        native_error("hypot", "expected numbers, pup!");
+        native_error("hypot", "expected numbers.");
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL(hypot(x, y));

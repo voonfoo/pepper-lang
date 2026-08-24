@@ -86,7 +86,7 @@ ObjInstance* new_instance(ObjClass* klass) {
     INIT_OBJ(instance, OBJ_INSTANCE);
 
     instance->klass = klass;
-    table_init(&instance->fields);
+    value_table_init(&instance->fields);
 
     return instance;
 }
@@ -244,6 +244,7 @@ static ObjString* allocate_string(char* chars, int length, uint32_t hash) {
     INIT_OBJ(string, OBJ_STRING);
 
     string->length = length;
+    string->codepoint_count = -1;
     string->hash = hash;
     string->chars = chars;
 
@@ -410,6 +411,13 @@ int utf8_codepoint_count(const char* s, int byte_len) {
     return count;
 }
 
+int string_codepoint_count(ObjString* string) {
+    if (string->codepoint_count < 0) {
+        string->codepoint_count = utf8_codepoint_count(string->chars, string->length);
+    }
+    return string->codepoint_count;
+}
+
 int utf8_offset_of(const char* s, int byte_len, int codepoint_index) {
     int offset = 0;
     for (int i = 0; i < codepoint_index && offset < byte_len; i++) {
@@ -504,14 +512,7 @@ void obj_free(Obj* obj) {
         }
         case OBJ_INSTANCE: {
             ObjInstance* instance = (ObjInstance*)obj;
-            /* Free heap-allocated Value* stored in each field entry */
-            for (int i = 0; i < instance->fields.capacity; i++) {
-                Entry* entry = &instance->fields.entries[i];
-                if (entry->is_occupied && entry->value != NULL) {
-                    FREE(entry->value);
-                }
-            }
-            table_free(&instance->fields);
+            value_table_free(&instance->fields);
             FREE(instance);
             break;
         }

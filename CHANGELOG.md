@@ -9,6 +9,52 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Release highlights
+
+- Typed enums and static breed tricks add concise type-level APIs.
+- Stepped/descending ranges, labeled loops, exponentiation, and nested block
+  comments expand the core language without changing its indentation model.
+- Result constructors are now `ok`/`err`; collections and strings gain practical
+  mutation, ordering, and character helpers.
+
+### Added — Enums and static tricks
+
+- `enum Name:` declares a distinct integer-backed type. Variants auto-increment
+  from zero, may set explicit integer values, compare by enum type, and are
+  hashable for use in dictionaries and sets.
+- `static trick` declares a method called on the breed type rather than an
+  instance. Static tricks support defaults, inheritance, `override`, and
+  `super`, while instance-only `paw` remains unavailable in static code.
+
+### Added — Control flow, operators, and comments
+
+- Range loops accept a non-zero integer step (`loop i in 10..0 step -2:`),
+  enabling descending and strided iteration.
+- Loops may be labeled (`loop outer i in ...:`), and `sit outer` / `stay outer`
+  target an enclosing loop directly.
+- `**` adds right-associative exponentiation and `**=` its compound-assignment
+  form. Exponentiation binds more tightly than unary negation.
+- Strings support lexical `<`, `<=`, `>`, and `>=` comparisons.
+- Nestable block comments use `#| ... |#` and may span lines; `#` line comments
+  are unchanged.
+
+### Added — Collection and string methods
+
+- Arrays gain `sort_desc()`, `insert(index, value)`, `remove_at(index)`,
+  `extend(values)`, and `clear()`.
+- `str.chars()` returns one string per Unicode code point.
+
+### Changed — Result constructors and REPL
+
+- `result[T]` now uses `ok(value)` and `err(message)` constructors and matching
+  `bone ok(value)` / `bone err(message)` arms. The previous constructor names
+  are ordinary identifiers rather than keywords.
+- The REPL detects incomplete groups, suites, triple-quoted strings, and nested
+  block comments for multiline input, while failed entries roll back function,
+  breed, enum, and default-argument metadata atomically.
+- Constant arithmetic is folded during bytecode compilation when evaluation is
+  safe; invalid operations keep their existing runtime diagnostics.
+
 ### Added — Dict method `items`
 
 - `d.items()` returns `[(K, V)]`, the dictionary's key/value pairs, so you can
@@ -78,21 +124,21 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 Value-based error handling with two first-class types and no exceptions:
 
-- **`result[T]`** — `good(value: T)` or `bad(message: str)`; **`maybe[T]`** —
+- **`result[T]`** — `ok(value: T)` or `err(message: str)`; **`maybe[T]`** —
   `something(value: T)` or `nothing`. Both are parameterized types with full
   type-checker support (inference from declaration hints, REPL persistence).
-- **`snag`** — a postfix operator that unwraps a `good` result or propagates a
-  `bad` one to the caller (reusing the return path), valid only inside a
+- **`snag`** — a postfix operator that unwraps an `ok` result or propagates an
+  `err` one to the caller (reusing the return path), valid only inside a
   `result[T]`-returning function.
 - **`or else`** — unwraps a `maybe` with a fallback value.
-- **`dig`/`bone`** gains exhaustive `bone good(n)`/`bone bad(m)` and
+- **`dig`/`bone`** gains exhaustive `bone ok(n)`/`bone err(m)` and
   `bone something(v)`/`bone nothing` arms, each binding the payload at its
   precise type.
 - The type names `result` and `maybe` are *contextual* (recognized only in
   type position), so existing programs using them as identifiers are unaffected.
 - Safe standard-library variants that return a `result` instead of raising:
   `str.try_int`, `str.try_float`, `io.read_file_result`, `io.write_file_result`.
-- New `good`, `bad`, `something`, `nothing`, `snag` keywords; example program
+- New `ok`, `err`, `something`, `nothing`, `snag` keywords; example program
   `examples/error_handling.poodle`.
 
 ### Fixed — Correctness Hardening

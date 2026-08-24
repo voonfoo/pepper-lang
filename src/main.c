@@ -47,7 +47,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     /* Step 1: Read the source file */
     char* source = read_file(file_path);
     if (source == NULL) {
-        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", file_path);
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
         return 2;
     }
 
@@ -126,7 +126,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
 static int check_file(const char* file_path) {
     char* source = read_file(file_path);
     if (source == NULL) {
-        fprintf(stderr, "Ruh-roh! Could not open file '%s' -- is it buried somewhere else?\n", file_path);
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
         return 2;
     }
 
@@ -151,7 +151,7 @@ static int check_file(const char* file_path) {
         return 2;
     }
 
-    printf("Good pup! No problems found in '%s'.\n", file_path);
+    printf("No problems found in '%s'.\n", file_path);
     arena_destroy(&arena);
     free(source);
     intern_table_free();

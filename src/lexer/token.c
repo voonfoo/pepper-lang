@@ -15,6 +15,8 @@ static const char* token_names[] = {
     [TOKEN_PLUS]            = "+",
     [TOKEN_MINUS]           = "-",
     [TOKEN_STAR]            = "*",
+    [TOKEN_POW]             = "**",
+    [TOKEN_POW_EQUAL]       = "**=",
     [TOKEN_SLASH]           = "/",
     [TOKEN_PERCENT]         = "%",
     [TOKEN_AMP]             = "&",
@@ -56,7 +58,7 @@ static const char* token_names[] = {
     [TOKEN_FLOAT_LITERAL]   = "FLOAT",
     [TOKEN_FSTRING]         = "FSTRING",
 
-    /* Dog-themed keywords */
+    /* Language keywords */
     [TOKEN_BARK]            = "bark",
     [TOKEN_RETRIEVE]        = "retrieve",
     [TOKEN_FROM]            = "from",
@@ -70,6 +72,7 @@ static const char* token_names[] = {
     [TOKEN_TRUE]            = "true",
     [TOKEN_FALSE]           = "false",
     [TOKEN_BREED]           = "breed",
+    [TOKEN_ENUM]            = "enum",
 
     /* Breed-specific keywords (inheritance) */
     [TOKEN_EXTENDS]         = "extends",
@@ -81,8 +84,8 @@ static const char* token_names[] = {
     [TOKEN_BONE]            = "bone",
 
     /* Error-handling keywords */
-    [TOKEN_GOOD]            = "good",
-    [TOKEN_BAD]             = "bad",
+    [TOKEN_OK]            = "ok",
+    [TOKEN_ERR]             = "err",
     [TOKEN_SOMETHING]       = "something",
     [TOKEN_NOTHING]         = "nothing",
     [TOKEN_SNAG]            = "snag",

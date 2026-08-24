@@ -50,6 +50,7 @@ struct Obj {
 typedef struct {
     Obj obj;           /* Base object (must be first field) */
     int length;        /* String length (excluding null terminator) */
+    int codepoint_count; /* Cached UTF-8 length; -1 until first requested */
     uint32_t hash;     /* Cached FNV-1a hash */
     char* chars;       /* Owned null-terminated character data */
 } ObjString;
@@ -134,7 +135,7 @@ typedef struct ObjClass {
 typedef struct {
     Obj obj;                /* Base object (must be first field) */
     ObjClass* klass;        /* Pointer to the breed definition */
-    Table fields;           /* Field name -> Value */
+    ValueTable fields;      /* Field-name ObjString -> Value */
 } ObjInstance;
 
 /* Native function signature: receives VM pointer, argument count, and pointer
@@ -151,7 +152,7 @@ typedef struct {
 
 /* Heap-allocated tagged variant, shared by result[T] (OBJ_RESULT) and
  * maybe[T] (OBJ_MAYBE). The `flag` is the discriminant: for OBJ_RESULT it is
- * is_ok (true => good payload, false => bad error string); for OBJ_MAYBE it is
+ * is_ok (true => ok payload, false => err error string); for OBJ_MAYBE it is
  * has_value (true => something payload, false => nothing). `payload` holds the
  * success/present value, or the error ObjString* (result, flag=false), or an
  * unused sentinel (maybe, flag=false). */
@@ -247,10 +248,10 @@ ObjNative* new_native(NativeFn function, int arity, const char* name);
 
 /* --- result[T] / maybe[T] variant constructors --- */
 
-/* good(v): a successful result[T]. Retains v. Registered in the object list. */
+/* ok(v): a successful result[T]. Retains v. Registered in the object list. */
 ObjVariant* new_result_ok(Value v);
 
-/* bad(msg): a failed result[T]. Takes ownership of the caller's reference to
+/* err(msg): a failed result[T]. Takes ownership of the caller's reference to
  * msg (copy_string/take_string already set ref_count = 1, so no extra retain).
  * Registered in the object list. */
 ObjVariant* new_result_err(ObjString* msg);
@@ -270,6 +271,9 @@ int utf8_decode(const char* s, int len, uint32_t* codepoint);
 
 /* Count the number of UTF-8 codepoints in s (byte_len bytes). */
 int utf8_codepoint_count(const char* s, int byte_len);
+
+/* Return an immutable string's cached UTF-8 codepoint count. */
+int string_codepoint_count(ObjString* string);
 
 /* Find the byte offset of the nth codepoint (0-based) in s. */
 int utf8_offset_of(const char* s, int byte_len, int codepoint_index);

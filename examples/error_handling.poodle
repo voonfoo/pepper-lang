@@ -1,9 +1,9 @@
 # Error handling - result[T] and maybe[T]
 #
 # Pepper makes fallibility explicit in the type system, with no exceptions.
-#   result[T] : a success good(value: T) or a failure bad(message: str)
+#   result[T] : a success ok(value: T) or a failure err(message: str)
 #   maybe[T]  : a present something(value: T) or an absent nothing
-# A postfix `snag` propagates a bad result like an early return, and `or else`
+# A postfix `snag` propagates an err result like an early return, and `or else`
 # unwraps a maybe with a fallback.
 
 retrieve try_int from "str"
@@ -12,44 +12,44 @@ retrieve try_int from "str"
 
 fn classify(n: int): result[str]:
     sniff n < 0:
-        fetch bad("negative numbers are not allowed")
-    fetch good(f"{n} is fine")
+        fetch err("negative numbers are not allowed")
+    fetch ok(f"{n} is fine")
 
 dig classify(7):
-    bone good(msg):
+    bone ok(msg):
         bark(f"ok: {msg}")
-    bone bad(err):
-        bark(f"ruh-roh: {err}")
+    bone err(message):
+        bark(f"failed: {message}")
     else:
         bark("unreachable")
 
 dig classify(-1):
-    bone good(msg):
+    bone ok(msg):
         bark(f"ok: {msg}")
-    bone bad(err):
-        bark(f"ruh-roh: {err}")
+    bone err(message):
+        bark(f"failed: {message}")
     else:
         bark("unreachable")
 
-# --- snag: propagate a bad result up the call stack -------------------------
+# --- snag: propagate an err result up the call stack ------------------------
 
 fn sum_two(a: str, b: str): result[int]:
-    let x: int = try_int(a) snag      # if a isn't an int, return its bad(...)
+    let x: int = try_int(a) snag      # if a isn't an int, return its err(...)
     let y: int = try_int(b) snag      # likewise for b
-    fetch good(x + y)
+    fetch ok(x + y)
 
 dig sum_two("20", "22"):
-    bone good(total):
+    bone ok(total):
         bark(f"sum is {total}")
-    bone bad(err):
-        bark(f"could not add: {err}")
+    bone err(message):
+        bark(f"could not add: {message}")
     else:
         bark("unreachable")
 
-dig sum_two("20", "woof"):
-    bone good(total):
+dig sum_two("20", "abc"):
+    bone ok(total):
         bark(f"sum is {total}")
-    bone bad(err):
+    bone err(message):
         bark("could not add the two strings")
     else:
         bark("unreachable")

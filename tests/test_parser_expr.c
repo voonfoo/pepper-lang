@@ -383,18 +383,18 @@ void test_source_location(void) {
 
 /* ---------- Error-handling expressions ---------- */
 
-void test_constructor_good(void) {
-    ASTNode* n = parse_expr("good(42)");
+void test_constructor_ok(void) {
+    ASTNode* n = parse_expr("ok(42)");
     TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
-    TEST_ASSERT_EQUAL_INT(TOKEN_GOOD, n->constructor_expr.variant_token);
+    TEST_ASSERT_EQUAL_INT(TOKEN_OK, n->constructor_expr.variant_token);
     TEST_ASSERT_NOT_NULL(n->constructor_expr.payload);
     TEST_ASSERT_EQUAL_INT(NODE_LITERAL, n->constructor_expr.payload->type);
 }
 
-void test_constructor_bad(void) {
-    ASTNode* n = parse_expr("bad(\"oops\")");
+void test_constructor_err(void) {
+    ASTNode* n = parse_expr("err(\"oops\")");
     TEST_ASSERT_EQUAL_INT(NODE_CONSTRUCTOR_EXPR, n->type);
-    TEST_ASSERT_EQUAL_INT(TOKEN_BAD, n->constructor_expr.variant_token);
+    TEST_ASSERT_EQUAL_INT(TOKEN_ERR, n->constructor_expr.variant_token);
     TEST_ASSERT_NOT_NULL(n->constructor_expr.payload);
 }
 
@@ -544,8 +544,8 @@ int main(void) {
     RUN_TEST(test_source_location);
 
     /* Error-handling expressions */
-    RUN_TEST(test_constructor_good);
-    RUN_TEST(test_constructor_bad);
+    RUN_TEST(test_constructor_ok);
+    RUN_TEST(test_constructor_err);
     RUN_TEST(test_constructor_something);
     RUN_TEST(test_literal_nothing);
     RUN_TEST(test_snag_postfix);

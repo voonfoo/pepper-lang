@@ -172,8 +172,12 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return simple_instruction("OP_INDEX_GET", offset);
         case OP_INDEX_SET:
             return simple_instruction("OP_INDEX_SET", offset);
-        case OP_ARRAY_NEW:
-            return byte_instruction("OP_ARRAY_NEW", chunk, offset);
+        case OP_ARRAY_NEW: {
+            uint8_t count = chunk->code[offset + 1];
+            uint8_t type_hint = chunk->code[offset + 2];
+            fprintf(stderr, "%-16s count=%d type=%d\n", "OP_ARRAY_NEW", count, type_hint);
+            return offset + 3;
+        }
         case OP_DICT_NEW:
             return byte_instruction("OP_DICT_NEW", chunk, offset);
         case OP_SET_NEW:
@@ -221,8 +225,17 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             return constant_instruction("OP_METHOD", chunk, offset);
         case OP_INHERIT:
             return simple_instruction("OP_INHERIT", offset);
-        case OP_SUPER_INVOKE:
-            return invoke_instruction("OP_SUPER_INVOKE", chunk, offset);
+        case OP_SUPER_INVOKE: {
+            uint8_t name_idx = chunk->code[offset + 1];
+            uint8_t parent_idx = chunk->code[offset + 2];
+            uint8_t arg_count = chunk->code[offset + 3];
+            fprintf(stderr, "%-16s %4d '", "OP_SUPER_INVOKE", name_idx);
+            value_print(ARRAY_GET(chunk->constants, Value, name_idx), stderr);
+            fprintf(stderr, "' via ");
+            value_print(ARRAY_GET(chunk->constants, Value, parent_idx), stderr);
+            fprintf(stderr, " (%d args)\n", arg_count);
+            return offset + 4;
+        }
         case OP_TYPE_CHECK:
             return constant_instruction("OP_TYPE_CHECK", chunk, offset);
         case OP_IMPORT: {
@@ -248,6 +261,23 @@ int disassemble_instruction(Chunk* chunk, int offset) {
             int target = offset + 4 - (int)jump;
             fprintf(stderr, "%-16s var=%d -> %d\n", "OP_FOR_INT_STEP", var_slot, target);
             return offset + 4;
+        }
+        case OP_FOR_RANGE_INIT: {
+            uint8_t var_slot = chunk->code[offset + 1];
+            uint8_t end_slot = chunk->code[offset + 2];
+            uint8_t step_slot = chunk->code[offset + 3];
+            uint16_t jump = (uint16_t)((chunk->code[offset + 4] << 8) | chunk->code[offset + 5]);
+            int target = offset + 6 + (int)jump;
+            fprintf(stderr, "%-16s var=%d end=%d step=%d -> %d\n", "OP_FOR_RANGE_INIT", var_slot, end_slot, step_slot, target);
+            return offset + 6;
+        }
+        case OP_FOR_RANGE_STEP: {
+            uint8_t var_slot = chunk->code[offset + 1];
+            uint8_t step_slot = chunk->code[offset + 2];
+            uint16_t jump = (uint16_t)((chunk->code[offset + 3] << 8) | chunk->code[offset + 4]);
+            int target = offset + 5 - (int)jump;
+            fprintf(stderr, "%-16s var=%d step=%d -> %d\n", "OP_FOR_RANGE_STEP", var_slot, step_slot, target);
+            return offset + 5;
         }
         case OP_LENGTH:
             return simple_instruction("OP_LENGTH", offset);

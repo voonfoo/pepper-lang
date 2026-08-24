@@ -22,7 +22,7 @@ typedef enum {
     NODE_SET_LITERAL,      /* {value, ...} */
     NODE_TUPLE_LITERAL,    /* (expr, expr, ...) */
     NODE_TUPLE_DESTRUCTURE, /* let (x, y) = expr */
-    NODE_CONSTRUCTOR_EXPR, /* good(v) / bad(msg) / something(v) / nothing */
+    NODE_CONSTRUCTOR_EXPR, /* ok(v) / err(msg) / something(v) / nothing */
     NODE_SNAG_EXPR,        /* expr snag (postfix result propagation) */
     NODE_OR_ELSE,          /* maybe_expr or else default_expr */
     NODE_TERNARY,          /* then_expr sniff cond else else_expr */
@@ -47,6 +47,7 @@ typedef enum {
     /* Definitions */
     NODE_FN_DEF,           /* fn name(params): return_type: body */
     NODE_BREED_DEF,        /* breed Name: body */
+    NODE_ENUM_DEF,         /* enum Name: members with int values */
     NODE_PARAM,            /* name: type (in function params) */
 
     /* Types */
@@ -61,11 +62,11 @@ typedef enum {
 
 typedef enum {
     BONE_VALUE,        /* bone 1: or bone 1, 2, 3: */
-    BONE_TYPE,         /* bone is Dog: or bone is Dog as d: */
+    BONE_TYPE,         /* bone is Point: or bone is Point as p: */
     BONE_BINDING,      /* bone n: or bone n when cond: */
     BONE_WILDCARD,     /* bone _: */
-    BONE_RESULT_GOOD,  /* bone good(n): -- binding typed T (subject result[T]) */
-    BONE_RESULT_BAD,   /* bone bad(msg): -- binding typed str */
+    BONE_RESULT_OK,  /* bone ok(n): -- binding typed T (subject result[T]) */
+    BONE_RESULT_ERR,   /* bone err(msg): -- binding typed str */
     BONE_MAYBE_SOMETHING, /* bone something(v): -- binding typed T (subject maybe[T]) */
     BONE_MAYBE_NOTHING,   /* bone nothing: -- no binding */
 } BonePatternKind;
@@ -83,11 +84,20 @@ struct ASTNode {
         struct { Token name; } identifier;
         struct { TokenType op; ASTNode* operand; } unary;
         struct { TokenType op; ASTNode* left; ASTNode* right; } binary;
-        struct { ASTNode* callee; ASTNode** args; int arg_count; Token* arg_names; } call;
+        struct {
+            ASTNode* callee;
+            ASTNode** args;
+            int arg_count;
+            Token* arg_names;
+            /* Filled by the checker for breed calls so default arguments are
+             * resolved against the receiver's breed, not an unrelated method
+             * with the same name. */
+            Token resolved_method_owner;
+        } call;
         struct { ASTNode* object; ASTNode* index; } index_expr;
         struct { ASTNode* object; Token name; } member;
         struct { ASTNode* expr; } grouping;
-        /* good(v)/bad(msg)/something(v): variant_token is TOKEN_GOOD/BAD/SOMETHING,
+        /* ok(v)/err(msg)/something(v): variant_token is TOKEN_OK/ERR/SOMETHING,
          * payload is the argument. nothing: variant_token is TOKEN_NOTHING, payload NULL. */
         struct { TokenType variant_token; ASTNode* payload; } constructor_expr;
         struct { ASTNode* operand; } snag_expr;
@@ -119,8 +129,9 @@ struct ASTNode {
 
             ASTNode* else_body;            /* Mandatory else block */
         } dig_stmt;
-        struct { Token var; ASTNode* start; ASTNode* end; ASTNode* body; } loop_range;
-        struct { ASTNode* condition; ASTNode* body; } loop_while;
+        struct { Token var; ASTNode* start; ASTNode* end; ASTNode* step;
+                 Token label; ASTNode* body; } loop_range;
+        struct { ASTNode* condition; Token label; ASTNode* body; } loop_while;
         struct { ASTNode* value; } return_stmt;
         struct {
             Token name; ASTNode** params; int param_count;
@@ -128,8 +139,15 @@ struct ASTNode {
             int default_count;     /* Number of params that have defaults (trailing) */
             ASTNode* return_type; ASTNode* body;
             bool is_override;      /* true if 'override trick ...' in a breed */
+            bool is_static;        /* true if 'static trick ...' in a breed */
         } fn_def;
         struct { Token name; Token parent_name; bool has_parent; ASTNode** members; int member_count; } breed_def;
+        struct {
+            Token name;            /* Enum type name */
+            Token* member_names;   /* Member identifiers */
+            int* member_values;    /* Resolved int value per member */
+            int member_count;
+        } enum_def;
         struct { Token name; ASTNode* type_ann; } param;
         struct {
             Token name;
@@ -141,7 +159,11 @@ struct ASTNode {
         struct { ASTNode** stmts; int stmt_count; } program;
         struct { ASTNode* expr; } expr_stmt;
         struct { ASTNode** parts; int part_count; } fstring;
-        struct { ASTNode** elements; int element_count; } array_literal;
+        struct {
+            ASTNode** elements;
+            int element_count;
+            TokenType element_type_hint; /* checker-resolved primitive type, or TOKEN_ERROR */
+        } array_literal;
         struct {
             ASTNode** keys;    /* Array of key expression nodes */
             ASTNode** values;  /* Array of value expression nodes */
@@ -167,9 +189,11 @@ struct ASTNode {
             Token var;             /* Single loop variable (for arrays/sets) */
             Token var2;            /* Second variable for dict k,v destructuring */
             bool is_destructured;  /* true for (k,v) form */
+            Token label;           /* Optional loop label (zero length = none) */
             ASTNode* iterable;     /* The collection expression */
             ASTNode* body;         /* Loop body block */
         } loop_each;
+        struct { Token label; } jump_label;  /* sit/stay optional loop label */
         struct {
             Token* names;       /* Array of identifier tokens (imported names) */
             int name_count;     /* Number of imported names */

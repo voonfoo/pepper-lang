@@ -1,26 +1,33 @@
 ---
 id: language-reference
 title: Language Reference
-description: The full Pepper language specification, v1.2.
+description: The full specification for the current Pepper language.
 sidebar_position: 5
 ---
 
 # Language Reference
 
-Pepper is a statically typed, compiled language with Python-style indentation and a dog-themed keyword set. Source files use the `.poodle` extension. The compiler produces custom bytecode executed by a stack-based virtual machine.
+Pepper is a statically typed, compiled language with Python-style indentation and a compact keyword set. Source files use the `.poodle` extension. The compiler produces custom bytecode executed by a stack-based virtual machine.
 
-**Version covered: 1.2**
+**Version covered: current development (Unreleased)**
 
 ## 1. Lexical Structure
 
 ### 1.1 Comments
 
-A `#` character begins a line comment. Everything from `#` to the end of the line is ignored. There are no block comments.
+A `#` character begins a line comment. Everything from `#` to the end of the line is ignored. `#|` and `|#` delimit block comments; block comments may span lines and nest.
 
 ```poodle
 # This is a comment
 let x: int = 42  # inline comment
+
+#| Outer comment
+   #| nested comment |#
+   still ignored
+|#
 ```
+
+An unterminated block comment is a lexer error.
 
 ### 1.2 Identifiers
 
@@ -93,7 +100,7 @@ loop i in 0..10:    # i = 0, 1, ..., 9
 
 ## 2. Type System
 
-Every binding and function parameter must be assigned a type. There is **no implicit conversion** between int and float.
+Bindings may infer their type from an initializer; function parameters require annotations. There is **no implicit conversion** between int and float.
 
 ### 2.1 Primitive types
 
@@ -131,6 +138,25 @@ fn apply(f: fn(int): int, n: int): int:
 
 Functions without an explicit return type implicitly return `void`.
 
+### 2.4 Enums
+
+Enums are distinct, int-backed types. Members auto-number from `0`; an explicit value resets the next auto-number:
+
+```poodle
+bark(Status.Done)       # forward reference is valid; prints 5
+
+enum Status:
+    Pending
+    Running = 4
+    Done
+
+let current: Status = Status.Done
+let labels: dict[Status, str] = {Status.Pending: "pending"}
+let active: set[Status] = {Status.Running, Status.Done}
+```
+
+Explicit values must be nonnegative decimal integer literals. Names and backing values must be unique, and an enum may have at most 255 members. A plain `int` or a member of another enum is not assignable to `Status`; enum members are nevertheless hashable, so they can be dict keys and set elements. Top-level enum references may appear before the declaration.
+
 ## 3. Variable Bindings
 
 ```poodle
@@ -145,7 +171,7 @@ mut mapping: dict[str, int] = {}
 let (a, b) = (10, "hello")
 ```
 
-In the REPL, annotations may sometimes be omitted when the type is inferrable — explicit is recommended.
+In scripts and the REPL, annotations may be omitted when the initializer provides enough type information. Empty collection literals may still need an explicit type.
 
 ## 4. Operators and Expressions
 
@@ -154,6 +180,7 @@ In the REPL, annotations may sometimes be omitted when the type is inferrable �
 | Level | Operators | Assoc. |
 |---|---|---|
 | Call / Index | `() [] .` | left |
+| Power | `**` | right |
 | Unary | `- not ~` | right |
 | Factor | `* / %` | left |
 | Term | `+ -` | left |
@@ -172,10 +199,13 @@ In the REPL, annotations may sometimes be omitted when the type is inferrable �
 let sum:  int   = 10 + 3      # 13
 let quot: float = 10.0 / 3.0  # 3.333...
 let rem:  int   = 10 % 3      # 1
+let pow:  int   = 2 ** 3 ** 2 # 512: 2 ** (3 ** 2)
 let full: str   = "Hello, " + "world!"
 ```
 
-Division between two ints truncates toward zero; ordered comparisons work on int and float only.
+Power binds tighter than unary, so `-2 ** 2` is `-(2 ** 2)`, or `-4`. `int ** int` returns `int`; a negative integer exponent and integer overflow are runtime errors. If either operand is `float`, the result is `float`. Nonnumeric operands are a type error. `**=` is the corresponding compound assignment.
+
+Division between two ints truncates toward zero. Ordered comparisons work on matching `int`, `float`, and `str` operands; strings compare lexicographically by Unicode code point.
 
 ### 4.3 Logical, range and bitwise
 
@@ -227,11 +257,15 @@ a |> f |> g         # g(f(a))            -- left-associative
 The right side must be a call or bare name. Operators before the pipe bind into its left side; operators after the target apply to the result:
 
 ```poodle
-let name: str = "  woof  " |> str.trim |> str.upper   # "WOOF"
+retrieve read_file_result from "io"
+retrieve trim, upper, try_int from "str"
+
+let name: str = "  pepper  " |> trim |> upper   # "PEPPER"
 
 # composes with error handling - snag stays outermost
 fn read_count(path: str): result[int]:
-    fetch path |> read_file_result snag |> str.trim |> try_int snag
+    let raw: str = path |> read_file_result snag
+    fetch raw |> trim |> try_int
 ```
 
 Only `|` followed by `>` forms the operator; bitwise `|` is unaffected.
@@ -264,7 +298,7 @@ total += 10
 mut msg: str = "hello"
 msg += ", world"
 mut n: int = 8
-n <<= 1              # += -= *= /= %= &= |= ^= <<= >>= all exist
+n <<= 1              # += -= *= **= /= %= &= |= ^= <<= >>= all exist
 arr[i] += 1          # works on elements and breed fields too
 ```
 
@@ -290,12 +324,18 @@ else:
 
 Any number of `esniff` arms; the `else` arm is optional.
 
-### 6.2 loop — four flavors
+### 6.2 loop forms, steps and labels
 
 ```poodle
 # range loop: iterates over [start, end)
 loop i in 0..10:
     bark(i)          # 0 through 9
+
+# explicit steps support sparse and descending ranges
+loop i in 0..7 step 2:
+    bark(i)          # 0, 2, 4, 6
+loop i in 5..0 step -2:
+    bark(i)          # 5, 3, 1
 
 # while loop
 mut i: int = 0
@@ -314,20 +354,25 @@ loop (name, score) in scores:
     bark(f"{name}: {score}")
 ```
 
+The default step is `1`. A step must be an `int` and must not be zero (literal zero is a compile error; a computed zero is a runtime error). A positive step with descending bounds, or a negative step with ascending bounds, produces zero iterations.
+
 ### 6.3 Nested loops with sit/stay
 
-`sit` and `stay` affect the innermost loop. Use a flag for outer breaks:
+Without a label, `sit` and `stay` affect the innermost loop. Put a label after `loop` to target an enclosing loop directly:
 
 ```poodle
-mut done: bool = false
-loop i in 0..10:
+loop outer i in 0..10:
     loop j in 0..10:
         sniff i * 10 + j == 37:
-            done = true
-            sit          # breaks inner loop
-    sniff done:
-        sit              # breaks outer loop
+            sit outer       # break the labeled range loop
+
+loop rows i in 0..3:
+    loop j in 0..3:
+        sniff j == 1:
+            stay rows      # continue the labeled range loop
 ```
+
+Labels also work on `loop label while ...` and collection loops. A label cannot cross a function boundary, and an unknown label is a type error.
 
 ## 7. Functions
 
@@ -430,26 +475,29 @@ let v: Vector2 = Vector2(x: 3, y: 4)   # named args, in declaration order
 - Methods are declared with `trick`; `paw` refers to the current instance.
 - A trick without a return annotation returns `void`.
 
-### 8.1 Inheritance, override and super
+### 8.1 Inheritance, static tricks and super
 
-Single inheritance with `extends`. Overriding a parent method requires the `override` keyword — omitting it when a same-name parent method exists is a type error. Call the parent implementation with `super`:
+Single inheritance uses `extends`. Overriding a parent method requires `override`; omitting it when a same-name parent method exists is a type error. `static trick` declares a breed-level method called as `BreedName.method(...)`:
 
 ```poodle
 breed Animal:
     name: str
+    static trick category(): str:
+        fetch "animal"
     trick speak(): str:
         fetch "..."
 
 breed Cat extends Animal:
     color: str
+    override static trick category(): str:
+        fetch super.category() + "/cat"
     override trick speak(): str:
         fetch "Meow!"
 
-breed Derived extends Base:
-    extra: int
-    override trick describe(): str:
-        fetch super.describe() + "-derived"
+bark(Cat.category())
 ```
+
+A static trick has no instance receiver, so `paw` is unavailable and calling it through an instance is a type error. Instance tricks must be called on instances. `super.method()` is valid only inside an overriding trick; the parent and override must both be static or both be instance tricks.
 
 ## 9. Pattern Matching
 
@@ -507,13 +555,13 @@ numbers[0] = 99         # only if declared with mut
 mut nums: [int] = [3, 1, 2]
 nums.push(4)
 bark(nums.length())     # 4
-bark(nums.contains(2))  # true
+bark(nums.index_of(2))  # index of 2
 
 let words: [str] = ["the", "quick", "fox"]
 bark(words.join(", "))  # the, quick, fox
 ```
 
-Built-in methods: `length()`, `push(val)`, `pop()`, `contains(val)`, `join(sep)`, `slice(start, end)`, plus `sort()`, `reverse()`, `sum()`, `min()`/`max()`, `index_of(val)`, `count(val)`, `unique()`, `enumerate()`, `elements()`. Full list in the [standard library](./stdlib.md).
+Built-in methods: `length()`, `push(val)`, `pop()`, `join(sep)`, `sort()`, `sort_desc()`, `reverse()`, `insert(index, val)`, `remove_at(index)`, `extend(other)`, `clear()`, `sum()`, `min()`/`max()`, `index_of(val)`, `count(val)`, `unique()`, `enumerate()`, `elements()`. Full list in the [standard library](./stdlib.md).
 
 ### 10.2 Dicts `dict[K, V]`
 
@@ -577,7 +625,7 @@ m.determinant()   # square matrices up to 10x10
 
 ### 10.6 String methods
 
-No import needed: `s.length()`, `s.contains(sub)`, `s.slice(start, end)`, `s.split(sep)`, plus `s.count(sub)`, `s.reverse()`, `s.char_at(i)`, `s.find(sub)`.
+No import needed: `s.length()`, `s.contains(sub)`, `s.slice(start, end)`, `s.split(sep)`, `s.chars()`, plus `s.count(sub)`, `s.reverse()`, `s.char_at(i)`, `s.find(sub)`.
 
 ```poodle
 let s: str = "hello world"
@@ -586,9 +634,10 @@ bark(s.contains("world"))     # true
 bark(s.slice(0, 5))           # hello
 let parts: [str] = s.split(" ")
 bark(parts[1])                # world
+bark("hé".chars())           # ["h", "é"]
 ```
 
-Strings are Unicode-aware: `length()` and `slice()` operate on code points.
+Strings are Unicode-aware: `length()`, `slice()`, `char_at()`, and `chars()` operate on code points. Pepper has no separate `char` type; a character is a one-code-point `str`, and `chars()` returns `[str]`.
 
 ## 11. Modules and Imports
 
@@ -656,7 +705,7 @@ bark(content)
 => 4.0
 ```
 
-Persistent state, compile-time type checking, per-input rollback on errors. Details in the [REPL guide](./repl.mdx).
+Persistent state, compile-time type checking, per-input rollback on errors. The native binary owns its terminal and process environment; the docs site's browser REPL runs the same parser/checker/compiler/VM in WebAssembly, with line editing in JavaScript and state scoped to the page. Details in the [REPL guide](./repl.mdx).
 
 ## 15. CLI Reference
 
@@ -678,35 +727,38 @@ Fallibility is explicit in the type system — no exceptions, no null. A functio
 
 | Type | Success / present | Failure / absent |
 |---|---|---|
-| `result[T]` | `good(value: T)` | `bad(message: str)` |
+| `result[T]` | `ok(value: T)` | `err(message: str)` |
 | `maybe[T]` | `something(value: T)` | `nothing` |
 
 ```poodle
-let r: result[int] = good(42)
-let e: result[int] = bad("number expected")
+let r: result[int] = ok(42)
+let e: result[int] = err("number expected")
 let s: maybe[str]  = something("hi")
 let n: maybe[str]  = nothing    # surrounding maybe[T] supplies T
 
 # dig must handle both arms of a result/maybe
 dig divide(10, 2):
-    bone good(q):
+    bone ok(q):
         bark(f"quotient: {q}")
-    bone bad(err):
-        bark(f"ruh-roh: {err}")
+    bone err(message):
+        bark(f"error: {message}")
     else:
         bark("unreachable")
 
 # snag propagates a failure like an early return
+retrieve read_file_result from "io"
+retrieve trim, try_float from "str"
+
 fn read_temp(path: str): result[float]:
-    let raw: str = io.read_file_result(path) snag
-    fetch str.try_float(str.trim(raw)) snag
+    let raw: str = read_file_result(path) snag
+    fetch try_float(trim(raw))
 
 # or else unwraps a maybe with a fallback
 let m: maybe[int] = nothing
 bark(m or else -1)              # -1
 ```
 
-`result` and `maybe` are contextual names — usable as ordinary identifiers elsewhere. Safe stdlib variants: `try_int`, `try_float`, `read_file_result`, `write_file_result`.
+`result` and `maybe` are contextual names — usable as ordinary identifiers elsewhere. `ok` and `err` are reserved constructors; the former names `good` and `bad` are ordinary identifiers. Safe stdlib variants: `try_int`, `try_float`, `read_file_result`, `write_file_result`.
 
 ## Appendix A: Keyword quick reference
 
@@ -723,7 +775,7 @@ type ::= "int" | "float" | "str" | "bool" | "matrix"
        | "fn" "(" [type ("," type)*] ")" ":" type  # function type
        | "result" "[" type "]"                 # success T, failure str
        | "maybe" "[" type "]"                  # present T, or nothing
-       | IDENTIFIER                             # breed name
+       | IDENTIFIER                             # breed or enum name
 ```
 
 ## Appendix C: Build and run

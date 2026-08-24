@@ -32,8 +32,8 @@ void diagnostic_set_color(int on);
  * source = full source code, file_path = file name (can be NULL for "<source>").
  * Returns bytes written (excluding null terminator).
  *
- * Output format (Rust-style with dog prefix):
- *   error: Ruh-roh! Expected int but got str
+ * Output format (Rust-style):
+ *   error: expected int, got str
  *    --> examples/demo.poodle:7:5
  *     |
  *   7 | let x = "hello" + 3

@@ -8,8 +8,8 @@ const FEATURES = [
   { emoji: "🦴", title: "Fully compiled pipeline", text: "Lexer → parser → type checker → bytecode compiler → stack-based VM, written end-to-end in C." },
   { emoji: "🐍", title: "Python-style syntax", text: "Significant indentation, readable blocks, no braces to fight with." },
   { emoji: "🔍", title: "Statically typed", text: "Type errors caught at compile time — including inside the REPL. No implicit int/float surprises." },
-  { emoji: "📦", title: "Batteries included", text: "Arrays, dicts, sets, tuples, matrices, breeds (classes), closures, lambdas, and a friendly stdlib." },
-  { emoji: "✅", title: "Explicit errors", text: "No exceptions, no null. Fallibility lives in the type system with result[T] and maybe[T]." },
+  { emoji: "📦", title: "Batteries included", text: "Arrays, dicts, sets, tuples, matrices, enums, breeds (classes), closures, lambdas, and a friendly stdlib." },
+  { emoji: "✅", title: "Explicit errors", text: "No exceptions, no null. Fallibility lives in result[T] with ok/err and in maybe[T]." },
   { emoji: "🎉", title: "Personality", text: "You don't print — you bark(). You don't return — you fetch." },
 ];
 
@@ -17,7 +17,8 @@ const KEYWORDS = [
   ["bark", "print"], ["fetch", "return"], ["sniff", "if"], ["esniff", "elif"],
   ["loop", "for / while"], ["breed", "class"], ["trick", "method"], ["paw", "self"],
   ["retrieve", "import"], ["sit", "break"], ["stay", "continue"], ["dig", "match"],
-  ["bone", "case"], ["good / bad", "ok / err"], ["something / nothing", "some / none"], ["snag", "? propagate"],
+  ["bone", "case"], ["enum", "typed enum"], ["static trick", "type method"], ["step", "range stride"],
+  ["ok / err", "result variants"], ["something / nothing", "some / none"], ["snag", "? propagate"],
 ];
 
 export default function Home() {
@@ -36,9 +37,9 @@ export default function Home() {
           <div>
             <h1>Pepper</h1>
             <p className="hero-tagline">
-              A statically typed, compiled language with Python-like indentation,
-              a custom bytecode VM, and dog-themed keywords. Source files end in{" "}
-              <code>.poodle</code>. Good boy. Fast boy.
+              A statically typed, compiled language with Python-like indentation
+              and a custom bytecode VM. Source files end in{" "}
+              <code>.poodle</code>.
             </p>
             <div className="hero-actions">
               <Link className="button button--primary button--lg" to="/docs/tutorial">
@@ -71,6 +72,13 @@ build/pepper examples/hello.poodle
 
 # ...or try the interactive REPL
 build/pepper`}</CodeBlock>
+
+            <h2>Release highlights</h2>
+            <ul>
+              <li>Typed <code>enum</code> declarations and inherited <code>static trick</code> methods</li>
+              <li>Stepped and descending ranges, labeled loops, and <code>**</code> exponentiation</li>
+              <li>Nested block comments, <code>ok</code>/<code>err</code> results, and expanded collection helpers</li>
+            </ul>
           </div>
         </section>
 
@@ -92,7 +100,7 @@ build/pepper`}</CodeBlock>
         <section className="home-section">
           <div className="container">
             <h2>The keyword gimmick</h2>
-            <p>Control flow speaks fluent dog; types and operators stay conventional.</p>
+            <p>Compact control flow; conventional types and operators.</p>
             <div className="kw-grid">
               {KEYWORDS.map(([kw, equiv]) => (
                 <div className="kw-chip" key={kw}>

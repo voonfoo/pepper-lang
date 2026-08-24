@@ -1,1 +1,7 @@
 * text=auto eol=lf
+
+# These tracked files predate LF normalization and remain CRLF to avoid
+# whole-file diffs when making targeted changes.
+src/compiler/compiler.c -text whitespace=trailing-space,space-before-tab,cr-at-eol
+src/vm/object.c -text whitespace=trailing-space,space-before-tab,cr-at-eol
+src/vm/vm.c -text whitespace=trailing-space,space-before-tab,cr-at-eol

@@ -25,6 +25,17 @@ add_compile_options(
     $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:MSVC>>:/O2>
 )
 
+option(PEPPER_ENABLE_LTO "Enable link-time optimization in Release builds" ON)
+if(PEPPER_ENABLE_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT PEPPER_IPO_SUPPORTED OUTPUT PEPPER_IPO_ERROR)
+    if(PEPPER_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    else()
+        message(STATUS "Release LTO unavailable: ${PEPPER_IPO_ERROR}")
+    endif()
+endif()
+
 # Strict warnings for our code only (not third-party like Unity)
 set(PEPPER_WARNINGS
     $<$<C_COMPILER_ID:MSVC>:/W4>

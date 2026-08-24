@@ -1,7 +1,7 @@
 /* Pepper REPL -- interactive Read-Eval-Print Loop with linenoise.
  *
  * Features:
- *   - Dog emoji prompt
+ *   - Branded prompt
  *   - Expression result display with "=> " prefix
  *   - Multi-line input (trailing colon / unbalanced brackets)
  *   - Command history (up/down arrows)
@@ -89,9 +89,11 @@ static void linenoiseAddCompletion(linenoiseCompletions* lc, const char* s) {
 /* Shared by the linenoise callback and the WASM completion API. */
 static const char* const repl_keywords[] = {
     "let", "mut", "fn", "bark", "sniff", "esniff", "else",
-    "loop", "while", "in", "fetch", "sit", "stay", "breed",
-    "trick", "paw", "true", "false", "not", "and", "or",
-    "retrieve", "from", "input", NULL
+    "loop", "while", "in", "step", "fetch", "sit", "stay", "breed",
+    "enum", "trick", "static", "paw", "extends", "override", "super",
+    "dig", "bone", "true", "false", "not", "and", "or",
+    "retrieve", "from", "input",
+    "ok", "err", "something", "nothing", "snag", NULL
 };
 
 /* ---- Tab completion ---- */
@@ -146,22 +148,86 @@ static void completion_callback(const char* buf, linenoiseCompletions* lc) {
 
 /* ---- Multi-line detection ---- */
 
-/* String-aware scan shared by check_multiline() and the WASM REPL API.
- * Returns true when at least one '(', '[' or '{' is left unclosed at the end
- * of s. out_trailing_colon (may be NULL) receives whether the last non-blank
- * character is ':' (block opener). Strings are skipped so quotes containing
- * brackets or colons do not trigger continuation. */
+/* String/comment-aware scan shared by check_multiline() and the WASM REPL API.
+ * Returns true for unclosed delimiters, strings, or nested block comments.
+ * out_trailing_colon receives whether the final code character is a block-
+ * opening colon. Delimiters and colons inside strings/comments are ignored. */
 static bool scan_continuation(const char* s, int len, bool* out_trailing_colon) {
     int open_parens = 0, open_brackets = 0, open_braces = 0;
-    bool in_string = false;
+    int string_delimiter = 0;
+    bool raw_string = false;
+    int block_comment_depth = 0;
+    bool in_line_comment = false;
+    char last_code_char = '\0';
 
     for (int i = 0; i < len; i++) {
         char ch = s[i];
-        if (ch == '"' && (i == 0 || s[i - 1] != '\\')) {
-            in_string = !in_string;
+
+        if (block_comment_depth > 0) {
+            if (ch == '#' && i + 1 < len && s[i + 1] == '|') {
+                block_comment_depth++;
+                i++;
+            } else if (ch == '|' && i + 1 < len && s[i + 1] == '#') {
+                block_comment_depth--;
+                i++;
+            }
             continue;
         }
-        if (in_string) continue;
+
+        if (in_line_comment) {
+            if (ch == '\n' || ch == '\r') in_line_comment = false;
+            continue;
+        }
+
+        if (string_delimiter != 0) {
+            if (!raw_string && ch == '\\') {
+                if (i + 1 < len) i++;
+                continue;
+            }
+            if (string_delimiter == 3 && ch == '"' && i + 2 < len &&
+                s[i + 1] == '"' && s[i + 2] == '"') {
+                string_delimiter = 0;
+                raw_string = false;
+                i += 2;
+            } else if (string_delimiter == 1 && ch == '"') {
+                string_delimiter = 0;
+                raw_string = false;
+            }
+            continue;
+        }
+
+        if (ch == '#') {
+            if (i + 1 < len && s[i + 1] == '|') {
+                block_comment_depth = 1;
+                i++;
+            } else {
+                in_line_comment = true;
+            }
+            continue;
+        }
+
+        if (ch == 'r' && i + 1 < len && s[i + 1] == '"') {
+            string_delimiter = 1;
+            raw_string = true;
+            last_code_char = '"';
+            i++;
+            continue;
+        }
+
+        if (ch == '"') {
+            if (i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {
+                string_delimiter = 3;
+                i += 2;
+            } else {
+                string_delimiter = 1;
+            }
+            last_code_char = '"';
+            continue;
+        }
+
+        if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            last_code_char = ch;
+        }
 
         switch (ch) {
             case '(': open_parens++; break;
@@ -175,17 +241,27 @@ static bool scan_continuation(const char* s, int len, bool* out_trailing_colon) 
     }
 
     if (out_trailing_colon != NULL) {
-        *out_trailing_colon = false;
-        if (!in_string) {
-            for (int i = len - 1; i >= 0; i--) {
-                if (s[i] == ' ' || s[i] == '\t') continue;
-                if (s[i] == ':') *out_trailing_colon = true;
-                break;
-            }
-        }
+        *out_trailing_colon = string_delimiter == 0 &&
+                              block_comment_depth == 0 &&
+                              last_code_char == ':';
     }
 
-    return open_parens > 0 || open_brackets > 0 || open_braces > 0;
+    /* Regular, raw, and f-strings cannot cross a newline in the lexer. Submit
+     * an unterminated one immediately so the user sees its syntax error rather
+     * than being trapped in a continuation prompt. Triple strings can span
+     * lines and therefore remain structurally incomplete. */
+    if (string_delimiter == 1) return false;
+    return open_parens > 0 || open_brackets > 0 || open_braces > 0 ||
+           string_delimiter == 3 || block_comment_depth > 0;
+}
+
+int repl_continuation_flags(const char* input) {
+    if (input == NULL || input[0] == '\0') return 0;
+    bool trailing_colon = false;
+    int flags = 0;
+    if (scan_continuation(input, (int)strlen(input), &trailing_colon)) flags |= 1;
+    if (trailing_colon) flags |= 2;
+    return flags;
 }
 
 /* Check if the input requires continuation lines.
@@ -195,7 +271,7 @@ static char* check_multiline(char* first_line) {
     int len = (int)strlen(first_line);
 
     bool trailing_colon = false;
-    bool needs_more = scan_continuation(first_line, len, &trailing_colon);
+    bool needs_more = scan_continuation(first_line, len, &trailing_colon) || trailing_colon;
 
     if (!needs_more) {
         /* Single line: return a copy */
@@ -221,7 +297,8 @@ static char* check_multiline(char* first_line) {
         int cont_len = (int)strlen(cont);
 
         /* For block mode (trailing colon): empty line ends the block */
-        if (trailing_colon && cont_len == 0) {
+        if (trailing_colon && cont_len == 0 &&
+            !scan_continuation(result, (int)used, NULL)) {
             linenoiseFree(cont);
             break;
         }
@@ -239,8 +316,13 @@ static char* check_multiline(char* first_line) {
         memcpy(result + used, cont, (size_t)cont_len);
         used += (size_t)cont_len;
 
-        /* Re-check balance for bracket continuation */
-        if (!trailing_colon && !scan_continuation(result, (int)used, NULL)) {
+        /* Re-check structural continuation. A colon reached after balancing a
+         * multi-line header switches into block mode. */
+        bool next_trailing_colon = false;
+        bool structurally_incomplete = scan_continuation(
+            result, (int)used, &next_trailing_colon);
+        if (next_trailing_colon) trailing_colon = true;
+        if (!trailing_colon && !structurally_incomplete) {
             linenoiseFree(cont);
             break;
         }
@@ -367,16 +449,14 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, Ch
         is_displayable_expr = !is_bark;
     }
 
-    /* Snapshot CheckerState entry counts before type-checking.
-     * If vm_interpret() later fails, we roll back to these counts. */
-    int symbols_count_snap   = checker_state->symbols.count;
-    int functions_count_snap = checker_state->functions.count;
-    int breeds_count_snap    = checker_state->breeds.count;
+    CheckerStateSnapshot checker_snapshot;
+    checker_state_snapshot_take(checker_state, &checker_snapshot);
 
     /* Type-check in REPL mode with persistent checker state */
     CheckResult cr = check_repl(pr.program, input, &arena, checker_state);
     if (cr.had_error) {
         print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), input, "<repl>");
+        checker_state_snapshot_discard(&checker_snapshot);
         arena_destroy(&arena);
         return;
     }
@@ -385,11 +465,16 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, Ch
      * If vm_interpret() later fails, we roll back to this count. */
     int compiler_globals_count_snap = globals->count;
 
+    CompilerRegistrySnapshot registry_snapshot;
+    compiler_registry_snapshot_take(&registry_snapshot);
+
     /* Compile in REPL mode with persistent globals state */
     CompileResult comp = compile_repl_persistent(pr.program, input, globals);
     arena_destroy(&arena);
 
     if (comp.had_error) {
+        checker_state_snapshot_restore(checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
         return;
     }
 
@@ -401,6 +486,7 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, Ch
 
     if (result == INTERPRET_OK) {
         globals_snapshot_discard(&snap);
+        checker_state_snapshot_discard(&checker_snapshot);
     } else {
         /* Runtime error: restore all three persistent states to pre-input values. */
         globals_snapshot_restore(&vm->globals, &snap);
@@ -408,10 +494,8 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, Ch
         /* Roll back CompilerGlobals: remove entries added during this input. */
         globals->count = compiler_globals_count_snap;
 
-        /* Roll back CheckerState: remove entries added beyond snapshot counts. */
-        checker_state->symbols.count   = symbols_count_snap;
-        checker_state->functions.count = functions_count_snap;
-        checker_state->breeds.count    = breeds_count_snap;
+        checker_state_snapshot_restore(checker_state, &checker_snapshot);
+        compiler_registry_snapshot_restore(&registry_snapshot);
     }
 
     /* Display expression result if applicable.
@@ -457,7 +541,7 @@ void run_repl(void) {
     repl_vm = &vm;
     linenoiseSetCompletionCallback(completion_callback);
 
-    /* REPL prompt with dog emoji (UTF-8: F0 9F 90 95 = U+1F415 DOG) */
+    /* REPL prompt with the project mark (UTF-8 U+1F415). */
     const char* prompt = "\xF0\x9F\x90\x95 pepper> ";
 
     /* Main loop */
@@ -486,7 +570,7 @@ void run_repl(void) {
         free(full_input);
     }
 
-    printf("\nGoodbye! Woof!\n");
+    printf("\nGoodbye!\n");
 
     /* Cleanup */
     repl_vm = NULL;
@@ -506,7 +590,7 @@ void run_repl(void) {
  *   web_repl_eval(input)            evaluate one input (multi-line inputs are
  *                                   joined with '\n' by the host)
  *   web_repl_input_incomplete(buf)  0 when buf is a complete input, otherwise
- *                                   bit flags: 1 = unbalanced brackets,
+ *                                   bit flags: 1 = incomplete syntax,
  *                                   2 = trailing colon opens a block
  *   web_repl_completions(prefix)    JSON array of candidates; valid until the
  *                                   next call
@@ -555,12 +639,7 @@ void web_repl_eval(const char* input) {
 
 EMSCRIPTEN_KEEPALIVE
 int web_repl_input_incomplete(const char* input) {
-    if (input == NULL || input[0] == '\0') return 0;
-    bool trailing_colon = false;
-    int flags = 0;
-    if (scan_continuation(input, (int)strlen(input), &trailing_colon)) flags |= 1;
-    if (trailing_colon) flags |= 2;
-    return flags;
+    return repl_continuation_flags(input);
 }
 
 /* Append one JSON string entry ("name",) at pos, honoring cap.

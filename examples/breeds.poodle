@@ -3,6 +3,8 @@
 breed Vector2:
     x: int
     y: int
+    static trick origin(): Vector2:
+        fetch Vector2(x: 0, y: 0)
     trick magnitude_squared(): int:
         fetch paw.x * paw.x + paw.y * paw.y
     trick add(other: Vector2): Vector2:
@@ -14,7 +16,9 @@ breed Vector2:
 
 let a: Vector2 = Vector2(x: 3, y: 4)
 let b: Vector2 = Vector2(x: 1, y: 2)
+let origin: Vector2 = Vector2.origin()
 
+bark(f"origin = {origin.to_str()}")
 bark(f"a = {a.to_str()}")
 bark(f"b = {b.to_str()}")
 bark(f"a + b = {a.add(b).to_str()}")

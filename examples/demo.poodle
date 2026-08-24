@@ -15,5 +15,5 @@ bark(pi)
 let awesome = true
 bark(awesome)
 
-bark("Woof woof!")
+bark("Hello, Pepper!")
 bark("hello")

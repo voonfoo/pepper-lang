@@ -1,10 +1,10 @@
 # Pepper Keyword Cheat Sheet
 
-Pepper uses dog-themed keywords for most control-flow and declaration constructs. This cheat sheet maps every keyword to its conventional equivalent with a one-line example. All keywords are verified against `src/lexer/token.h` and `src/lexer/lexer.c`.
+Pepper uses a compact keyword vocabulary for control-flow and declaration constructs. This cheat sheet maps every keyword to its conventional equivalent with a one-line example. All keywords are verified against `src/lexer/token.h` and `src/lexer/lexer.c`.
 
 ---
 
-## Dog-Themed Keywords
+## Pepper Keywords
 
 | Pepper keyword | Conventional equivalent | One-line example |
 |---|---|---|
@@ -27,11 +27,11 @@ Pepper uses dog-themed keywords for most control-flow and declaration constructs
 | `extends` | extends (inheritance) | `breed Cat extends Animal:` |
 | `override` | override | `override trick speak(): str:` |
 | `super` | super / parent | `fetch super.describe() + "-derived"` |
-| `good` | `result` ok ctor | `fetch good(42)` |
-| `bad` | `result` err ctor | `fetch bad("nope")` |
+| `ok` | `result` success ctor | `fetch ok(42)` |
+| `err` | `result` failure ctor | `fetch err("nope")` |
 | `something` | `maybe` present ctor | `fetch something(x)` |
 | `nothing` | `maybe` absent value | `fetch nothing` |
-| `snag` | propagate a bad result | `let v: int = parse(s) snag` |
+| `snag` | propagate an err result | `let v: int = parse(s) snag` |
 
 > `result` and `maybe` are **not** reserved — they name types only in
 > `result[T]` / `maybe[T]` position and remain valid identifiers elsewhere.
@@ -76,6 +76,9 @@ Range loop (inclusive start, exclusive end):
 ```poodle
 loop i in 1..11:
     bark(i)
+
+loop i in 10..0 step -2:
+    bark(i)  # 10, 8, 6, 4, 2
 ```
 
 While-style loop:
@@ -93,6 +96,16 @@ Iterator loop over an array:
 let nums: [int] = [10, 20, 30]
 loop item in nums:
     bark(item)
+```
+
+Loops may be labeled after `loop`; `sit label` and `stay label` target that
+enclosing loop instead of the innermost one:
+
+```poodle
+loop outer i in 0..10:
+    loop j in 0..10:
+        sniff i + j > 12:
+            sit outer
 ```
 
 ### `sit` — break out of a loop
@@ -149,6 +162,22 @@ breed Derived extends Base:
         fetch super.describe() + "-derived"
 ```
 
+Breed-level methods use contextual `static` and are called on the breed, not an
+instance. They have no `paw`; static overrides preserve the modifier and may
+call the parent implementation with `super`:
+
+```poodle
+breed Base:
+    static trick name(): str:
+        fetch "base"
+
+breed Child extends Base:
+    override static trick name(): str:
+        fetch super.name() + " child"
+
+bark(Child.name())
+```
+
 ### `retrieve ... from` — import from a module or file
 
 Import individual names from the standard library:
@@ -162,7 +191,7 @@ Import multiple names in one statement:
 
 ```poodle
 retrieve write_file, read_file from "io"
-write_file("out.txt", "hello pup")
+write_file("out.txt", "hello")
 let content: str = read_file("out.txt")
 bark(content)
 ```
@@ -214,6 +243,7 @@ These keywords look the same as in most other languages.
 | `fn` | function definition |
 | `let` | immutable binding |
 | `mut` | mutable binding |
+| `enum` | enum declaration |
 | `and` | logical AND |
 | `or` | logical OR |
 | `not` | logical NOT |
@@ -225,6 +255,10 @@ These keywords look the same as in most other languages.
 | `float` | floating-point type |
 | `str` | string type |
 | `bool` | boolean type |
+
+`as`, `is`, `when`, `while`, `step`, and `static` are contextual words rather
+than reserved keywords. They take on their special meanings only in pattern,
+loop, or breed contexts.
 
 ### `fn` / `let` / `mut` — functions and bindings
 
@@ -261,8 +295,9 @@ dig value:
 | `dict[K, V]` | Dictionary, e.g. `dict[str, int]` |
 | `set[T]` | Set, e.g. `set[int]` |
 | `(T1, T2, ...)` | Tuple, e.g. `(int, str, bool)` |
-| `Matrix` | 2-D numeric matrix |
+| `matrix` | 2-D numeric matrix |
 | `fn(T): R` | Function type annotation |
+| `Name` | User-defined breed or enum type |
 
 ```poodle
 let scores: dict[str, int] = {}
@@ -313,19 +348,25 @@ bark(expr)                    # print
 fetch expr                    # return
 sniff cond: / esniff cond: / else:   # if / elif / else
 loop i in start..end:         # range loop
+loop i in start..end step n:  # stepped/descending range (n must be nonzero)
+loop label item in values:    # labeled loop
 loop while cond:              # while loop
 loop item in collection:      # iterator loop
 sit                           # break
 stay                          # continue
+sit label / stay label        # target an enclosing labeled loop
 fn name(p: T): R:             # function
 let x: T = val                # immutable binding
 mut x: T = val                # mutable binding
 breed Name:                   # class/struct
   field: T                    # field declaration
-  trick method(paw, ...): R:  # method (paw = self)
+  trick method(...): R:       # method (paw is implicit self)
+  static trick method(): R:   # breed-level method (no paw)
 breed Child extends Parent:   # single inheritance
   override trick method():    # override a parent method
   super.method()              # call parent method
+enum Name:                    # distinct int-backed enum type
+  Member / Other = 4          # implicit or explicit decimal value
 dig expr:                     # pattern match
   bone value:                 # value arm
   bone n when cond:           # guard arm

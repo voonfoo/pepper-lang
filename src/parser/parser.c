@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 /* Maximum nesting depth for recursive-descent parsing of expressions and type
  * annotations. Keeps pathological input (e.g. thousands of nested parentheses)
@@ -29,6 +30,7 @@ typedef enum {
     PREC_TERM,        /* + - */
     PREC_FACTOR,      /* * / % */
     PREC_UNARY,       /* not - ~ */
+    PREC_POW,         /* ** (right-assoc, tighter than unary) */
     PREC_CALL,        /* () [] . */
     PREC_PRIMARY
 } Precedence;
@@ -53,10 +55,11 @@ static ASTNode* dict_or_set_lit(Parser* p);
 static ASTNode* set_constructor(Parser* p);
 static ASTNode* fstring(Parser* p);
 static ASTNode* binary(Parser* p, ASTNode* left);
+static ASTNode* pow_infix(Parser* p, ASTNode* left);
 static ASTNode* call(Parser* p, ASTNode* left);
 static ASTNode* index_expr(Parser* p, ASTNode* left);
 static ASTNode* member(Parser* p, ASTNode* left);
-static ASTNode* constructor_expr(Parser* p);   /* good()/bad()/something() */
+static ASTNode* constructor_expr(Parser* p);   /* ok()/err()/something() */
 static ASTNode* nothing_literal(Parser* p);    /* nothing */
 static ASTNode* snag_postfix(Parser* p, ASTNode* left);
 static ASTNode* or_infix(Parser* p, ASTNode* left);  /* `or` and `or else` */
@@ -71,6 +74,7 @@ static ASTNode* expression(Parser* p);
 
 /* Forward declarations for statement parsers */
 static ASTNode* parse_declaration(Parser* p);
+static ASTNode* parse_enum_def(Parser* p);
 static ASTNode* parse_block(Parser* p);
 static ASTNode* parse_dig(Parser* p);
 static void synchronize(Parser* p);
@@ -112,11 +116,34 @@ static void error_at_current(Parser* p, const char* message) {
 
 static void advance(Parser* p) {
     p->previous = p->current;
+    if (p->has_pushed) {
+        p->current = p->pushed;
+        p->has_pushed = false;
+        return;
+    }
     for (;;) {
         p->current = next_token(p->lexer);
         if (p->current.type != TOKEN_ERROR) break;
         error_at_current(p, p->current.start);
     }
+}
+
+/* One-token lookahead without consuming. */
+static Token peek_token(Parser* p) {
+    if (!p->has_pushed) {
+        for (;;) {
+            p->pushed = next_token(p->lexer);
+            if (p->pushed.type != TOKEN_ERROR) break;
+            error_at_current(p, p->pushed.start);
+        }
+        p->has_pushed = true;
+    }
+    return p->pushed;
+}
+
+/* True when the token after the current one is '.'. */
+static bool peek_is_dot(Parser* p) {
+    return peek_token(p).type == TOKEN_DOT;
 }
 
 static void consume(Parser* p, TokenType type, const char* message) {
@@ -167,7 +194,7 @@ static ASTNode* parse_type_annotation_inner(Parser* p);
 
 static ASTNode* parse_type_annotation(Parser* p) {
     if (++p->depth > MAX_PARSE_DEPTH) {
-        error_at_current(p, "type annotation nests too deeply, pup!");
+        error_at_current(p, "type annotation nests too deeply.");
         p->depth--;
         return NULL;
     }
@@ -291,7 +318,7 @@ static ASTNode* parse_type_annotation_inner(Parser* p) {
             advance(p);  /* consume '[' */
             node->type_ann.inner_type = parse_type_annotation(p);
             consume(p, TOKEN_RIGHT_BRACKET,
-                    "expected ']' after result/maybe inner type, pup!");
+                    "expected ']' after result/maybe inner type.");
         } else {
             /* Bare identifier used as a type name (not result[T]/maybe[T]). */
             node->type_ann.inner_type = NULL;
@@ -504,6 +531,7 @@ static ASTNode* array_lit(Parser* p) {
     node->column = col;
     node->array_literal.elements = arena_elems;
     node->array_literal.element_count = count;
+    node->array_literal.element_type_hint = TOKEN_ERROR;
     return node;
 }
 
@@ -681,7 +709,7 @@ static ASTNode* fstring(Parser* p) {
             /* Parse the expression between { and } */
             int expr_len = end - start;
             if (expr_len <= 0) {
-                error_at(p, &fstr_token, "empty f-string interpolation '{}' has no expression, pup!");
+                error_at(p, &fstr_token, "empty f-string interpolation '{}' has no expression.");
             } else {
                 /* Create an arena-allocated source string for the expression.
                  * Tokens in the sub-parser's AST will reference this memory,
@@ -712,9 +740,9 @@ static ASTNode* fstring(Parser* p) {
                 /* Propagate sub-parse failures instead of silently dropping the
                  * interpolation, and reject leftover tokens like {1 2}. */
                 if (sub_parser.had_error || expr_node == NULL) {
-                    error_at(p, &fstr_token, "invalid expression inside f-string interpolation, pup!");
+                    error_at(p, &fstr_token, "invalid expression inside f-string interpolation.");
                 } else if (sub_parser.current.type != TOKEN_EOF) {
-                    error_at(p, &fstr_token, "unexpected extra tokens inside f-string interpolation, pup!");
+                    error_at(p, &fstr_token, "unexpected extra tokens inside f-string interpolation.");
                 } else {
                     ARRAY_PUSH(parts, ASTNode*, expr_node);
                 }
@@ -805,6 +833,18 @@ static ASTNode* binary(Parser* p, ASTNode* left) {
     return node;
 }
 
+/* Infix rule for `**`: right-associative (2**3**2 == 2**(3**2)). Same-precedence
+ * recursion gives right associativity; the level sits above UNARY so -x**y
+ * parses as -(x**y). */
+static ASTNode* pow_infix(Parser* p, ASTNode* left) {
+    ASTNode* right = parse_expression(p, PREC_POW);
+    ASTNode* node = make_node(p, NODE_BINARY);
+    node->binary.op = TOKEN_POW;
+    node->binary.left = left;
+    node->binary.right = right;
+    return node;
+}
+
 /* Infix rule for `or`. Detects the two-token `or else` sequence (a quick maybe
  * unwrap) and emits NODE_OR_ELSE; otherwise falls back to a plain logical-or
  * NODE_BINARY. No new keyword is needed -- `else` is matched by token type. */
@@ -826,14 +866,14 @@ static ASTNode* or_infix(Parser* p, ASTNode* left) {
     return node;
 }
 
-/* Prefix rule for good(v) / bad(msg) / something(v). The constructor keyword is
+/* Prefix rule for ok(v) / err(msg) / something(v). The constructor keyword is
  * in p->previous; parse a parenthesized payload expression. */
 static ASTNode* constructor_expr(Parser* p) {
     TokenType variant = p->previous.type;
     ASTNode* node = make_node(p, NODE_CONSTRUCTOR_EXPR);
-    consume(p, TOKEN_LEFT_PAREN, "expected '(' after constructor, pup!");
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after constructor.");
     ASTNode* payload = expression(p);
-    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after constructor argument, pup!");
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after constructor argument.");
     node->constructor_expr.variant_token = variant;
     node->constructor_expr.payload = payload;
     return node;
@@ -847,7 +887,7 @@ static ASTNode* nothing_literal(Parser* p) {
     return node;
 }
 
-/* Postfix rule for `expr snag` (propagate a bad result). The snag token is in
+/* Postfix rule for `expr snag` (propagate an err result). The snag token is in
  * p->previous; no right operand is consumed. */
 static ASTNode* snag_postfix(Parser* p, ASTNode* left) {
     ASTNode* node = make_node(p, NODE_SNAG_EXPR);
@@ -905,7 +945,7 @@ static ASTNode* pipe_thread(Parser* p, ASTNode* target, ASTNode* value) {
         return call_node;
     }
 
-    error_at(p, &p->previous, "the right side of '|>' must be a function call or a name, pup!");
+    error_at(p, &p->previous, "the right side of '|>' must be a function call or a name.");
     return NULL;
 }
 
@@ -1056,15 +1096,15 @@ static ASTNode* lambda_expr(Parser* p) {
     int line = p->previous.line;   /* the 'fn' token */
     int col = p->previous.column;
 
-    consume(p, TOKEN_LEFT_PAREN, "expected '(' after 'fn' in a lambda, pup!");
+    consume(p, TOKEN_LEFT_PAREN, "expected '(' after 'fn' in a lambda.");
 
     DynArray params;
     ARRAY_INIT(params, ASTNode*);
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
-            consume(p, TOKEN_IDENTIFIER, "expected a parameter name in the lambda, pup!");
+            consume(p, TOKEN_IDENTIFIER, "expected a parameter name in the lambda.");
             Token pname = p->previous;
-            consume(p, TOKEN_COLON, "expected ':' and a type after the parameter name, pup!");
+            consume(p, TOKEN_COLON, "expected ':' and a type after the parameter name.");
             ASTNode* ptype = parse_type_annotation(p);
             ASTNode* param = make_node(p, NODE_PARAM);
             param->param.name = pname;
@@ -1072,10 +1112,10 @@ static ASTNode* lambda_expr(Parser* p) {
             ARRAY_PUSH(params, ASTNode*, param);
         } while (match(p, TOKEN_COMMA));
     }
-    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after lambda parameters, pup!");
-    consume(p, TOKEN_COLON, "expected ':' and a return type in the lambda, pup!");
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after lambda parameters.");
+    consume(p, TOKEN_COLON, "expected ':' and a return type in the lambda.");
     ASTNode* ret_type = parse_type_annotation(p);
-    consume(p, TOKEN_FAT_ARROW, "expected '=>' before the lambda body, pup!");
+    consume(p, TOKEN_FAT_ARROW, "expected '=>' before the lambda body.");
     ASTNode* body_expr = expression(p);
 
     int count = params.count;
@@ -1122,7 +1162,7 @@ static ASTNode* ternary_infix(Parser* p, ASTNode* left) {
     /* TOKEN_SNIFF already consumed by the Pratt loop. */
     ASTNode* node = make_node(p, NODE_TERNARY);
     ASTNode* cond = parse_expression(p, PREC_OR);
-    consume(p, TOKEN_ELSE, "expected 'else' in a conditional expression (a sniff cond else b), pup!");
+    consume(p, TOKEN_ELSE, "expected 'else' in a conditional expression (a sniff cond else b).");
     ASTNode* else_expr = parse_expression(p, PREC_OR);
     node->ternary.then_expr = left;
     node->ternary.condition = cond;
@@ -1161,6 +1201,7 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_PLUS]          = { NULL,      binary,     PREC_TERM },
     [TOKEN_MINUS]         = { unary,     binary,     PREC_TERM },
     [TOKEN_STAR]          = { NULL,      binary,     PREC_FACTOR },
+    [TOKEN_POW]           = { NULL,      pow_infix,  PREC_POW },
     [TOKEN_SLASH]         = { NULL,      binary,     PREC_FACTOR },
     [TOKEN_PERCENT]       = { NULL,      binary,     PREC_FACTOR },
 
@@ -1200,8 +1241,8 @@ static ParseRule rules[TOKEN_COUNT] = {
     [TOKEN_SNIFF]         = { NULL,      ternary_infix, PREC_OR },
 
     /* Error-handling constructors and the snag postfix operator */
-    [TOKEN_GOOD]          = { constructor_expr, NULL, PREC_NONE },
-    [TOKEN_BAD]           = { constructor_expr, NULL, PREC_NONE },
+    [TOKEN_OK]          = { constructor_expr, NULL, PREC_NONE },
+    [TOKEN_ERR]           = { constructor_expr, NULL, PREC_NONE },
     [TOKEN_SOMETHING]     = { constructor_expr, NULL, PREC_NONE },
     [TOKEN_NOTHING]       = { nothing_literal,  NULL, PREC_NONE },
     [TOKEN_SNAG]          = { NULL,      snag_postfix, PREC_CALL },
@@ -1228,7 +1269,7 @@ static ParseRule* get_rule(TokenType type) {
 
 static ASTNode* parse_expression(Parser* p, Precedence min_prec) {
     if (++p->depth > MAX_PARSE_DEPTH) {
-        error_at_current(p, "expression nests too deeply, pup!");
+        error_at_current(p, "expression nests too deeply.");
         p->depth--;
         return NULL;
     }
@@ -1278,6 +1319,7 @@ static void synchronize(Parser* p) {
             case TOKEN_FETCH:
             case TOKEN_BARK:
             case TOKEN_BREED:
+            case TOKEN_ENUM:
             case TOKEN_DIG:
             case TOKEN_SIT:
             case TOKEN_STAY:
@@ -1397,6 +1439,7 @@ static TokenType compound_assign_base_op(TokenType t) {
         case TOKEN_CARET_EQUAL:   return TOKEN_CARET;
         case TOKEN_SHL_EQUAL:     return TOKEN_SHL;
         case TOKEN_SHR_EQUAL:     return TOKEN_SHR;
+        case TOKEN_POW_EQUAL:     return TOKEN_POW;
         default:                  return TOKEN_EOF;
     }
 }
@@ -1551,12 +1594,37 @@ static bool check_identifier(Parser* p, const char* text) {
            memcmp(p->current.start, text, len) == 0;
 }
 
+static ASTNode* parse_destructured_loop(Parser* p, Token label) {
+    advance(p); /* consume ( */
+    consume(p, TOKEN_IDENTIFIER, "expected first variable name in destructuring");
+    Token var1 = p->previous;
+    consume(p, TOKEN_COMMA, "expected ',' in destructuring pattern");
+    consume(p, TOKEN_IDENTIFIER, "expected second variable name in destructuring");
+    Token var2 = p->previous;
+    consume(p, TOKEN_RIGHT_PAREN, "expected ')' after destructuring pattern");
+    consume(p, TOKEN_IN, "expected 'in' after destructuring pattern");
+    ASTNode* iterable = expression(p);
+    consume(p, TOKEN_COLON, "expected ':' after loop iterable");
+    consume_newline(p);
+    ASTNode* body = parse_block(p);
+
+    ASTNode* node = make_node(p, NODE_LOOP_EACH);
+    node->loop_each.var = var1;
+    node->loop_each.var2 = var2;
+    node->loop_each.is_destructured = true;
+    node->loop_each.label = label;
+    node->loop_each.iterable = iterable;
+    node->loop_each.body = body;
+    return node;
+}
+
 static ASTNode* parse_loop(Parser* p) {
     /* TOKEN_LOOP already consumed */
+    Token loop_label = {0};
 
+    /* Unlabeled while loop: `loop while cond:` ("while" is an identifier) */
     if (check_identifier(p, "while")) {
-        advance(p); /* consume "while" identifier */
-        /* loop while cond: body */
+        advance(p);
         ASTNode* condition = expression(p);
         consume(p, TOKEN_COLON, "expected ':' after loop while condition");
         consume_newline(p);
@@ -1564,37 +1632,51 @@ static ASTNode* parse_loop(Parser* p) {
 
         ASTNode* node = make_node(p, NODE_LOOP_WHILE);
         node->loop_while.condition = condition;
+        node->loop_while.label = (Token){0};
         node->loop_while.body = body;
         return node;
     }
 
-    /* Check for destructured form: loop (k, v) in collection: */
+    /* Unlabeled destructured form: `loop (k, v) in collection:` */
     if (check(p, TOKEN_LEFT_PAREN)) {
-        advance(p); /* consume ( */
-        consume(p, TOKEN_IDENTIFIER, "expected first variable name in destructuring");
-        Token var1 = p->previous;
-        consume(p, TOKEN_COMMA, "expected ',' in destructuring pattern");
-        consume(p, TOKEN_IDENTIFIER, "expected second variable name in destructuring");
-        Token var2 = p->previous;
-        consume(p, TOKEN_RIGHT_PAREN, "expected ')' after destructuring pattern");
-        consume(p, TOKEN_IN, "expected 'in' after destructuring pattern");
-        ASTNode* iterable = expression(p);
-        consume(p, TOKEN_COLON, "expected ':' after loop iterable");
+        return parse_destructured_loop(p, (Token){0});
+    }
+
+    /* Remaining forms all begin with an identifier. It is either the loop
+     * variable (`loop i in ...`) or a label followed by the variable, by
+     * "while", or by a destructured pattern (`loop outer i in ...`). */
+    consume(p, TOKEN_IDENTIFIER, "expected loop variable name");
+    Token first = p->previous;
+
+    if (check(p, TOKEN_LEFT_PAREN)) {
+        return parse_destructured_loop(p, first);
+    }
+
+    if (check_identifier(p, "while")) {
+        /* Labeled while loop: `loop name while cond:` */
+        loop_label = first;
+        advance(p);
+        ASTNode* condition = expression(p);
+        consume(p, TOKEN_COLON, "expected ':' after loop while condition");
         consume_newline(p);
         ASTNode* body = parse_block(p);
 
-        ASTNode* node = make_node(p, NODE_LOOP_EACH);
-        node->loop_each.var = var1;
-        node->loop_each.var2 = var2;
-        node->loop_each.is_destructured = true;
-        node->loop_each.iterable = iterable;
-        node->loop_each.body = body;
+        ASTNode* node = make_node(p, NODE_LOOP_WHILE);
+        node->loop_while.condition = condition;
+        node->loop_while.label = loop_label;
+        node->loop_while.body = body;
         return node;
     }
 
-    /* loop i in start..end: body  OR  loop x in collection: body */
-    consume(p, TOKEN_IDENTIFIER, "expected loop variable name");
-    Token var = p->previous;
+    Token var;
+    if (check(p, TOKEN_IDENTIFIER)) {
+        /* Two identifiers: first was a label. */
+        loop_label = first;
+        advance(p);
+        var = p->previous;
+    } else {
+        var = first;
+    }
 
     consume(p, TOKEN_IN, "expected 'in' after loop variable");
 
@@ -1604,9 +1686,16 @@ static ASTNode* parse_loop(Parser* p) {
     /* Extract start and end from range binary node */
     if (range_expr != NULL && range_expr->type == NODE_BINARY &&
         range_expr->binary.op == TOKEN_DOT_DOT) {
-        /* Range loop: loop i in start..end: */
+        /* Range loop: loop i in start..end [step s]: */
         ASTNode* start = range_expr->binary.left;
         ASTNode* end = range_expr->binary.right;
+
+        /* Optional step clause: `step <int expr>` */
+        ASTNode* step_expr = NULL;
+        if (check_identifier(p, "step")) {
+            advance(p); /* consume "step" */
+            step_expr = expression(p);
+        }
 
         consume(p, TOKEN_COLON, "expected ':' after loop range");
         consume_newline(p);
@@ -1616,6 +1705,8 @@ static ASTNode* parse_loop(Parser* p) {
         node->loop_range.var = var;
         node->loop_range.start = start;
         node->loop_range.end = end;
+        node->loop_range.step = step_expr;
+        node->loop_range.label = loop_label;
         node->loop_range.body = body;
         return node;
     } else {
@@ -1628,6 +1719,7 @@ static ASTNode* parse_loop(Parser* p) {
         node->loop_each.var = var;
         node->loop_each.var2 = (Token){0};  /* No second variable */
         node->loop_each.is_destructured = false;
+        node->loop_each.label = loop_label;
         node->loop_each.iterable = range_expr;
         node->loop_each.body = body;
         return node;
@@ -1639,6 +1731,13 @@ static ASTNode* parse_loop(Parser* p) {
 static ASTNode* parse_break(Parser* p) {
     /* TOKEN_SIT already consumed */
     ASTNode* node = make_node(p, NODE_BREAK);
+    /* Optional loop label: `sit outer` */
+    if (check(p, TOKEN_IDENTIFIER)) {
+        advance(p);
+        node->jump_label.label = p->previous;
+    } else {
+        node->jump_label.label = (Token){0};
+    }
     consume_newline(p);
     return node;
 }
@@ -1646,6 +1745,13 @@ static ASTNode* parse_break(Parser* p) {
 static ASTNode* parse_continue(Parser* p) {
     /* TOKEN_STAY already consumed */
     ASTNode* node = make_node(p, NODE_CONTINUE);
+    /* Optional loop label: `stay outer` */
+    if (check(p, TOKEN_IDENTIFIER)) {
+        advance(p);
+        node->jump_label.label = p->previous;
+    } else {
+        node->jump_label.label = (Token){0};
+    }
     consume_newline(p);
     return node;
 }
@@ -1887,6 +1993,93 @@ static ASTNode* parse_trick(Parser* p) {
     return node;
 }
 
+/* --- Enum definition --- */
+
+static ASTNode* parse_enum_def(Parser* p) {
+    /* TOKEN_ENUM already consumed */
+    consume(p, TOKEN_IDENTIFIER, "expected enum name");
+    Token name = p->previous;
+    consume(p, TOKEN_COLON, "expected ':' after enum name");
+    consume_newline(p);
+
+    /* Expect an indented block of members */
+    consume(p, TOKEN_INDENT, "expected indented enum members");
+
+    DynArray member_names;
+    ARRAY_INIT(member_names, Token);
+    DynArray member_values;
+    ARRAY_INIT(member_values, int);
+    long long next_value = 0;
+
+    for (;;) {
+        while (match(p, TOKEN_NEWLINE)) {}
+        if (check(p, TOKEN_DEDENT) || check(p, TOKEN_EOF)) break;
+
+        consume(p, TOKEN_IDENTIFIER, "expected enum member name");
+        Token member = p->previous;
+
+        int value = 0;
+        if (next_value > INT_MAX) {
+            error_at(p, &member, "enum member value exceeds the supported int range");
+        } else {
+            value = (int)next_value;
+        }
+        if (match(p, TOKEN_EQUAL)) {
+            consume(p, TOKEN_INT_LITERAL, "enum member value must be an integer literal");
+            Token vtok = p->previous;
+            long long parsed = 0;
+            bool valid = true;
+            if (vtok.length > 1 && vtok.start[0] == '0' &&
+                (vtok.start[1] == 'x' || vtok.start[1] == 'X' ||
+                 vtok.start[1] == 'b' || vtok.start[1] == 'B')) {
+                error_at(p, &vtok, "enum member values must use decimal integer literals");
+                valid = false;
+            }
+            for (int i = 0; valid && i < vtok.length; i++) {
+                int digit = vtok.start[i] - '0';
+                if (parsed > (INT_MAX - digit) / 10LL) {
+                    error_at(p, &vtok, "enum member value exceeds the supported int range");
+                    valid = false;
+                    break;
+                }
+                parsed = parsed * 10 + digit;
+            }
+            if (valid) value = (int)parsed;
+        }
+        next_value = (long long)value + 1;
+
+        ARRAY_PUSH(member_names, Token, member);
+        ARRAY_PUSH(member_values, int, value);
+
+        if (!match(p, TOKEN_NEWLINE)) {
+            if (!check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
+                error_at_current(p, "expected newline after enum member");
+            }
+        }
+
+        if (member_names.count > 255) {
+            error_at(p, &member, "too many enum members (max 255)");
+        }
+    }
+    consume(p, TOKEN_DEDENT, "expected dedent after enum body");
+
+    ASTNode* node = make_node(p, NODE_ENUM_DEF);
+    node->enum_def.name = name;
+    node->enum_def.member_count = member_names.count;
+    if (member_names.count > 0) {
+        node->enum_def.member_names = arena_alloc(p->arena, sizeof(Token) * (size_t)member_names.count, 1);
+        memcpy(node->enum_def.member_names, member_names.data, sizeof(Token) * (size_t)member_names.count);
+        node->enum_def.member_values = arena_alloc(p->arena, sizeof(int) * (size_t)member_values.count, 1);
+        memcpy(node->enum_def.member_values, member_values.data, sizeof(int) * (size_t)member_values.count);
+    } else {
+        node->enum_def.member_names = NULL;
+        node->enum_def.member_values = NULL;
+    }
+    ARRAY_FREE(member_names);
+    ARRAY_FREE(member_values);
+    return node;
+}
+
 /* --- Breed definition --- */
 
 static ASTNode* parse_breed(Parser* p) {
@@ -1917,10 +2110,24 @@ static ASTNode* parse_breed(Parser* p) {
 
     while (!check(p, TOKEN_DEDENT) && !check(p, TOKEN_EOF)) {
         bool is_override = false;
+        bool is_static = false;
         if (match(p, TOKEN_OVERRIDE)) {
             is_override = true;
+            if (check_identifier(p, "static")) {
+                advance(p);
+                is_static = true;
+            }
             if (!check(p, TOKEN_TRICK)) {
-                error_at_current(p, "expected 'trick' after 'override'");
+                error_at_current(p, "expected 'trick' after 'override' or 'override static'");
+                if (p->panic_mode) synchronize(p);
+                skip_newlines(p);
+                continue;
+            }
+        } else if (check_identifier(p, "static")) {
+            advance(p); /* consume "static" */
+            is_static = true;
+            if (!check(p, TOKEN_TRICK)) {
+                error_at_current(p, "expected 'trick' after 'static'");
                 if (p->panic_mode) synchronize(p);
                 skip_newlines(p);
                 continue;
@@ -1931,6 +2138,7 @@ static ASTNode* parse_breed(Parser* p) {
             ASTNode* method = parse_trick(p);
             if (method != NULL) {
                 method->fn_def.is_override = is_override;
+                method->fn_def.is_static = is_static;
                 ARRAY_PUSH(members, ASTNode*, method);
             }
         } else if (check(p, TOKEN_IDENTIFIER)) {
@@ -2083,19 +2291,19 @@ static ASTNode* parse_dig(Parser* p) {
             ARRAY_PUSH(binding_names, Token, binding);
             ARRAY_PUSH(guards, ASTNode*, NULL);
 
-        } else if (check(p, TOKEN_GOOD) || check(p, TOKEN_BAD) ||
+        } else if (check(p, TOKEN_OK) || check(p, TOKEN_ERR) ||
                    check(p, TOKEN_SOMETHING)) {
-            /* Variant arm with a binding: bone good(n): / bad(m): / something(v): */
+            /* Variant arm with a binding: bone ok(n): / err(m): / something(v): */
             TokenType vt = p->current.type;
             advance(p); /* consume constructor keyword */
-            consume(p, TOKEN_LEFT_PAREN, "expected '(' after variant pattern, pup!");
-            consume(p, TOKEN_IDENTIFIER, "expected binding name in variant pattern, pup!");
+            consume(p, TOKEN_LEFT_PAREN, "expected '(' after variant pattern.");
+            consume(p, TOKEN_IDENTIFIER, "expected binding name in variant pattern.");
             Token binding = p->previous;
-            consume(p, TOKEN_RIGHT_PAREN, "expected ')' after variant binding, pup!");
+            consume(p, TOKEN_RIGHT_PAREN, "expected ')' after variant binding.");
             consume(p, TOKEN_COLON, "expected ':' after bone variant pattern");
 
-            BonePatternKind bk = (vt == TOKEN_GOOD)      ? BONE_RESULT_GOOD
-                               : (vt == TOKEN_BAD)       ? BONE_RESULT_BAD
+            BonePatternKind bk = (vt == TOKEN_OK)      ? BONE_RESULT_OK
+                               : (vt == TOKEN_ERR)       ? BONE_RESULT_ERR
                                :                           BONE_MAYBE_SOMETHING;
             ARRAY_PUSH(kinds, BonePatternKind, bk);
             ARRAY_PUSH(values, ASTNode**, NULL);
@@ -2137,6 +2345,44 @@ static ASTNode* parse_dig(Parser* p) {
             ARRAY_INIT(vals, ASTNode*);
 
             ASTNode* val = expression(p);
+            ARRAY_PUSH(vals, ASTNode*, val);
+
+            while (match(p, TOKEN_COMMA)) {
+                val = expression(p);
+                ARRAY_PUSH(vals, ASTNode*, val);
+            }
+
+            consume(p, TOKEN_COLON, "expected ':' after bone value pattern");
+
+            int count = vals.count;
+            ASTNode** val_array = arena_new(p->arena, ASTNode*, count);
+            for (int vi = 0; vi < count; vi++) {
+                val_array[vi] = ARRAY_GET(vals, ASTNode*, vi);
+            }
+            ARRAY_FREE(vals);
+
+            ARRAY_PUSH(kinds, BonePatternKind, BONE_VALUE);
+            ARRAY_PUSH(values, ASTNode**, val_array);
+            ARRAY_PUSH(value_counts, int, count);
+            ARRAY_PUSH(type_names, Token, zero_token);
+            ARRAY_PUSH(binding_names, Token, zero_token);
+            ARRAY_PUSH(guards, ASTNode*, NULL);
+
+        } else if (check(p, TOKEN_IDENTIFIER) && peek_is_dot(p)) {
+            /* Enum member value pattern: bone Color.red: (also comma lists) */
+            DynArray vals;
+            ARRAY_INIT(vals, ASTNode*);
+
+            advance(p); /* consume enum name identifier */
+            ASTNode* id_node = make_node(p, NODE_IDENTIFIER);
+            id_node->identifier.name = p->previous;
+            advance(p); /* consume '.' */
+            consume(p, TOKEN_IDENTIFIER, "expected enum member after '.'");
+            ASTNode* member_node = make_node(p, NODE_MEMBER);
+            member_node->member.object = id_node;
+            member_node->member.name = p->previous;
+
+            ASTNode* val = member_node;
             ARRAY_PUSH(vals, ASTNode*, val);
 
             while (match(p, TOKEN_COMMA)) {
@@ -2283,6 +2529,7 @@ static ASTNode* parse_declaration(Parser* p) {
     if (match(p, TOKEN_STAY))     return parse_continue(p);
     if (match(p, TOKEN_FETCH))    return parse_return(p);
     if (match(p, TOKEN_BREED))    return parse_breed(p);
+    if (match(p, TOKEN_ENUM))     return parse_enum_def(p);
     if (match(p, TOKEN_DIG))     return parse_dig(p);
     if (match(p, TOKEN_RETRIEVE)) return parse_retrieve(p);
 

@@ -1,0 +1,27 @@
+# Benchmark: array push/index + global variable access
+retrieve clock from "os"
+
+mut g_counter: int = 0
+
+fn main(): int:
+    let start: float = clock()
+    mut arr: [int] = []
+    loop i in 0..1000000:
+        arr.push(i % 101)
+    mut sum: int = 0
+    loop i in 0..arr.length():
+        sum += arr[i]
+    let mid: float = clock()
+    bark(f"array sum: {sum}")
+
+    # global reads/writes (each op is a hash lookup today)
+    let gstart: float = clock()
+    loop i in 0..20000000:
+        g_counter += 1
+    let gend: float = clock()
+    bark(f"global counter: {g_counter}")
+    bark(f"array+index seconds: {mid - start}")
+    bark(f"globals seconds: {gend - gstart}")
+    fetch 0
+
+main()

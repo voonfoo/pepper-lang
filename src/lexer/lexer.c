@@ -97,9 +97,63 @@ static bool is_binary_digit(char c) {
     return c == '0' || c == '1';
 }
 
+/* Skip a nestable block comment: #| ... |#.
+ * The '#' has been seen but NOT consumed; nesting is tracked so block
+ * comments can be commented out wholesale. Newlines inside the comment are
+ * consumed so line accounting stays correct.
+ * Returns false if the comment is never closed. */
+static bool skip_block_comment(Scanner* s, bool* had_newline) {
+    *had_newline = false;
+    advance(s); /* consume '#' */
+    if (!match(s, '|')) {
+        return true; /* not a block comment; caller handles line comment */
+    }
+    int depth = 1;
+    while (depth > 0 && !is_at_end(s)) {
+        char c = peek(s);
+        advance(s);
+        if (c == '\n') {
+            *had_newline = true;
+            s->line++;
+            s->column = 1;
+            s->line_start = s->current;
+            continue;
+        }
+        if (c != '|' && c != '#') continue;
+        /* Look for the two-character open/close sequences. */
+        if (is_at_end(s)) break;
+        char n = peek(s);
+        if (c == '#' && n == '|') {
+            advance(s);
+            depth++;
+        } else if (c == '|' && n == '#') {
+            advance(s);
+            depth--;
+        }
+    }
+    return depth == 0;
+}
+
+static int current_line_indent(Scanner* s, bool* had_tab) {
+    int indent = 0;
+    *had_tab = false;
+    for (const char* p = s->line_start; p < s->current; p++) {
+        if (*p == ' ') {
+            indent++;
+        } else if (*p == '\t') {
+            *had_tab = true;
+            indent++;
+        } else {
+            break;
+        }
+    }
+    return indent;
+}
+
 /* Skip horizontal whitespace (spaces, tabs) and comments.
- * Does NOT skip newlines. */
-static void skip_whitespace(Scanner* s) {
+ * Does NOT skip newlines. Returns false on an unterminated block comment. */
+static bool skip_whitespace(Lexer* lexer) {
+    Scanner* s = &lexer->scanner;
     for (;;) {
         char c = peek(s);
         switch (c) {
@@ -108,13 +162,25 @@ static void skip_whitespace(Scanner* s) {
                 advance(s);
                 break;
             case '#':
-                /* Skip to end of line (comment) */
-                while (!is_at_end(s) && peek(s) != '\n') {
-                    advance(s);
+                if (peek_next(s) == '|') {
+                    /* Block comment: #| ... |# (nestable) */
+                    bool had_newline;
+                    if (!skip_block_comment(s, &had_newline)) return false;
+                    if (had_newline && lexer->paren_depth == 0) {
+                        bool had_tab;
+                        lexer->pending_line_indent = current_line_indent(s, &had_tab);
+                        lexer->comment_newline_pending = true;
+                        return true;
+                    }
+                } else {
+                    /* Skip to end of line (comment) */
+                    while (!is_at_end(s) && peek(s) != '\n') {
+                        advance(s);
+                    }
                 }
                 break;
             default:
-                return;
+                return true;
         }
     }
 }
@@ -156,14 +222,7 @@ static TokenType identifier_type(Scanner* s) {
             if (word_len > 1) {
                 switch (s->start[1]) {
                     case 'a':
-                        /* Disambiguate 'bad' (3) from 'bark' (4). */
-                        if (word_len > 2) {
-                            switch (s->start[2]) {
-                                case 'd': return check_keyword(s, 1, 2, "ad", TOKEN_BAD);
-                                case 'r': return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
-                            }
-                        }
-                        break;
+                        return check_keyword(s, 1, 3, "ark", TOKEN_BARK);
                     case 'o':
                         if (word_len > 2) {
                             switch (s->start[2]) {
@@ -180,6 +239,14 @@ static TokenType identifier_type(Scanner* s) {
             if (word_len > 1) {
                 switch (s->start[1]) {
                     case 'l': return check_keyword(s, 1, 3, "lse", TOKEN_ELSE);
+                    case 'n':
+                        /* Disambiguate 'enum' (4) from other e-words. */
+                        if (word_len == 4) return check_keyword(s, 1, 3, "num", TOKEN_ENUM);
+                        break;
+                    case 'r':
+                        /* Disambiguate 'err' (3) from 'esniff'/'extends'. */
+                        if (word_len == 3) return check_keyword(s, 1, 2, "rr", TOKEN_ERR);
+                        break;
                     case 's': return check_keyword(s, 1, 5, "sniff", TOKEN_ESNIFF);
                     case 'x': return check_keyword(s, 1, 6, "xtends", TOKEN_EXTENDS);
                 }
@@ -196,7 +263,6 @@ static TokenType identifier_type(Scanner* s) {
                 }
             }
             break;
-        case 'g': return check_keyword(s, 1, 3, "ood", TOKEN_GOOD);
         case 'i':
             if (word_len > 1) {
                 switch (s->start[1]) {
@@ -232,6 +298,7 @@ static TokenType identifier_type(Scanner* s) {
         case 'o':
             if (word_len > 1) {
                 switch (s->start[1]) {
+                    case 'k': return check_keyword(s, 1, 1, "k", TOKEN_OK);
                     case 'r': return check_keyword(s, 1, 1, "r", TOKEN_OR);
                     case 'v': return check_keyword(s, 1, 7, "verride", TOKEN_OVERRIDE);
                 }
@@ -566,7 +633,16 @@ static Token scan_token(Lexer* lexer) {
     Scanner* s = &lexer->scanner;
 
 scan_restart:
-    skip_whitespace(s);
+    if (!skip_whitespace(lexer)) {
+        lexer->last_type = TOKEN_ERROR;
+        return error_token_at(
+            "unterminated block comment (missing '|#')", s->line, 1);
+    }
+    if (lexer->comment_newline_pending) {
+        lexer->comment_newline_pending = false;
+        s->start = s->current;
+        return make_indent_token(s, TOKEN_NEWLINE);
+    }
     s->start = s->current;
 
     if (is_at_end(s)) {
@@ -654,7 +730,11 @@ scan_restart:
         case ':': return make_token(s, TOKEN_COLON);
         case '+': return make_token(s, match(s, '=') ? TOKEN_PLUS_EQUAL : TOKEN_PLUS);
         case '-': return make_token(s, match(s, '=') ? TOKEN_MINUS_EQUAL : TOKEN_MINUS);
-        case '*': return make_token(s, match(s, '=') ? TOKEN_STAR_EQUAL : TOKEN_STAR);
+        case '*':
+            if (match(s, '*')) {
+                return make_token(s, match(s, '=') ? TOKEN_POW_EQUAL : TOKEN_POW);
+            }
+            return make_token(s, match(s, '=') ? TOKEN_STAR_EQUAL : TOKEN_STAR);
         case '/': return make_token(s, match(s, '=') ? TOKEN_SLASH_EQUAL : TOKEN_SLASH);
         case '%': return make_token(s, match(s, '=') ? TOKEN_PERCENT_EQUAL : TOKEN_PERCENT);
         case '&': return make_token(s, match(s, '=') ? TOKEN_AMP_EQUAL : TOKEN_AMP);
@@ -791,6 +871,8 @@ void init_lexer(Lexer* lexer, const char* source) {
     lexer->pending_dedents = 0;
     lexer->at_line_start = true;
     lexer->paren_depth = 0;
+    lexer->comment_newline_pending = false;
+    lexer->pending_line_indent = -1;
     lexer->eof_newline_emitted = false;
     lexer->last_type = TOKEN_EOF; /* sentinel: no token emitted yet */
 }
@@ -809,9 +891,20 @@ Token next_token(Lexer* lexer) {
     if (lexer->at_line_start && lexer->paren_depth == 0) {
         lexer->at_line_start = false;
 
-        /* Measure indentation (spaces). */
+        /* Measure indentation (spaces). A multiline block comment may have
+         * consumed the beginning of this physical line already. */
         bool had_tab = false;
-        int indent = measure_indentation(s, &had_tab);
+        int indent;
+        if (lexer->pending_line_indent >= 0) {
+            indent = lexer->pending_line_indent;
+            lexer->pending_line_indent = -1;
+            while (!is_at_end(s) && (peek(s) == ' ' || peek(s) == '\t')) {
+                if (peek(s) == '\t') had_tab = true;
+                advance(s);
+            }
+        } else {
+            indent = measure_indentation(s, &had_tab);
+        }
 
         if (had_tab) {
             /* Emit error for tab character, but continue scanning */
@@ -847,7 +940,7 @@ Token next_token(Lexer* lexer) {
         if (is_at_end(s)) {
             /* End of file at start of line -- treat as blank, fall through to EOF handling */
             /* Don't process indentation -- just let scan_token handle EOF */
-        } else if (peek(s) == '#') {
+        } else if (peek(s) == '#' && peek_next(s) != '|') {
             /* Comment-only line: skip to end of line, don't touch indent stack */
             while (!is_at_end(s) && peek(s) != '\n') {
                 advance(s);
@@ -861,6 +954,40 @@ Token next_token(Lexer* lexer) {
             lexer->at_line_start = true;
             return next_token(lexer);
         } else {
+            while (peek(s) == '#' && peek_next(s) == '|') {
+                bool had_newline;
+                if (!skip_block_comment(s, &had_newline)) {
+                    lexer->last_type = TOKEN_ERROR;
+                    return error_token_at(
+                        "unterminated block comment (missing '|#')",
+                        s->line, 1);
+                }
+                if (had_newline) {
+                    indent = current_line_indent(s, &had_tab);
+                }
+                while (!is_at_end(s) && (peek(s) == ' ' || peek(s) == '\t')) {
+                    if (peek(s) == '\t') had_tab = true;
+                    advance(s);
+                }
+                if (had_tab) {
+                    lexer->last_type = TOKEN_ERROR;
+                    return error_token_at(
+                        "tab character found, Pepper uses spaces", s->line, 1);
+                }
+                if (is_at_end(s) || peek(s) == '\n' ||
+                    (peek(s) == '#' && peek_next(s) != '|')) {
+                    while (!is_at_end(s) && peek(s) != '\n') advance(s);
+                    if (!is_at_end(s)) {
+                        advance(s);
+                        s->line++;
+                        s->column = 1;
+                        s->line_start = s->current;
+                    }
+                    lexer->at_line_start = true;
+                    return next_token(lexer);
+                }
+            }
+
             /* Real line -- process indentation */
             Token indent_tok = handle_indentation(lexer, indent);
             if (indent_tok.type == TOKEN_INDENT ||

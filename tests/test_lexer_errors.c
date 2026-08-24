@@ -105,6 +105,12 @@ void test_unterminated_string(void) {
     TEST_ASSERT_EQUAL_INT(TOKEN_ERROR, tok.type);
 }
 
+void test_unterminated_block_comment(void) {
+    Lexer l; init_lexer(&l, "bark #| outer\n#| nested |#\n");
+    expect_token(&l, TOKEN_BARK);
+    expect_error_containing(&l, "unterminated block comment");
+}
+
 /* ---------- Invalid escape in string ---------- */
 
 void test_invalid_escape_in_string(void) {
@@ -252,6 +258,7 @@ int main(void) {
     /* String errors */
     RUN_TEST(test_unterminated_string);
     RUN_TEST(test_invalid_escape_in_string);
+    RUN_TEST(test_unterminated_block_comment);
 
     /* Unknown character */
     RUN_TEST(test_unknown_character);
