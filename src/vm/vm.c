@@ -616,7 +616,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
         for (int i = arr->elements.count - 1; i > (int)idx; i--) {
             ARRAY_GET(arr->elements, Value, i) = ARRAY_GET(arr->elements, Value, i - 1);
         }
-        ARRAY_GET(arr->elements, Value, idx) = val;
+        ARRAY_GET(arr->elements, Value, (int)idx) = val;
         vm->stack_top -= arg_count + 1;
         push(vm, OBJ_VAL(arr));
         return INTERPRET_OK;
@@ -636,7 +636,7 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
                           (long long)idx, arr->elements.count);
             return INTERPRET_RUNTIME_ERROR;
         }
-        Value removed = ARRAY_GET(arr->elements, Value, idx);
+        Value removed = ARRAY_GET(arr->elements, Value, (int)idx);
         for (int64_t i = idx; i < arr->elements.count - 1; i++) {
             ARRAY_GET(arr->elements, Value, (int)i) = ARRAY_GET(arr->elements, Value, (int)i + 1);
         }
