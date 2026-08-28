@@ -28,7 +28,10 @@ static InterpretResult invoke_array_method(VM* vm, ObjString* method_name, uint8
 static InterpretResult invoke_dict_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_set_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult invoke_tuple_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+#define BYTES_MAX_LEN_V (256 * 1024 * 1024)
+
 static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint8_t arg_count);
+static InterpretResult invoke_bytes_method(VM* vm, ObjString* method_name, uint8_t arg_count);
 static InterpretResult run(VM* vm);
 static bool vm_is_stdlib_module(const char* name);
 static InterpretResult load_user_module(VM* vm, const char* importer_path,
@@ -1414,6 +1417,289 @@ static InterpretResult invoke_matrix_method(VM* vm, ObjString* method_name, uint
     return INTERPRET_RUNTIME_ERROR;
 }
 
+/* ---------- Bytes methods (self-hosting support) ----------
+ * All multi-byte accessors are little-endian. Index bounds are inclusive of
+ * the accessor width: get_u32(i) requires i + 4 <= length. */
+
+/* Validate [idx, idx+width) fits in the buffer. Emits a runtime error and
+ * returns false when out of bounds. */
+static bool bytes_bounds_ok(VM* vm, ObjBytes* bytes, int64_t idx,
+                            int width, const char* fn) {
+    if (idx < 0 || idx + width > bytes->length) {
+        runtime_error(vm, "%s() index %lld out of bounds for bytes length %d.",
+                      fn, (long long)idx, bytes->length);
+        return false;
+    }
+    return true;
+}
+
+static InterpretResult invoke_bytes_method(VM* vm, ObjString* method_name, uint8_t arg_count) {
+    Value receiver = peek(vm, arg_count);
+    ObjBytes* bytes = AS_BYTES(receiver);
+
+    /* length() -> int */
+    if (method_name->length == 6 && memcmp(method_name->chars, "length", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "length() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);  /* receiver */
+        if (!push(vm, INT_VAL(bytes->length))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* get(index) -> int (0..255) */
+    if (method_name->length == 3 && memcmp(method_name->chars, "get", 3) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "get() takes exactly 1 argument.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value idx_val = pop(vm);
+        pop(vm);
+        if (!IS_INT(idx_val)) {
+            runtime_error(vm, "get() index must be an int.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        if (!bytes_bounds_ok(vm, bytes, idx, 1, "get")) return INTERPRET_RUNTIME_ERROR;
+        if (!push(vm, INT_VAL(bytes->data[idx]))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* set(index, value 0..255) -> void */
+    if (method_name->length == 3 && memcmp(method_name->chars, "set", 3) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "set() takes exactly 2 arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value val = pop(vm);
+        Value idx_val = pop(vm);
+        pop(vm);
+        if (!IS_INT(idx_val) || !IS_INT(val)) {
+            runtime_error(vm, "set() arguments must be ints.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        int64_t v = AS_INT(val);
+        if (!bytes_bounds_ok(vm, bytes, idx, 1, "set")) return INTERPRET_RUNTIME_ERROR;
+        if (v < 0 || v > 255) {
+            runtime_error(vm, "set() byte value must be in range 0..255, got %lld.",
+                          (long long)v);
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        bytes->data[idx] = (uint8_t)v;
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */
+        return INTERPRET_OK;
+    }
+
+    /* slice(start, end) -> bytes (half-open) */
+    if (method_name->length == 5 && memcmp(method_name->chars, "slice", 5) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "slice() takes exactly 2 arguments (start, end).");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value end_val = pop(vm);
+        Value start_val = pop(vm);
+        pop(vm);
+        if (!IS_INT(start_val) || !IS_INT(end_val)) {
+            runtime_error(vm, "slice() arguments must be ints.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t start = AS_INT(start_val);
+        int64_t end = AS_INT(end_val);
+        if (start < 0) start = 0;
+        if (end > bytes->length) end = bytes->length;
+        if (start > end) start = end;
+        int new_len = (int)(end - start);
+        uint8_t* data = NULL;
+        if (new_len > 0) {
+            data = malloc((size_t)new_len);
+            if (data == NULL) {
+                runtime_error(vm, "Out of memory.");
+                return INTERPRET_RUNTIME_ERROR;
+            }
+            memcpy(data, bytes->data + start, (size_t)new_len);
+        }
+        ObjBytes* result = new_bytes_from_data(data, new_len);
+        if (result == NULL) {
+            free(data);
+            runtime_error(vm, "Could not allocate slice.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* concat(other: bytes) -> bytes */
+    if (method_name->length == 6 && memcmp(method_name->chars, "concat", 6) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "concat() takes exactly 1 argument.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value other_val = pop(vm);
+        pop(vm);
+        if (!IS_BYTES(other_val)) {
+            runtime_error(vm, "concat() argument must be bytes.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        ObjBytes* other = AS_BYTES(other_val);
+        int64_t total = (int64_t)bytes->length + other->length;
+        if (total > BYTES_MAX_LEN_V) {
+            runtime_error(vm, "concat() result is too large.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        uint8_t* data = malloc((size_t)total);
+        if (data == NULL) {
+            runtime_error(vm, "Out of memory.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (bytes->length > 0) memcpy(data, bytes->data, (size_t)bytes->length);
+        if (other->length > 0) memcpy(data + bytes->length, other->data, (size_t)other->length);
+        ObjBytes* result = new_bytes_from_data(data, (int)total);
+        if (result == NULL) {
+            free(data);
+            runtime_error(vm, "Could not allocate concat result.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        if (!push(vm, OBJ_VAL(result))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* to_array() -> [int] */
+    if (method_name->length == 8 && memcmp(method_name->chars, "to_array", 8) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "to_array() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);
+        ObjArray* arr = new_array(ELEM_INT);
+        if (arr == NULL) {
+            runtime_error(vm, "Out of memory.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        for (int i = 0; i < bytes->length; i++) {
+            Value v = INT_VAL(bytes->data[i]);
+            ARRAY_PUSH(arr->elements, Value, v);
+        }
+        if (!push(vm, OBJ_VAL(arr))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* to_str() -> str : decode the raw UTF-8 bytes back to a string */
+    if (method_name->length == 6 && memcmp(method_name->chars, "to_str", 6) == 0) {
+        if (arg_count != 0) {
+            runtime_error(vm, "to_str() takes no arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        pop(vm);
+        ObjString* s = copy_string((const char*)bytes->data, bytes->length);
+        if (!push(vm, OBJ_VAL(s))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+#define BYTES_INT_ACCESSOR(width, suffix, fn_name)                             \
+    if (method_name->length == (int)strlen(fn_name) &&                          \
+        memcmp(method_name->chars, fn_name, strlen(fn_name)) == 0) {            \
+        if (arg_count != 1) {                                                   \
+            runtime_error(vm, fn_name "() takes exactly 1 argument.");          \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        }                                                                       \
+        Value idx_val = pop(vm);                                                \
+        pop(vm);                                                                \
+        if (!IS_INT(idx_val)) {                                                 \
+            runtime_error(vm, fn_name "() index must be an int.");              \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        }                                                                       \
+        int64_t idx = AS_INT(idx_val);                                          \
+        if (!bytes_bounds_ok(vm, bytes, idx, width, fn_name))                   \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        uint64_t acc = 0;                                                       \
+        memcpy(&acc, bytes->data + idx, width);                                 \
+        if (!push(vm, INT_VAL((int64_t)acc))) return INTERPRET_RUNTIME_ERROR;   \
+        return INTERPRET_OK;                                                    \
+    }
+
+    BYTES_INT_ACCESSOR(2, u16, "get_u16")
+    BYTES_INT_ACCESSOR(4, u32, "get_u32")
+    BYTES_INT_ACCESSOR(8, u64, "get_u64")
+    BYTES_INT_ACCESSOR(8, i64, "get_i64")
+
+#define BYTES_SETTER(width, fn_name, expr)                                     \
+    if (method_name->length == (int)strlen(fn_name) &&                          \
+        memcmp(method_name->chars, fn_name, strlen(fn_name)) == 0) {            \
+        if (arg_count != 2) {                                                   \
+            runtime_error(vm, fn_name "() takes exactly 2 arguments.");         \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        }                                                                       \
+        Value val = pop(vm);                                                    \
+        Value idx_val = pop(vm);                                                \
+        pop(vm);                                                                \
+        if (!IS_INT(idx_val) || !IS_INT(val)) {                                 \
+            runtime_error(vm, fn_name "() arguments must be ints.");            \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        }                                                                       \
+        int64_t idx = AS_INT(idx_val);                                          \
+        if (!bytes_bounds_ok(vm, bytes, idx, width, fn_name))                   \
+            return INTERPRET_RUNTIME_ERROR;                                     \
+        uint64_t bits = (uint64_t)(expr);                                       \
+        memcpy(bytes->data + idx, &bits, width);                                \
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */                   \
+        return INTERPRET_OK;                                                    \
+    }
+
+    BYTES_SETTER(2, "set_u16", AS_INT(val))
+    BYTES_SETTER(4, "set_u32", AS_INT(val))
+    BYTES_SETTER(8, "set_u64", AS_INT(val))
+    BYTES_SETTER(8, "set_i64", AS_INT(val))
+
+    /* get_f64(index) -> float */
+    if (method_name->length == 7 && memcmp(method_name->chars, "get_f64", 7) == 0) {
+        if (arg_count != 1) {
+            runtime_error(vm, "get_f64() takes exactly 1 argument.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value idx_val = pop(vm);
+        pop(vm);
+        if (!IS_INT(idx_val)) {
+            runtime_error(vm, "get_f64() index must be an int.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        if (!bytes_bounds_ok(vm, bytes, idx, 8, "get_f64")) return INTERPRET_RUNTIME_ERROR;
+        double d;
+        memcpy(&d, bytes->data + idx, sizeof(d));
+        if (!push(vm, FLOAT_VAL(d))) return INTERPRET_RUNTIME_ERROR;
+        return INTERPRET_OK;
+    }
+
+    /* set_f64(index, value: float) -> void */
+    if (method_name->length == 7 && memcmp(method_name->chars, "set_f64", 7) == 0) {
+        if (arg_count != 2) {
+            runtime_error(vm, "set_f64() takes exactly 2 arguments.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        Value val = pop(vm);
+        Value idx_val = pop(vm);
+        pop(vm);
+        if (!IS_INT(idx_val) || !IS_FLOAT(val)) {
+            runtime_error(vm, "set_f64() requires an int index and float value.");
+            return INTERPRET_RUNTIME_ERROR;
+        }
+        int64_t idx = AS_INT(idx_val);
+        if (!bytes_bounds_ok(vm, bytes, idx, 8, "set_f64")) return INTERPRET_RUNTIME_ERROR;
+        double d = AS_FLOAT(val);
+        memcpy(bytes->data + idx, &d, sizeof(d));
+        push(vm, INT_VAL(0));  /* Void sentinel for OP_POP */
+        return INTERPRET_OK;
+    }
+
+    runtime_error(vm, "Bytes has no method '%.*s'. Available: length, get, set, slice, concat, to_array, "
+                      "get_u16, get_u32, get_u64, get_i64, set_u16, set_u32, set_u64, set_i64, "
+                      "get_f64, set_f64",
+                  method_name->length, method_name->chars);
+    return INTERPRET_RUNTIME_ERROR;
+}
+
 /* --- Upvalue management --- */
 
 /* Capture a local variable as an upvalue. Deduplicates: if an open upvalue
@@ -1592,6 +1878,9 @@ static void* dispatch_table[] = {
     [OP_GET_LOCAL]      = &&op_OP_GET_LOCAL,
     [OP_SET_LOCAL]      = &&op_OP_SET_LOCAL,
     [OP_GET_GLOBAL]     = &&op_OP_GET_GLOBAL,
+    [OP_GET_GLOBAL_LONG]     = &&op_OP_GET_GLOBAL_LONG,
+    [OP_SET_GLOBAL_LONG]     = &&op_OP_SET_GLOBAL_LONG,
+    [OP_DEFINE_GLOBAL_LONG]  = &&op_OP_DEFINE_GLOBAL_LONG,
     [OP_DEFINE_GLOBAL]  = &&op_OP_DEFINE_GLOBAL,
     [OP_SET_GLOBAL]     = &&op_OP_SET_GLOBAL,
     [OP_JUMP]           = &&op_OP_JUMP,
@@ -1601,6 +1890,7 @@ static void* dispatch_table[] = {
     [OP_CALL]           = &&op_OP_CALL,
     [OP_RETURN]         = &&op_OP_RETURN,
     [OP_BARK]           = &&op_OP_BARK,
+    [OP_ASSERT]         = &&op_OP_ASSERT,
     [OP_TO_STRING]      = &&op_OP_TO_STRING,
     [OP_INVOKE]         = &&op_OP_INVOKE,
     [OP_INVOKE_LONG]    = &&op_OP_INVOKE_LONG,
@@ -1610,6 +1900,7 @@ static void* dispatch_table[] = {
     [OP_DICT_NEW]       = &&op_OP_DICT_NEW,
     [OP_SET_NEW]        = &&op_OP_SET_NEW,
     [OP_CLOSURE]        = &&op_OP_CLOSURE,
+    [OP_CLOSURE_LONG]   = &&op_OP_CLOSURE_LONG,
     [OP_GET_UPVALUE]    = &&op_OP_GET_UPVALUE,
     [OP_SET_UPVALUE]    = &&op_OP_SET_UPVALUE,
     [OP_CLOSE_UPVALUE]  = &&op_OP_CLOSE_UPVALUE,
@@ -1617,6 +1908,7 @@ static void* dispatch_table[] = {
     [OP_GET_PROPERTY]   = &&op_OP_GET_PROPERTY,
     [OP_SET_PROPERTY]   = &&op_OP_SET_PROPERTY,
     [OP_METHOD]         = &&op_OP_METHOD,
+    [OP_METHOD_LONG]    = &&op_OP_METHOD_LONG,
     [OP_INHERIT]        = &&op_OP_INHERIT,
     [OP_SUPER_INVOKE]   = &&op_OP_SUPER_INVOKE,
     [OP_TYPE_CHECK]     = &&op_OP_TYPE_CHECK,
@@ -1636,6 +1928,7 @@ static void* dispatch_table[] = {
     [OP_RESULT_CHECK]   = &&op_OP_RESULT_CHECK,
     [OP_MAYBE_CHECK]    = &&op_OP_MAYBE_CHECK,
     [OP_UNWRAP_VARIANT] = &&op_OP_UNWRAP_VARIANT,
+    [OP_BYTES_NEW]      = &&op_OP_BYTES_NEW,
 };
 #define DISPATCH()  goto *dispatch_table[*frame->ip++]
 #define CASE(op)    op_##op
@@ -2117,6 +2410,20 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_GET_GLOBAL_LONG): {
+                uint16_t name_idx = READ_SHORT();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+                void* val = table_get(&vm->globals, name->chars, name->length);
+                if (val == NULL) {
+                    runtime_error(vm, "Undefined variable '%s'.", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                GlobalEntry* entry = (GlobalEntry*)val;
+                PUSH(entry->value);
+                DISPATCH();
+            }
+
             CASE(OP_DEFINE_GLOBAL): {
                 uint8_t name_idx = READ_BYTE();
                 uint8_t is_mutable = READ_BYTE();
@@ -2160,6 +2467,48 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_SET_GLOBAL_LONG): {
+                uint16_t name_idx = READ_SHORT();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+
+                void* existing = table_get(&vm->globals, name->chars, name->length);
+                if (existing == NULL) {
+                    runtime_error(vm, "Undefined variable '%s'.", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                GlobalEntry* entry = (GlobalEntry*)existing;
+                if (!entry->is_mutable) {
+                    runtime_error(vm, "Cannot assign to immutable variable '%s'.", name->chars);
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+
+                entry->value = PEEK(0);  /* leave value on stack */
+                DISPATCH();
+            }
+
+            CASE(OP_DEFINE_GLOBAL_LONG): {
+                uint16_t name_idx = READ_SHORT();
+                uint8_t is_mutable = READ_BYTE();
+                Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
+                ObjString* name = AS_STRING(name_val);
+                Value val = POP();
+
+                GlobalEntry* existing = (GlobalEntry*)table_get(&vm->globals, name->chars, name->length);
+                if (existing != NULL) {
+                    existing->value = val;
+                    existing->is_mutable = (is_mutable != 0);
+                    DISPATCH();
+                }
+
+                GlobalEntry* entry = (GlobalEntry*)malloc(sizeof(GlobalEntry));
+                entry->value = val;
+                entry->is_mutable = (is_mutable != 0);
+                table_set(&vm->globals, name->chars, name->length, entry);
+                DISPATCH();
+            }
+
             CASE(OP_POP): {
                 DROP();
                 DISPATCH();
@@ -2190,6 +2539,17 @@ static void* dispatch_table[] = {
                 Value val = POP();
                 value_print(val, stdout);
                 printf("\n");
+                DISPATCH();
+            }
+
+            CASE(OP_ASSERT): {
+                uint8_t assert_args = READ_BYTE();
+                Value cond = POP();
+                if (!IS_BOOL(cond) || !AS_BOOL(cond)) {
+                    runtime_error(vm, "Assertion failed.");
+                    return INTERPRET_RUNTIME_ERROR;
+                }
+                (void)assert_args;
                 DISPATCH();
             }
 
@@ -2501,6 +2861,11 @@ static void* dispatch_table[] = {
                         if (result != INTERPRET_OK) return result;
                         break;
                     }
+                    case OBJ_BYTES: {
+                        InterpretResult result = invoke_bytes_method(vm, method_name, arg_count);
+                        if (result != INTERPRET_OK) return result;
+                        break;
+                    }
                     default:
                         runtime_error(vm, "Type has no methods.");
                         return INTERPRET_RUNTIME_ERROR;
@@ -2658,8 +3023,16 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_METHOD_LONG): /* fall through - 16-bit name index variant */
             CASE(OP_METHOD): {
-                uint8_t name_idx = READ_BYTE();
+                int name_idx;
+                if (frame->ip[-1] == OP_METHOD_LONG) {
+                    uint8_t hi = READ_BYTE();
+                    uint8_t lo = READ_BYTE();
+                    name_idx = (hi << 8) | lo;
+                } else {
+                    name_idx = READ_BYTE();
+                }
                 Value name_val = ARRAY_GET(frame->chunk->constants, Value, name_idx);
                 ObjString* method_name = AS_STRING(name_val);
 
@@ -2864,8 +3237,16 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_CLOSURE_LONG): /* fall through - 16-bit fn index variant */
             CASE(OP_CLOSURE): {
-                uint8_t fn_idx = READ_BYTE();
+                int fn_idx;
+                if (frame->ip[-1] == OP_CLOSURE_LONG) {
+                    uint8_t hi = READ_BYTE();
+                    uint8_t lo = READ_BYTE();
+                    fn_idx = (hi << 8) | lo;
+                } else {
+                    fn_idx = READ_BYTE();
+                }
                 Value fn_val = ARRAY_GET(frame->chunk->constants, Value, fn_idx);
                 ObjFunction* fn = AS_FUNCTION(fn_val);
                 ObjClosure* closure = new_closure(fn);
@@ -3193,6 +3574,84 @@ static void* dispatch_table[] = {
                 DISPATCH();
             }
 
+            CASE(OP_BYTES_NEW): {
+                uint8_t mode = READ_BYTE();
+                if (mode == 0) {
+                    /* bytes(n): pop int count, push zero-filled buffer */
+                    Value n_val = POP();
+                    if (!IS_INT(n_val)) {
+                        runtime_error(vm, "bytes() argument must be an integer.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    int64_t n = AS_INT(n_val);
+                    if (n < 0 || n > BYTES_MAX_LEN_V) {
+                        runtime_error(vm, "bytes() size must be in range 0..%d, got %lld.",
+                                      BYTES_MAX_LEN_V, (long long)n);
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjBytes* b = new_bytes_zero((int)n);
+                    if (b == NULL) {
+                        runtime_error(vm, "Could not allocate bytes.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    PUSH(OBJ_VAL(b));
+                    DISPATCH();
+                }
+                if (mode == 1) {
+                    /* bytes.from_array(arr): pop [int], push copy as bytes */
+                    Value arr_val = POP();
+                    if (!IS_ARRAY(arr_val)) {
+                        runtime_error(vm, "bytes.from_array() argument must be an [int] array.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjArray* arr = AS_ARRAY(arr_val);
+                    ObjBytes* b = new_bytes_zero(arr->elements.count);
+                    if (b == NULL) {
+                        runtime_error(vm, "Could not allocate bytes.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    for (int i = 0; i < arr->elements.count; i++) {
+                        Value elem = ARRAY_GET(arr->elements, Value, i);
+                        if (!IS_INT(elem)) {
+                            obj_release((Obj*)b);
+                            runtime_error(vm, "bytes.from_array() array element %d is not an int.", i);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                        int64_t v = AS_INT(elem);
+                        if (v < 0 || v > 255) {
+                            obj_release((Obj*)b);
+                            runtime_error(vm, "bytes.from_array() element %d must be in range 0..255, got %lld.",
+                                          i, (long long)v);
+                            return INTERPRET_RUNTIME_ERROR;
+                        }
+                        b->data[i] = (uint8_t)v;
+                    }
+                    PUSH(OBJ_VAL(b));
+                    DISPATCH();
+                }
+                if (mode == 2) {
+                    /* bytes.from_str(s): pop str, push copy of its UTF-8 bytes */
+                    Value sv = POP();
+                    if (!IS_STRING(sv)) {
+                        runtime_error(vm, "bytes.from_str() argument must be a str.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    ObjString* s = AS_STRING(sv);
+                    ObjBytes* b = new_bytes_zero(s->length);
+                    if (b == NULL) {
+                        runtime_error(vm, "Could not allocate bytes.");
+                        return INTERPRET_RUNTIME_ERROR;
+                    }
+                    if (s->length > 0) {
+                        memcpy(b->data, s->chars, (size_t)s->length);
+                    }
+                    PUSH(OBJ_VAL(b));
+                    DISPATCH();
+                }
+                runtime_error(vm, "Unknown OP_BYTES_NEW mode %d.", mode);
+                return INTERPRET_RUNTIME_ERROR;
+            }
+
             CASE(OP_FOR_INT_INIT): {
                 uint8_t var_slot = READ_BYTE();
                 uint8_t end_slot = READ_BYTE();
@@ -3516,11 +3975,17 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
     }
 
     /* Try to find the file (with extension fallback) */
-    const char* actual_path = try_open_module_file(resolved);
-    if (actual_path == NULL) {
+    const char* actual_path_ptr = try_open_module_file(resolved);
+    if (actual_path_ptr == NULL) {
         runtime_error(vm, "Cannot find module file '%s'.", resolved);
         return INTERPRET_RUNTIME_ERROR;
     }
+
+    /* Copy immediately: try_open_module_file returns a pointer into a shared
+     * static buffer that NESTED module loads overwrite; using it directly
+     * would corrupt this load's cache key after a nested import runs. */
+    char actual_path[PATH_BUF_SIZE];
+    snprintf(actual_path, sizeof(actual_path), "%s", actual_path_ptr);
 
     /* Check for circular imports */
     for (int i = 0; i < vm->loading_stack_count; i++) {
@@ -3584,11 +4049,33 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         goto cleanup;
     }
 
-    /* Type check */
-    CheckResult cr = check(pr.program, source, &arena);
-    if (cr.had_error) {
-        runtime_error(vm, "Type error in module '%s'.", actual_path);
-        goto cleanup;
+    /* Type check -- resolve the module's own imports relative to its
+     * directory, like the driver does for top-level files. */
+    {
+        const char* last_sep = NULL;
+        for (const char* p = actual_path; *p != '\0'; p++) {
+            if (*p == '/' || *p == '\\') last_sep = p;
+        }
+        if (last_sep != NULL) {
+            size_t len = (size_t)(last_sep - actual_path);
+            char* dir = malloc(len + 1);
+            if (dir != NULL) {
+                memcpy(dir, actual_path, len);
+                dir[len] = '\0';
+                checker_set_module_dir(dir);
+                free(dir);
+            }
+        }
+        CheckResult cr = check(pr.program, source, &arena);
+        if (cr.had_error) {
+            for (int e = 0; e < cr.error_count; e++) {
+                fprintf(stderr, "  module check error: %s (line %d, col %d)\n",
+                        cr.errors[e].message, cr.errors[e].line, cr.errors[e].column);
+            }
+            runtime_error(vm, "Type error in module '%s'.", actual_path);
+            goto cleanup;
+        }
+        checker_set_module_dir(NULL);
     }
 
     /* Compile */
@@ -3620,6 +4107,9 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
         Table* exports = (Table*)malloc(sizeof(Table));
         table_init(exports);
 
+        /* The exports table is cached in vm->loaded_modules and outlives the
+         * module source buffer, so table keys are copied here (owned forever;
+         * a small, bounded leak per loaded module). */
         ASTNode* program = pr.program;
         int slot = 0;
         for (int i = 0; i < program->program.stmt_count; i++) {
@@ -3629,26 +4119,36 @@ static InterpretResult load_user_module(VM* vm, const char* importer_path,
             if (stmt->type == NODE_LET_DECL || stmt->type == NODE_MUT_DECL) {
                 Value* heap_val = (Value*)malloc(sizeof(Value));
                 *heap_val = mod_vm.stack[slot];
-                table_set(exports, stmt->var_decl.name.start,
-                          stmt->var_decl.name.length, heap_val);
+                /* Retain: the exports cache outlives the module VM, whose
+                 * vm_free would otherwise destroy these objects while the
+                 * importing VM still references them. */
+                value_retain(*heap_val);
+                char* key = malloc((size_t)stmt->var_decl.name.length + 1);
+                memcpy(key, stmt->var_decl.name.start, (size_t)stmt->var_decl.name.length);
+                key[stmt->var_decl.name.length] = '\0';
+                table_set(exports, key, stmt->var_decl.name.length, heap_val);
                 slot++;
             } else if (stmt->type == NODE_FN_DEF) {
                 Value* heap_val = (Value*)malloc(sizeof(Value));
                 *heap_val = mod_vm.stack[slot];
-                table_set(exports, stmt->fn_def.name.start,
-                          stmt->fn_def.name.length, heap_val);
+                value_retain(*heap_val);
+                char* key = malloc((size_t)stmt->fn_def.name.length + 1);
+                memcpy(key, stmt->fn_def.name.start, (size_t)stmt->fn_def.name.length);
+                key[stmt->fn_def.name.length] = '\0';
+                table_set(exports, key, stmt->fn_def.name.length, heap_val);
                 slot++;
             } else if (stmt->type == NODE_BREED_DEF) {
                 Value* heap_val = (Value*)malloc(sizeof(Value));
                 *heap_val = mod_vm.stack[slot];
-                table_set(exports, stmt->breed_def.name.start,
-                          stmt->breed_def.name.length, heap_val);
-                /* Breed uses 1 slot for class, plus 1 slot per method closure */
-                int method_count = 0;
-                for (int j = 0; j < stmt->breed_def.member_count; j++) {
-                    if (stmt->breed_def.members[j]->type == NODE_FN_DEF) method_count++;
-                }
-                slot += 1 + method_count;
+                value_retain(*heap_val);
+                char* key = malloc((size_t)stmt->breed_def.name.length + 1);
+                memcpy(key, stmt->breed_def.name.start, (size_t)stmt->breed_def.name.length);
+                key[stmt->breed_def.name.length] = '\0';
+                table_set(exports, key, stmt->breed_def.name.length, heap_val);
+                /* Only the class remains on the stack: OP_CLASS pushes it and
+                 * every OP_METHOD pops its closure when binding. Method bodies
+                 * live inside the class, so exactly ONE persistent slot. */
+                slot += 1;
             } else if (stmt->type == NODE_RETRIEVE) {
                 /* Imported names occupy slots */
                 slot += stmt->retrieve.name_count;
@@ -3824,3 +4324,5 @@ void define_native(VM* vm, const char* name, NativeFn function, int arity) {
     entry->is_mutable = false;  /* natives are always immutable */
     table_set(&vm->globals, name_str->chars, name_str->length, entry);
 }
+
+

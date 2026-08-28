@@ -1,0 +1,323 @@
+# Type model for the self-hosted checker (port of PepperType in
+# src/checker/checker.h). A single PT breed with a kind tag mirrors the C
+# struct-with-union exactly; unused payload fields stay blank per kind.
+# Kind ordinals MUST match the C enum order so dumps line up.
+
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+
+# ---- PepperTypeKind (ordinals = C) ----
+
+let TYPE_INT: int = 0
+let TYPE_FLOAT: int = 1
+let TYPE_BOOL: int = 2
+let TYPE_STR: int = 3
+let TYPE_VOID: int = 4
+let TYPE_ERROR: int = 5
+let TYPE_ARRAY: int = 6
+let TYPE_DICT: int = 7
+let TYPE_SET: int = 8
+let TYPE_TUPLE: int = 9
+let TYPE_MATRIX: int = 10
+let TYPE_BYTES: int = 11
+let TYPE_BREED: int = 12
+let TYPE_ENUM: int = 13
+let TYPE_FUNCTION: int = 14
+let TYPE_RESULT: int = 15
+let TYPE_MAYBE: int = 16
+
+breed PT:
+    kind: int
+    elem: PT                  # array / set / maybe element
+    key_t: PT                 # dict key
+    val_t: PT                 # dict value
+    tuple_elems: [PT]
+    name: str                 # breed / enum name ("" = none)
+    param_ts: [PT]            # fn params
+    ret_t: PT                 # fn return (blank = void)
+    ok_t: PT                  # result payload
+
+    static trick simple(kind: int): PT:
+        let t: PT = new_blank_breed(PT)
+        t.kind = kind
+        t.name = ""
+        fetch t
+
+    static trick blank(): PT:
+        let t: PT = new_blank_breed(PT)
+        t.kind = -1
+        t.name = ""
+        fetch t
+
+    trick is_blank(): bool:
+        fetch paw.kind == -1
+
+fn pt_int(): PT:
+    fetch PT.simple(TYPE_INT)
+
+fn pt_float(): PT:
+    fetch PT.simple(TYPE_FLOAT)
+
+fn pt_bool(): PT:
+    fetch PT.simple(TYPE_BOOL)
+
+fn pt_str(): PT:
+    fetch PT.simple(TYPE_STR)
+
+fn pt_void(): PT:
+    fetch PT.simple(TYPE_VOID)
+
+fn pt_error(): PT:
+    fetch PT.simple(TYPE_ERROR)
+
+fn pt_matrix(): PT:
+    fetch PT.simple(TYPE_MATRIX)
+
+fn pt_bytes(): PT:
+    fetch PT.simple(TYPE_BYTES)
+
+fn pt_array(elem: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_ARRAY
+    t.elem = elem
+    fetch t
+
+fn pt_dict(key_t: PT, val_t: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_DICT
+    t.key_t = key_t
+    t.val_t = val_t
+    fetch t
+
+fn pt_set(elem: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_SET
+    t.elem = elem
+    fetch t
+
+fn pt_tuple(elems: [PT]): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_TUPLE
+    t.tuple_elems = elems
+    fetch t
+
+fn pt_breed(name: str): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_BREED
+    t.name = name
+    fetch t
+
+fn pt_enum(name: str): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_ENUM
+    t.name = name
+    fetch t
+
+fn pt_fn(params: [PT], ret: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_FUNCTION
+    t.param_ts = params
+    t.ret_t = ret
+    fetch t
+
+fn pt_result(ok_t: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_RESULT
+    t.ok_t = ok_t
+    fetch t
+
+fn pt_maybe(elem: PT): PT:
+    let t: PT = PT.blank()
+    t.kind = TYPE_MAYBE
+    t.elem = elem
+    fetch t
+
+fn types_equal(a: PT, b: PT): bool:
+    sniff a.kind != b.kind:
+        fetch false
+    sniff a.kind == TYPE_ARRAY or a.kind == TYPE_SET or a.kind == TYPE_MAYBE:
+        sniff a.elem.is_blank():
+            fetch true
+        sniff b.elem.is_blank():
+            fetch false
+        fetch types_equal(a.elem, b.elem)
+    sniff a.kind == TYPE_DICT:
+        sniff a.key_t.is_blank() != b.key_t.is_blank():
+            fetch false
+        sniff not a.key_t.is_blank():
+            sniff not types_equal(a.key_t, b.key_t):
+                fetch false
+        sniff a.val_t.is_blank() != b.val_t.is_blank():
+            fetch false
+        sniff not a.val_t.is_blank():
+            sniff not types_equal(a.val_t, b.val_t):
+                fetch false
+        fetch true
+    sniff a.kind == TYPE_TUPLE:
+        sniff a.tuple_elems.length() != b.tuple_elems.length():
+            fetch false
+        loop i in 0..a.tuple_elems.length():
+            sniff not types_equal(a.tuple_elems[i], b.tuple_elems[i]):
+                fetch false
+        fetch true
+    sniff a.kind == TYPE_BREED or a.kind == TYPE_ENUM:
+        fetch a.name == b.name
+    sniff a.kind == TYPE_FUNCTION:
+        sniff a.param_ts.length() != b.param_ts.length():
+            fetch false
+        loop i in 0..a.param_ts.length():
+            sniff not types_equal(a.param_ts[i], b.param_ts[i]):
+                fetch false
+        sniff a.ret_t.is_blank() or b.ret_t.is_blank():
+            fetch true
+        fetch types_equal(a.ret_t, b.ret_t)
+    sniff a.kind == TYPE_RESULT:
+        sniff a.ok_t.is_blank() or b.ok_t.is_blank():
+            fetch true
+        fetch types_equal(a.ok_t, b.ok_t)
+    # Simple kinds: equality is the kind check above.
+    fetch true
+
+fn types_assignable(target: PT, source: PT): bool:
+    # Non-breed types: exact match required.
+    sniff target.kind != TYPE_BREED or source.kind != TYPE_BREED:
+        fetch types_equal(target, source)
+    sniff types_equal(target, source):
+        fetch true
+    # Walk source's parent chain via the checker's breed table is done by the
+    # caller (needs registry access); here: names must match.
+    fetch false
+
+fn type_name_into(buf: StrBuilder, t: PT):
+    sniff t.kind == TYPE_INT:
+        buf.push("int")
+    esniff t.kind == TYPE_FLOAT:
+        buf.push("float")
+    esniff t.kind == TYPE_BOOL:
+        buf.push("bool")
+    esniff t.kind == TYPE_STR:
+        buf.push("str")
+    esniff t.kind == TYPE_VOID:
+        buf.push("void")
+    esniff t.kind == TYPE_ERROR:
+        buf.push("<error>")
+    esniff t.kind == TYPE_MATRIX:
+        buf.push("matrix")
+    esniff t.kind == TYPE_BYTES:
+        buf.push("bytes")
+    esniff t.kind == TYPE_ARRAY:
+        buf.push("[")
+        sniff t.elem.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.elem)
+        buf.push("]")
+    esniff t.kind == TYPE_DICT:
+        buf.push("dict[")
+        sniff t.key_t.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.key_t)
+        buf.push(", ")
+        sniff t.val_t.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.val_t)
+        buf.push("]")
+    esniff t.kind == TYPE_SET:
+        buf.push("set[")
+        sniff t.elem.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.elem)
+        buf.push("]")
+    esniff t.kind == TYPE_TUPLE:
+        buf.push("(")
+        loop i in 0..t.tuple_elems.length():
+            sniff i > 0:
+                buf.push(", ")
+            type_name_into(buf, t.tuple_elems[i])
+        buf.push(")")
+    esniff t.kind == TYPE_BREED:
+        buf.push(t.name)
+    esniff t.kind == TYPE_ENUM:
+        # NOTE: nested enums print their NAME here (C's buffer path), but a
+        # TOP-LEVEL enum prints <enum> -- see the simple-kind branch of
+        # type_name() below, mirroring C exactly.
+        buf.push(t.name)
+    esniff t.kind == TYPE_FUNCTION:
+        buf.push("fn(")
+        loop i in 0..t.param_ts.length():
+            sniff i > 0:
+                buf.push(", ")
+            type_name_into(buf, t.param_ts[i])
+        buf.push(")")
+        sniff not t.ret_t.is_blank():
+            sniff t.ret_t.kind != TYPE_VOID:
+                buf.push(": ")
+                type_name_into(buf, t.ret_t)
+    esniff t.kind == TYPE_RESULT:
+        buf.push("result[")
+        sniff t.ok_t.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.ok_t)
+        buf.push("]")
+    esniff t.kind == TYPE_MAYBE:
+        buf.push("maybe[")
+        sniff t.elem.is_blank():
+            buf.push("?")
+        else:
+            type_name_into(buf, t.elem)
+        buf.push("]")
+    else:
+        buf.push("<unknown>")
+
+fn kind_name(kind: int): str:
+    sniff kind == TYPE_INT:
+        fetch "int"
+    esniff kind == TYPE_FLOAT:
+        fetch "float"
+    esniff kind == TYPE_BOOL:
+        fetch "bool"
+    esniff kind == TYPE_STR:
+        fetch "str"
+    esniff kind == TYPE_VOID:
+        fetch "void"
+    esniff kind == TYPE_ERROR:
+        fetch "<error>"
+    esniff kind == TYPE_ARRAY:
+        fetch "[?]"
+    esniff kind == TYPE_DICT:
+        fetch "dict"
+    esniff kind == TYPE_SET:
+        fetch "set"
+    esniff kind == TYPE_TUPLE:
+        fetch "(?)"
+    esniff kind == TYPE_MATRIX:
+        fetch "matrix"
+    esniff kind == TYPE_BYTES:
+        fetch "bytes"
+    esniff kind == TYPE_BREED:
+        fetch "<breed>"
+    esniff kind == TYPE_ENUM:
+        fetch "<enum>"
+    esniff kind == TYPE_FUNCTION:
+        fetch "fn(?)"
+    esniff kind == TYPE_RESULT:
+        fetch "result[?]"
+    esniff kind == TYPE_MAYBE:
+        fetch "maybe[?]"
+    fetch "<unknown>"
+
+fn type_name(t: PT): str:
+    # Mirrors C type_name_full: "simple" kinds (INCLUDING enums) print the
+    # generic kind name directly; compound kinds go through the buffer path
+    # where nested enums print their real name.
+    sniff t.kind != TYPE_ARRAY and t.kind != TYPE_DICT and t.kind != TYPE_SET and t.kind != TYPE_TUPLE and t.kind != TYPE_BREED and t.kind != TYPE_FUNCTION and t.kind != TYPE_RESULT and t.kind != TYPE_MAYBE:
+        fetch kind_name(t.kind)
+    let buf: StrBuilder = StrBuilder.init()
+    type_name_into(buf, t)
+    fetch buf.to_str()
+
+
+

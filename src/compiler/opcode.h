@@ -65,6 +65,7 @@ typedef enum {
 
     /* Built-in operations */
     OP_BARK,            /* Print top of stack to stdout */
+    OP_ASSERT,          /* Assert top of stack is true: [opcode][arg_count=1] */
 
     /* String conversion */
     OP_TO_STRING,       /* Convert top of stack to string representation */
@@ -86,6 +87,7 @@ typedef enum {
 
     /* Closures */
     OP_CLOSURE,         /* Create closure: [opcode][constant_idx] + N * [is_local][index] */
+    OP_CLOSURE_LONG,    /* Create closure: [opcode][hi][lo] + N * [is_local][index] */
     OP_GET_UPVALUE,     /* Get captured variable: [opcode][slot] */
     OP_SET_UPVALUE,     /* Set captured variable: [opcode][slot] */
     OP_CLOSE_UPVALUE,   /* Close topmost upvalue (heap-copy stack value), then pop */
@@ -95,6 +97,7 @@ typedef enum {
     OP_GET_PROPERTY,    /* Get instance field: [opcode][name_constant] */
     OP_SET_PROPERTY,    /* Set instance field: [opcode][name_constant] */
     OP_METHOD,          /* Bind method to class: [opcode][name_constant] */
+    OP_METHOD_LONG,     /* Bind method to class: [opcode][hi][lo] */
     OP_INHERIT,         /* Copy parent methods into child class: [opcode] -- stack: [child_class, parent_class(top)] */
     OP_SUPER_INVOKE,    /* Invoke lexical parent method: [opcode][name_constant][parent_constant][arg_count] */
 
@@ -122,6 +125,13 @@ typedef enum {
     OP_RESULT_CHECK,    /* [opcode][tag] -- pop result, push bool (tag 0: is ok; tag 1: is err). */
     OP_MAYBE_CHECK,     /* [opcode][tag] -- pop maybe, push bool (tag 0: is something; tag 1: is nothing). */
     OP_UNWRAP_VARIANT,  /* Pop variant, push its payload. */
+
+    /* Byte buffers (self-hosting support) */
+    OP_BYTES_NEW,       /* [opcode][mode] -- mode 0: pop int count, push zeroed bytes.
+                         * mode 1: pop [int] array, push bytes copy (values 0..255). */
+    OP_GET_GLOBAL_LONG,   /* 16-bit name index: [opcode][hi][lo] (appended: ordinals stable) */
+    OP_SET_GLOBAL_LONG,   /* 16-bit name index: [opcode][hi][lo] */
+    OP_DEFINE_GLOBAL_LONG,/* [opcode][hi][lo][is_mutable] */
 } OpCode;
 
 #endif /* PEPPER_OPCODE_H */

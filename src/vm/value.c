@@ -168,6 +168,16 @@ bool values_equal(Value a, Value b) {
                 return true;
             }
 
+            /* Content equality for byte buffers */
+            if (IS_BYTES(a)) {
+                if (!IS_BYTES(b)) return false;
+                ObjBytes* ba = AS_BYTES(a);
+                ObjBytes* bb = AS_BYTES(b);
+                if (ba->length != bb->length) return false;
+                if (ba->length == 0) return true;
+                return memcmp(ba->data, bb->data, (size_t)ba->length) == 0;
+            }
+
             /* Structural equality for result[T] / maybe[T] variants:
              * same discriminant flag and equal payloads. */
             if (IS_RESULT(a) || IS_MAYBE(a)) {
@@ -313,6 +323,10 @@ void value_to_string(Value value, StringBuffer* buf) {
                     string_buffer_append(buf, "]", 1);
                 }
                 string_buffer_append(buf, "]", 1);
+            } else if (OBJ_TYPE(value) == OBJ_BYTES) {
+                ObjBytes* bytes = AS_BYTES(value);
+                len = snprintf(tmp, sizeof(tmp), "<bytes %d>", bytes->length);
+                string_buffer_append(buf, tmp, len);
             } else if (OBJ_TYPE(value) == OBJ_ARRAY) {
                 ObjArray* arr = AS_ARRAY(value);
                 string_buffer_append(buf, "[", 1);
@@ -404,6 +418,10 @@ uint32_t value_hash(Value value) {
                 }
                 return hash;
             }
+            if (IS_BYTES(value)) {
+                ObjBytes* bytes = AS_BYTES(value);
+                return fnv1a_hash((const char*)bytes->data, (size_t)bytes->length);
+            }
             return 0;
     }
     return 0;
@@ -417,6 +435,7 @@ bool value_is_hashable(Value value) {
             return true;
         case VAL_OBJ:
             if (IS_STRING(value)) return true;
+            if (IS_BYTES(value)) return true;
             if (IS_TUPLE(value)) {
                 ObjTuple* tuple = AS_TUPLE(value);
                 for (int i = 0; i < tuple->count; i++) {

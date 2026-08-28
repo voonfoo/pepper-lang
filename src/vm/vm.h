@@ -8,8 +8,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define FRAMES_MAX 256
-#define STACK_MAX 16384
+/* Frame/stack limits. FRAMES_MAX must comfortably exceed the recursion depth
+ * of a self-hosted recursive-descent parser running on this VM (each Pepper
+ * call consumes one frame); 2048 handles ~1000-deep expression nesting with
+ * headroom. STACK_MAX scales with it (16 bytes per Value slot = 8 MB). */
+#define FRAMES_MAX 2048
+#define STACK_MAX 262144
 
 /* Global variable entry stored in vm->globals table.
  * Both native functions and user-defined globals use this wrapper

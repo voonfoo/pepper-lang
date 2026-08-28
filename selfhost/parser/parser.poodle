@@ -1,0 +1,1548 @@
+# Self-hosted parser: port of src/parser/parser.c (Pratt expression parser +
+# statement parsers). Builds the Node tree from selfhost/parser/ast.poodle.
+#
+# Behavior parity target: --dump-ast output identical to the C parser.
+
+retrieve Token, tk_name, TK_IDENT from "./../lexer/token.poodle"
+retrieve TK_INT, TK_FLOAT, TK_STRING, TK_RAWSTRING, TK_MULTISTRING, TK_FSTRING from "./../lexer/token.poodle"
+retrieve TK_TRUE, TK_FALSE, TK_BARK, TK_PAW, TK_SUPER, TK_FN, TK_LET, TK_MUT from "./../lexer/token.poodle"
+retrieve TK_PLUS, TK_MINUS, TK_STAR, TK_POW, TK_SLASH, TK_PERCENT from "./../lexer/token.poodle"
+retrieve TK_AMP, TK_PIPE, TK_CARET, TK_TILDE, TK_SHL, TK_SHR from "./../lexer/token.poodle"
+retrieve TK_DOTDOT, TK_LESS, TK_GREATER, TK_LESSEQ, TK_GREATEREQ from "./../lexer/token.poodle"
+retrieve TK_EQEQ, TK_BANGEQ, TK_AND, TK_OR, TK_NOT, TK_PARROW, TK_FATARROW from "./../lexer/token.poodle"
+retrieve TK_SNIFF, TK_ELSE, TK_SNAG, TK_OK, TK_ERR, TK_SOMETHING, TK_NOTHING from "./../lexer/token.poodle"
+retrieve TK_LPAREN, TK_RPAREN, TK_LBRACKET, TK_RBRACKET from "./../lexer/token.poodle"
+retrieve TK_LBRACE, TK_RBRACE, TK_COMMA, TK_COLON, TK_DOT, TK_EQ from "./../lexer/token.poodle"
+retrieve TK_SETT, TK_INTT, TK_FLOATT, TK_STRT, TK_BOOLT, TK_MATRIXT, TK_DICTT from "./../lexer/token.poodle"
+retrieve TK_INDENT, TK_DEDENT, TK_NEWLINE, TK_EOF, TK_ERROR from "./../lexer/token.poodle"
+retrieve TK_PLUSEQ, TK_MINUSEQ, TK_STAREQ, TK_SLASHEQ, TK_PERCENTEQ from "./../lexer/token.poodle"
+retrieve TK_AMPEQ, TK_PIPEEQ, TK_CARETEQ, TK_SHLEQ, TK_SHREQ, TK_POWEQ from "./../lexer/token.poodle"
+retrieve TK_ESNIFF, TK_LOOP, TK_SIT, TK_STAY, TK_FETCH, TK_BREED, TK_ENUM, TK_IN from "./../lexer/token.poodle"
+retrieve TK_DIG, TK_BONE, TK_RETRIEVE, TK_FROM, TK_EXTENDS, TK_OVERRIDE, TK_TRICK from "./../lexer/token.poodle"
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve ord_at from "str"
+retrieve tk_index from "./../lexer/token.poodle"
+
+retrieve Node, NODE_LITERAL, NODE_IDENTIFIER, NODE_UNARY, NODE_BINARY from "./ast.poodle"
+retrieve NODE_CALL, NODE_INDEX, NODE_MEMBER, NODE_GROUPING, NODE_FSTRING from "./ast.poodle"
+retrieve NODE_ARRAY_LITERAL, NODE_DICT_LITERAL, NODE_SET_LITERAL, NODE_TUPLE_LITERAL from "./ast.poodle"
+retrieve NODE_TUPLE_DESTRUCTURE, NODE_CONSTRUCTOR_EXPR, NODE_SNAG_EXPR, NODE_OR_ELSE from "./ast.poodle"
+retrieve NODE_TERNARY, NODE_EXPRESSION_STMT, NODE_LET_DECL, NODE_MUT_DECL, NODE_ASSIGN from "./ast.poodle"
+retrieve NODE_BLOCK, NODE_IF, NODE_DIG, NODE_LOOP_RANGE, NODE_LOOP_WHILE, NODE_LOOP_EACH from "./ast.poodle"
+retrieve NODE_BREAK, NODE_CONTINUE, NODE_RETURN, NODE_FN_DEF, NODE_BREED_DEF, NODE_ENUM_DEF from "./ast.poodle"
+retrieve NODE_PARAM, NODE_TYPE_ANNOTATION, NODE_PROGRAM, NODE_RETRIEVE from "./ast.poodle"
+retrieve BONE_VALUE, BONE_TYPE, BONE_BINDING, BONE_WILDCARD from "./ast.poodle"
+retrieve BONE_RESULT_OK, BONE_RESULT_ERR, BONE_MAYBE_SOMETHING, BONE_MAYBE_NOTHING from "./ast.poodle"
+
+let MAX_PARSE_DEPTH: int = 512
+
+let PREC_NONE: int = 0
+let PREC_OR: int = 1
+let PREC_PIPE: int = 2
+let PREC_AND: int = 3
+let PREC_EQUALITY: int = 4
+let PREC_COMPARISON: int = 5
+let PREC_BIT_OR: int = 6
+let PREC_BIT_XOR: int = 7
+let PREC_BIT_AND: int = 8
+let PREC_SHIFT: int = 9
+let PREC_RANGE: int = 10
+let PREC_TERM: int = 11
+let PREC_FACTOR: int = 12
+let PREC_UNARY: int = 13
+let PREC_POW: int = 14
+let PREC_CALL: int = 15
+let PREC_PRIMARY: int = 16
+
+fn rule_prefix(kind: int): int:
+    sniff kind == TK_INT or kind == TK_FLOAT or kind == TK_STRING or kind == TK_RAWSTRING or kind == TK_MULTISTRING or kind == TK_TRUE or kind == TK_FALSE:
+        fetch 1
+    esniff kind == TK_FSTRING:
+        fetch 8
+    esniff kind == TK_IDENT or kind == TK_BARK or kind == TK_PAW or kind == TK_SUPER:
+        fetch 2
+    esniff kind == TK_MINUS or kind == TK_NOT or kind == TK_TILDE:
+        fetch 3
+    esniff kind == TK_LPAREN:
+        fetch 4
+    esniff kind == TK_LBRACKET:
+        fetch 5
+    esniff kind == TK_LBRACE:
+        fetch 6
+    esniff kind == TK_SETT:
+        fetch 7
+    esniff kind == TK_OK or kind == TK_ERR or kind == TK_SOMETHING:
+        fetch 9
+    esniff kind == TK_NOTHING:
+        fetch 10
+    esniff kind == TK_FN:
+        fetch 11
+    fetch 0
+
+fn rule_infix(kind: int): int:
+    sniff kind == TK_PLUS or kind == TK_MINUS or kind == TK_STAR or kind == TK_SLASH or kind == TK_PERCENT or kind == TK_AMP or kind == TK_PIPE or kind == TK_CARET or kind == TK_SHL or kind == TK_SHR or kind == TK_DOTDOT or kind == TK_LESS or kind == TK_GREATER or kind == TK_LESSEQ or kind == TK_GREATEREQ or kind == TK_EQEQ or kind == TK_BANGEQ or kind == TK_AND:
+        fetch 1
+    esniff kind == TK_POW:
+        fetch 2
+    esniff kind == TK_LPAREN:
+        fetch 3
+    esniff kind == TK_LBRACKET:
+        fetch 4
+    esniff kind == TK_DOT:
+        fetch 5
+    esniff kind == TK_SNAG:
+        fetch 6
+    esniff kind == TK_OR:
+        fetch 7
+    esniff kind == TK_PARROW:
+        fetch 8
+    esniff kind == TK_SNIFF:
+        fetch 9
+    fetch 0
+
+fn rule_prec(kind: int): int:
+    sniff kind == TK_OR or kind == TK_SNIFF:
+        fetch PREC_OR
+    esniff kind == TK_PARROW:
+        fetch PREC_PIPE
+    esniff kind == TK_AND:
+        fetch PREC_AND
+    esniff kind == TK_EQEQ or kind == TK_BANGEQ:
+        fetch PREC_EQUALITY
+    esniff kind == TK_LESS or kind == TK_GREATER or kind == TK_LESSEQ or kind == TK_GREATEREQ:
+        fetch PREC_COMPARISON
+    esniff kind == TK_PIPE:
+        fetch PREC_BIT_OR
+    esniff kind == TK_CARET:
+        fetch PREC_BIT_XOR
+    esniff kind == TK_AMP:
+        fetch PREC_BIT_AND
+    esniff kind == TK_SHL or kind == TK_SHR:
+        fetch PREC_SHIFT
+    esniff kind == TK_DOTDOT:
+        fetch PREC_RANGE
+    esniff kind == TK_PLUS or kind == TK_MINUS:
+        fetch PREC_TERM
+    esniff kind == TK_STAR or kind == TK_SLASH or kind == TK_PERCENT:
+        fetch PREC_FACTOR
+    esniff kind == TK_POW:
+        fetch PREC_POW
+    esniff kind == TK_LPAREN or kind == TK_LBRACKET or kind == TK_DOT or kind == TK_SNAG:
+        fetch PREC_CALL
+    fetch PREC_NONE
+
+fn empty_nodes(): [Node]:
+    fetch []
+
+fn zero_token(): Token:
+    fetch Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+
+let TK_BARK_K: int = tk_index("bark")
+let TK_MATRIXT_K: int = tk_index("matrix")
+
+fn token_is_keyword_kind(kind: int): bool:
+    fetch kind >= TK_BARK_K and kind <= TK_MATRIXT_K
+
+breed Parser:
+    lexer: Lexer
+    current: Token
+    previous: Token
+    pushed: Token
+    has_pushed: bool
+    depth: int
+    panic_mode: bool
+    had_error: bool
+    error_count: int
+    errors: [(str, int, int)]
+
+    static trick init(lex: Lexer): Parser:
+        fetch Parser(
+            lexer: lex,
+            current: zero_token(),
+            previous: zero_token(),
+            pushed: zero_token(),
+            has_pushed: false,
+            depth: 0,
+            panic_mode: false,
+            had_error: false,
+            error_count: 0,
+            errors: []
+        )
+
+    trick error_at_token(t: Token, msg: str):
+        sniff paw.panic_mode:
+            fetch
+        paw.panic_mode = true
+        paw.had_error = true
+        paw.error_count = paw.error_count + 1
+        sniff paw.error_count > 10:
+            fetch
+        paw.errors.push((msg, t.line, t.col))
+
+    trick error_at_current(msg: str):
+        paw.error_at_token(paw.current, msg)
+
+    trick error_at_prev(msg: str):
+        paw.error_at_token(paw.previous, msg)
+
+    trick advance():
+        paw.previous = paw.current
+        sniff paw.has_pushed:
+            paw.current = paw.pushed
+            paw.has_pushed = false
+            fetch
+        loop while true:
+            paw.current = paw.lexer.next_tok()
+            sniff paw.current.kind != TK_ERROR:
+                fetch
+            paw.error_at_current(paw.current.lexeme_str())
+
+    trick peek_token(): Token:
+        sniff not paw.has_pushed:
+            loop while true:
+                paw.pushed = paw.lexer.next_tok()
+                sniff paw.pushed.kind != TK_ERROR:
+                    sit
+                paw.error_at_current(paw.pushed.lexeme_str())
+            paw.has_pushed = true
+        fetch paw.pushed
+
+    trick peek_is_dot(): bool:
+        fetch paw.peek_token().kind == TK_DOT
+
+    trick consume(kind: int, msg: str):
+        sniff paw.current.kind == kind:
+            paw.advance()
+            fetch
+        paw.error_at_current(msg)
+
+    trick check(kind: int): bool:
+        fetch paw.current.kind == kind
+
+    trick match(kind: int): bool:
+        sniff paw.check(kind):
+            paw.advance()
+            fetch true
+        fetch false
+
+    trick consume_newline():
+        sniff paw.check(TK_NEWLINE):
+            paw.advance()
+            fetch
+        sniff paw.check(TK_EOF) or paw.check(TK_DEDENT):
+            fetch
+        paw.error_at_current("expected newline after statement")
+
+    trick skip_newlines():
+        loop while paw.check(TK_NEWLINE):
+            paw.advance()
+
+    trick check_identifier(text: str): bool:
+        sniff paw.current.kind != TK_IDENT:
+            fetch false
+        fetch paw.current.lexeme_str() == text
+
+    trick make_node(kind: int): Node:
+        fetch Node.make(kind, paw.previous.line, paw.previous.col)
+
+    trick make_type_ann(): Node:
+        let t: Node = paw.make_node(NODE_TYPE_ANNOTATION)
+        let binner: Node = Node.blank()
+        t.type_inner = binner
+        let bret: Node = Node.blank()
+        t.type_fn_return = bret
+        let eparams: [Node] = []
+        t.type_fn_params = eparams
+        fetch t
+    trick parse_type_annotation(): Node:
+        paw.depth = paw.depth + 1
+        sniff paw.depth > MAX_PARSE_DEPTH:
+            paw.error_at_current("type annotation nests too deeply.")
+            paw.depth = paw.depth - 1
+            fetch Node.blank()
+        let t: Node = paw.parse_type_annotation_inner()
+        paw.depth = paw.depth - 1
+        fetch t
+
+    trick parse_type_annotation_inner(): Node:
+        sniff paw.check(TK_LPAREN):
+            paw.advance()
+            let paren: Token = paw.previous
+            let line: int = paren.line
+            let col: int = paren.col
+            let first_type: Node = paw.parse_type_annotation()
+            sniff not paw.match(TK_COMMA):
+                paw.error_at_current("expected ',' in tuple type annotation -- single types don't need parentheses")
+                fetch first_type
+            let elems: [Node] = [first_type]
+            sniff not paw.check(TK_RPAREN):
+                loop while true:
+                    elems.push(paw.parse_type_annotation())
+                    sniff not paw.match(TK_COMMA) or paw.check(TK_RPAREN):
+                        sit
+            paw.consume(TK_RPAREN, "expected ')' after tuple type")
+            let node: Node = paw.make_type_ann()
+            node.line = line
+            node.col = col
+            node.type_name = paren
+            node.type_fn_params = elems
+            fetch node
+        sniff paw.check(TK_DICTT):
+            paw.advance()
+            let dict_tok: Token = paw.previous
+            let line2: int = dict_tok.line
+            let col2: int = dict_tok.col
+            paw.consume(TK_LBRACKET, "expected '[' after 'dict'")
+            let key_type: Node = paw.parse_type_annotation()
+            paw.consume(TK_COMMA, "expected ',' between dict key and value types")
+            let val_type: Node = paw.parse_type_annotation()
+            paw.consume(TK_RBRACKET, "expected ']' after dict value type")
+            let node2: Node = paw.make_type_ann()
+            node2.line = line2
+            node2.col = col2
+            node2.type_name = dict_tok
+            node2.type_inner = key_type
+            node2.type_fn_params = [val_type]
+            fetch node2
+        sniff paw.check(TK_SETT):
+            paw.advance()
+            let set_tok: Token = paw.previous
+            let line3: int = set_tok.line
+            let col3: int = set_tok.col
+            paw.consume(TK_LBRACKET, "expected '[' after 'set'")
+            let elem_type: Node = paw.parse_type_annotation()
+            paw.consume(TK_RBRACKET, "expected ']' after set element type")
+            let node3: Node = paw.make_type_ann()
+            node3.line = line3
+            node3.col = col3
+            node3.type_name = set_tok
+            node3.type_inner = elem_type
+            fetch node3
+        sniff paw.check_identifier("result") or paw.check_identifier("maybe"):
+            paw.advance()
+            let kw: Token = paw.previous
+            let node4: Node = paw.make_type_ann()
+            node4.type_name = kw
+            let blank_inner4: Node = Node.blank()
+            node4.type_inner = blank_inner4
+            sniff paw.check(TK_LBRACKET):
+                paw.advance()
+                node4.type_inner = paw.parse_type_annotation()
+                paw.consume(TK_RBRACKET, "expected ']' after result/maybe inner type.")
+            fetch node4
+        sniff paw.check(TK_INTT) or paw.check(TK_FLOATT) or paw.check(TK_STRT) or paw.check(TK_BOOLT) or paw.check(TK_MATRIXT) or paw.check(TK_IDENT):
+            paw.advance()
+            let node5: Node = paw.make_type_ann()
+            node5.type_name = paw.previous
+            let blank_inner5: Node = Node.blank()
+            node5.type_inner = blank_inner5
+            fetch node5
+        sniff paw.check(TK_LBRACKET):
+            paw.advance()
+            let bracket: Token = paw.previous
+            let line6: int = bracket.line
+            let col6: int = bracket.col
+            let inner: Node = paw.parse_type_annotation()
+            paw.consume(TK_RBRACKET, "expected ']' after array type")
+            let node6: Node = paw.make_type_ann()
+            node6.line = line6
+            node6.col = col6
+            node6.type_name = bracket
+            node6.type_inner = inner
+            fetch node6
+        sniff paw.check(TK_FN):
+            paw.advance()
+            let fn_tok: Token = paw.previous
+            let line7: int = fn_tok.line
+            let col7: int = fn_tok.col
+            paw.consume(TK_LPAREN, "expected '(' after 'fn' in type annotation")
+            let params: [Node] = []
+            sniff not paw.check(TK_RPAREN):
+                loop while true:
+                    params.push(paw.parse_type_annotation())
+                    sniff not paw.match(TK_COMMA):
+                        sit
+            paw.consume(TK_RPAREN, "expected ')' after function type parameters")
+            mut ret_type: Node = Node.blank()
+            sniff paw.match(TK_COLON):
+                ret_type = paw.parse_type_annotation()
+            let node7: Node = paw.make_type_ann()
+            node7.line = line7
+            node7.col = col7
+            node7.type_name = fn_tok
+            let blank_inner7: Node = Node.blank()
+            node7.type_inner = blank_inner7
+            node7.type_fn_params = params
+            node7.type_fn_return = ret_type
+            fetch node7
+        paw.error_at_current("expected type name")
+        fetch Node.blank()
+
+    trick parse_literal(): Node:
+        let node: Node = paw.make_node(NODE_LITERAL)
+        node.literal_value = paw.previous
+        fetch node
+
+    trick parse_variable(): Node:
+        let node: Node = paw.make_node(NODE_IDENTIFIER)
+        node.ident_name = paw.previous
+        fetch node
+
+    trick parse_unary(): Node:
+        let op: int = paw.previous.kind
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let operand: Node = paw.parse_expression(PREC_UNARY)
+        let node: Node = Node.make(NODE_UNARY, line, col)
+        node.unary_op = op
+        node.unary_operand = operand
+        fetch node
+
+    trick parse_grouping(): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let expr: Node = paw.expression()
+        sniff paw.match(TK_COMMA):
+            let elems: [Node] = [expr]
+            sniff not paw.check(TK_RPAREN):
+                loop while true:
+                    elems.push(paw.expression())
+                    sniff not paw.match(TK_COMMA) or paw.check(TK_RPAREN):
+                        sit
+            paw.consume(TK_RPAREN, "expected ')' after tuple elements")
+            let node: Node = paw.make_node(NODE_TUPLE_LITERAL)
+            node.line = line
+            node.col = col
+            node.tuple_elements = elems
+            fetch node
+        paw.consume(TK_RPAREN, "expected ')' after expression")
+        let node2: Node = Node.make(NODE_GROUPING, line, col)
+        node2.group_expr = expr
+        fetch node2
+
+    trick parse_array_lit(): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let elems: [Node] = []
+        sniff not paw.check(TK_RBRACKET):
+            loop while true:
+                elems.push(paw.expression())
+                sniff not paw.match(TK_COMMA):
+                    sit
+        paw.consume(TK_RBRACKET, "expected ']' after array elements")
+        let node: Node = Node.make(NODE_ARRAY_LITERAL, line, col)
+        node.array_elements = elems
+        fetch node
+
+    trick parse_dict_or_set_lit(): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        sniff paw.match(TK_RBRACE):
+            let enode: Node = paw.make_node(NODE_DICT_LITERAL)
+            enode.line = line
+            enode.col = col
+            fetch enode
+        let first_expr: Node = paw.expression()
+        sniff paw.match(TK_COLON):
+            let first_value: Node = paw.expression()
+            let keys: [Node] = [first_expr]
+            let values: [Node] = [first_value]
+            loop while paw.match(TK_COMMA):
+                sniff paw.check(TK_RBRACE):
+                    sit
+                keys.push(paw.expression())
+                paw.consume(TK_COLON, "expected ':' after dict key")
+                values.push(paw.expression())
+            paw.consume(TK_RBRACE, "expected '}' after dict literal")
+            let dnode: Node = paw.make_node(NODE_DICT_LITERAL)
+            dnode.line = line
+            dnode.col = col
+            dnode.dict_keys = keys
+            dnode.dict_values = values
+            fetch dnode
+        let elems: [Node] = [first_expr]
+        loop while paw.match(TK_COMMA):
+            sniff paw.check(TK_RBRACE):
+                sit
+            elems.push(paw.expression())
+        paw.consume(TK_RBRACE, "expected '}' after set literal")
+        let snode: Node = paw.make_node(NODE_SET_LITERAL)
+        snode.line = line
+        snode.col = col
+        snode.set_elements = elems
+        fetch snode
+
+    trick parse_set_constructor(): Node:
+        let set_tok: Token = paw.previous
+        let line: int = set_tok.line
+        let col: int = set_tok.col
+        paw.consume(TK_LBRACKET, "expected '[' after 'set' in constructor")
+        let elem_type: Node = paw.parse_type_annotation()
+        paw.consume(TK_RBRACKET, "expected ']' after set type parameter")
+        paw.consume(TK_LPAREN, "expected '(' after 'set[T]'")
+        paw.consume(TK_RPAREN, "expected ')' after 'set[T]('")
+        let type_ann: Node = paw.make_node(NODE_TYPE_ANNOTATION)
+        type_ann.line = line
+        type_ann.col = col
+        type_ann.type_name = set_tok
+        type_ann.type_inner = elem_type
+        let node: Node = paw.make_node(NODE_SET_LITERAL)
+        node.line = line
+        node.col = col
+        fetch node
+
+    trick parse_fstring(): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let fstr_token: Token = paw.previous
+        let lexeme: bytes = fstr_token.lexeme
+        let content: bytes = lexeme.slice(2, lexeme.length() - 1)
+        let content_len: int = content.length()
+        let parts: [Node] = []
+        mut i: int = 0
+        loop while i < content_len:
+            sniff content.get(i) == 123:
+                sniff i + 1 < content_len and content.get(i + 1) == 123:
+                    let lit: Node = Node.make(NODE_LITERAL, line, col)
+                    lit.literal_value = Token(kind: TK_STRING, lexeme: content.slice(i, i + 1), line: line, col: col)
+                    parts.push(lit)
+                    i = i + 2
+                    stay
+                mut brace_depth: int = 1
+                let start: int = i + 1
+                mut end: int = start
+                loop while end < content_len and brace_depth > 0:
+                    sniff content.get(end) == 123:
+                        brace_depth = brace_depth + 1
+                    esniff content.get(end) == 125:
+                        brace_depth = brace_depth - 1
+                    sniff brace_depth > 0:
+                        end = end + 1
+                let expr_len: int = end - start
+                sniff expr_len <= 0:
+                    paw.error_at_token(fstr_token, "empty f-string interpolation '{}' has no expression.")
+                else:
+                    let expr_src: bytes = content.slice(start, end)
+                    let sub_lex: Lexer = Lexer.init(expr_src)
+                    let sub: Parser = Parser.init(sub_lex)
+                    sub.advance()
+                    let expr_node: Node = sub.expression()
+                    loop while sub.current.kind == TK_NEWLINE or sub.current.kind == TK_DEDENT:
+                        sub.advance()
+                    sniff sub.had_error or expr_node.is_blank():
+                        paw.error_at_token(fstr_token, "invalid expression inside f-string interpolation.")
+                    esniff sub.current.kind != TK_EOF:
+                        paw.error_at_token(fstr_token, "unexpected extra tokens inside f-string interpolation.")
+                    else:
+                        parts.push(expr_node)
+                i = end + 1
+                stay
+            let seg_start: int = i
+            loop while i < content_len and content.get(i) != 123:
+                sniff content.get(i) == 125 and i + 1 < content_len and content.get(i + 1) == 125:
+                    i = i + 2
+                    stay
+                i = i + 1
+            let raw_len: int = i - seg_start
+            sniff raw_len > 0:
+                mut seg_bytes: bytes = bytes(0)
+                mut k: int = seg_start
+                loop while k < i:
+                    sniff content.get(k) == 125 and k + 1 < i and content.get(k + 1) == 125:
+                        seg_bytes = seg_bytes.concat(content.slice(k, k + 1))
+                        k = k + 2
+                    else:
+                        seg_bytes = seg_bytes.concat(content.slice(k, k + 1))
+                        k = k + 1
+                let lit2: Node = Node.make(NODE_LITERAL, line, col)
+                lit2.literal_value = Token(kind: TK_STRING, lexeme: seg_bytes, line: line, col: col)
+                parts.push(lit2)
+        let node: Node = paw.make_node(NODE_FSTRING)
+        node.line = line
+        node.col = col
+        node.fstring_parts = parts
+        fetch node
+
+    trick parse_binary(left: Node): Node:
+        let op: int = paw.previous.kind
+        let right: Node = paw.parse_expression(rule_prec(op) + 1)
+        let node: Node = paw.make_node(NODE_BINARY)
+        node.binary_op = op
+        node.binary_left = left
+        node.binary_right = right
+        fetch node
+
+    trick parse_pow_infix(left: Node): Node:
+        let right: Node = paw.parse_expression(PREC_POW)
+        let node: Node = paw.make_node(NODE_BINARY)
+        node.binary_op = TK_POW
+        node.binary_left = left
+        node.binary_right = right
+        fetch node
+
+    trick parse_or_infix(left: Node): Node:
+        sniff paw.current.kind == TK_ELSE:
+            paw.advance()
+            let node: Node = paw.make_node(NODE_OR_ELSE)
+            let default_expr: Node = paw.parse_expression(PREC_OR + 1)
+            node.or_else_maybe = left
+            node.or_else_default = default_expr
+            fetch node
+        let right: Node = paw.parse_expression(PREC_OR + 1)
+        let node2: Node = paw.make_node(NODE_BINARY)
+        node2.binary_op = TK_OR
+        node2.binary_left = left
+        node2.binary_right = right
+        fetch node2
+
+    trick parse_constructor_expr(): Node:
+        let variant: int = paw.previous.kind
+        let node: Node = paw.make_node(NODE_CONSTRUCTOR_EXPR)
+        paw.consume(TK_LPAREN, "expected '(' after constructor.")
+        let payload: Node = paw.expression()
+        paw.consume(TK_RPAREN, "expected ')' after constructor argument.")
+        node.ctor_variant = variant
+        node.ctor_payload = payload
+        fetch node
+
+    trick parse_nothing_literal(): Node:
+        let node: Node = paw.make_node(NODE_CONSTRUCTOR_EXPR)
+        node.ctor_variant = TK_NOTHING
+        node.ctor_payload = Node.blank()
+        fetch node
+
+    trick parse_snag_postfix(left: Node): Node:
+        let node: Node = paw.make_node(NODE_SNAG_EXPR)
+        node.snag_operand = left
+        fetch node
+
+    trick parse_pipe_thread(target: Node, value: Node): Node:
+        sniff target.is_blank():
+            fetch Node.blank()
+        sniff target.kind == NODE_SNAG_EXPR:
+            target.snag_operand = paw.parse_pipe_thread(target.snag_operand, value)
+            sniff target.snag_operand.is_blank():
+                fetch Node.blank()
+            fetch target
+        sniff target.kind == NODE_CALL:
+            let old: int = target.call_args.length()
+            let new_args: [Node] = [value]
+            loop i2 in 0..old:
+                new_args.push(target.call_args[i2])
+            target.call_args = new_args
+            fetch target
+        sniff target.kind == NODE_IDENTIFIER or target.kind == NODE_MEMBER:
+            let call_node: Node = Node.make(NODE_CALL, target.line, target.col)
+            call_node.call_callee = target
+            call_node.call_args = [value]
+            fetch call_node
+        paw.error_at_prev("the right side of '|>' must be a function call or a name.")
+        fetch Node.blank()
+
+    trick parse_pipe_infix(left: Node): Node:
+        let rhs: Node = paw.parse_expression(PREC_CALL)
+        sniff rhs.is_blank():
+            fetch left
+        let threaded: Node = paw.parse_pipe_thread(rhs, left)
+        sniff threaded.is_blank():
+            fetch left
+        fetch threaded
+
+    trick parse_call(left: Node): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let args: [Node] = []
+        mut has_named: bool = false
+        let names: [Token] = []
+        sniff not paw.check(TK_RPAREN):
+            loop while true:
+                sniff paw.check(TK_IDENT) or paw.check(TK_PAW):
+                    paw.advance()
+                    let name_tok: Token = paw.previous
+                    sniff paw.check(TK_COLON):
+                        paw.advance()
+                        has_named = true
+                        names.push(name_tok)
+                        args.push(paw.expression())
+                        sniff not paw.match(TK_COMMA):
+                            sit
+                        stay
+                    mut id_node: Node = paw.make_node(NODE_IDENTIFIER)
+                    id_node.ident_name = name_tok
+                    loop while PREC_OR <= rule_prec(paw.current.kind):
+                        paw.advance()
+                        let infix_id: int = rule_infix(paw.previous.kind)
+                        sniff infix_id == 1:
+                            id_node = paw.parse_binary(id_node)
+                        esniff infix_id == 2:
+                            id_node = paw.parse_pow_infix(id_node)
+                        esniff infix_id == 3:
+                            id_node = paw.parse_call(id_node)
+                        esniff infix_id == 4:
+                            id_node = paw.parse_index_expr(id_node)
+                        esniff infix_id == 5:
+                            id_node = paw.parse_member(id_node)
+                        esniff infix_id == 6:
+                            id_node = paw.parse_snag_postfix(id_node)
+                        esniff infix_id == 7:
+                            id_node = paw.parse_or_infix(id_node)
+                        esniff infix_id == 8:
+                            id_node = paw.parse_pipe_infix(id_node)
+                        esniff infix_id == 9:
+                            id_node = paw.parse_ternary_infix(id_node)
+                    names.push(zero_token())
+                    args.push(id_node)
+                    sniff not paw.match(TK_COMMA):
+                        sit
+                    stay
+                names.push(zero_token())
+                args.push(paw.expression())
+                sniff not paw.match(TK_COMMA):
+                    sit
+        paw.consume(TK_RPAREN, "expected ')' after arguments")
+        let node: Node = Node.make(NODE_CALL, line, col)
+        node.call_callee = left
+        node.call_args = args
+        node.call_arg_names = names
+        fetch node
+
+    trick parse_index_expr(left: Node): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        let idx: Node = paw.expression()
+        paw.consume(TK_RBRACKET, "expected ']' after index")
+        let node: Node = Node.make(NODE_INDEX, line, col)
+        node.index_object = left
+        node.index_index = idx
+        fetch node
+
+    trick parse_member(left: Node): Node:
+        sniff paw.current.kind == TK_IDENT or token_is_keyword_kind(paw.current.kind):
+            paw.advance()
+        else:
+            paw.error_at_current("expected field name after '.'")
+        let node: Node = paw.make_node(NODE_MEMBER)
+        node.member_object = left
+        node.member_name = paw.previous
+        fetch node
+
+    trick parse_lambda_expr(): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        paw.consume(TK_LPAREN, "expected '(' after 'fn' in a lambda.")
+        let params: [Node] = []
+        sniff not paw.check(TK_RPAREN):
+            loop while true:
+                paw.consume(TK_IDENT, "expected a parameter name in the lambda.")
+                let pname: Token = paw.previous
+                paw.consume(TK_COLON, "expected ':' and a type after the parameter name.")
+                let ptype: Node = paw.parse_type_annotation()
+                let param: Node = paw.make_node(NODE_PARAM)
+                param.param_name = pname
+                param.param_type_ann = ptype
+                params.push(param)
+                sniff not paw.match(TK_COMMA):
+                    sit
+        paw.consume(TK_RPAREN, "expected ')' after lambda parameters.")
+        paw.consume(TK_COLON, "expected ':' and a return type in the lambda.")
+        mut ret_type: Node = paw.parse_type_annotation()
+        paw.consume(TK_FATARROW, "expected '=>' before the lambda body.")
+        let body_expr: Node = paw.expression()
+        let ret_stmt: Node = Node.make(NODE_RETURN, line, col)
+        ret_stmt.return_value = body_expr
+        let body: Node = Node.make(NODE_BLOCK, line, col)
+        body.block_stmts = [ret_stmt]
+        let node: Node = Node.make(NODE_FN_DEF, line, col)
+        node.fn_name = zero_token()
+        node.fn_params = params
+        node.fn_return_type = ret_type
+        node.fn_body = body
+        fetch node
+
+    trick parse_ternary_infix(left: Node): Node:
+        let node: Node = paw.make_node(NODE_TERNARY)
+        let cond: Node = paw.parse_expression(PREC_OR)
+        paw.consume(TK_ELSE, "expected 'else' in a conditional expression (a sniff cond else b).")
+        let else_expr: Node = paw.parse_expression(PREC_OR)
+        node.ternary_then = left
+        node.ternary_cond = cond
+        node.ternary_else = else_expr
+        fetch node
+
+    trick parse_expression(min_prec: int): Node:
+        paw.depth = paw.depth + 1
+        sniff paw.depth > MAX_PARSE_DEPTH:
+            paw.error_at_current("expression nests too deeply.")
+            paw.depth = paw.depth - 1
+            fetch Node.blank()
+        paw.advance()
+        let prefix_id: int = rule_prefix(paw.previous.kind)
+        sniff prefix_id == 0:
+            paw.error_at_prev("expected expression")
+            paw.depth = paw.depth - 1
+            fetch Node.blank()
+        mut left: Node = paw.run_prefix(prefix_id)
+        loop while min_prec <= rule_prec(paw.current.kind):
+            paw.advance()
+            let infix_id: int = rule_infix(paw.previous.kind)
+            sniff infix_id == 1:
+                left = paw.parse_binary(left)
+            esniff infix_id == 2:
+                left = paw.parse_pow_infix(left)
+            esniff infix_id == 3:
+                left = paw.parse_call(left)
+            esniff infix_id == 4:
+                left = paw.parse_index_expr(left)
+            esniff infix_id == 5:
+                left = paw.parse_member(left)
+            esniff infix_id == 6:
+                left = paw.parse_snag_postfix(left)
+            esniff infix_id == 7:
+                left = paw.parse_or_infix(left)
+            esniff infix_id == 8:
+                left = paw.parse_pipe_infix(left)
+            esniff infix_id == 9:
+                left = paw.parse_ternary_infix(left)
+        paw.depth = paw.depth - 1
+        fetch left
+
+    trick run_prefix(prefix_id: int): Node:
+        sniff prefix_id == 1:
+            fetch paw.parse_literal()
+        esniff prefix_id == 2:
+            fetch paw.parse_variable()
+        esniff prefix_id == 3:
+            fetch paw.parse_unary()
+        esniff prefix_id == 4:
+            fetch paw.parse_grouping()
+        esniff prefix_id == 5:
+            fetch paw.parse_array_lit()
+        esniff prefix_id == 6:
+            fetch paw.parse_dict_or_set_lit()
+        esniff prefix_id == 7:
+            fetch paw.parse_set_constructor()
+        esniff prefix_id == 8:
+            fetch paw.parse_fstring()
+        esniff prefix_id == 9:
+            fetch paw.parse_constructor_expr()
+        esniff prefix_id == 10:
+            fetch paw.parse_nothing_literal()
+        esniff prefix_id == 11:
+            fetch paw.parse_lambda_expr()
+        fetch Node.blank()
+
+    trick expression(): Node:
+        fetch paw.parse_expression(PREC_OR)
+
+    trick synchronize():
+        paw.panic_mode = false
+        loop while paw.current.kind != TK_EOF:
+            sniff paw.previous.kind == TK_NEWLINE:
+                fetch
+            sniff paw.previous.kind == TK_DEDENT:
+                fetch
+            sniff paw.current.kind == TK_FN or paw.current.kind == TK_LET or paw.current.kind == TK_MUT or paw.current.kind == TK_SNIFF or paw.current.kind == TK_LOOP or paw.current.kind == TK_FETCH or paw.current.kind == TK_BARK or paw.current.kind == TK_BREED or paw.current.kind == TK_ENUM or paw.current.kind == TK_DIG or paw.current.kind == TK_SIT or paw.current.kind == TK_STAY:
+                fetch
+            paw.advance()
+
+    trick parse_let_or_mut(is_mutable: bool): Node:
+        let line: int = paw.previous.line
+        let col: int = paw.previous.col
+        sniff paw.check(TK_LPAREN):
+            paw.advance()
+            let names: [Token] = []
+            paw.consume(TK_IDENT, "expected variable name in destructuring pattern")
+            names.push(paw.previous)
+            loop while paw.match(TK_COMMA):
+                sniff paw.check(TK_RPAREN):
+                    sit
+                paw.consume(TK_IDENT, "expected variable name in destructuring pattern")
+                names.push(paw.previous)
+            paw.consume(TK_RPAREN, "expected ')' after destructuring pattern")
+            mut type_ann: Node = Node.blank()
+            sniff paw.match(TK_COLON):
+                type_ann = paw.parse_type_annotation()
+            paw.consume(TK_EQ, "expected '=' in destructuring binding")
+            mut init: Node = paw.expression()
+            paw.consume_newline()
+            let node: Node = paw.make_node(NODE_TUPLE_DESTRUCTURE)
+            node.line = line
+            node.col = col
+            node.tuple_names = names
+            node.tuple_initializer = init
+            node.var_mutable = is_mutable
+            fetch node
+        paw.consume(TK_IDENT, "expected variable name")
+        let name: Token = paw.previous
+        mut type_ann2: Node = Node.blank()
+        sniff paw.match(TK_COLON):
+            type_ann2 = paw.parse_type_annotation()
+        mut init2: Node = Node.blank()
+        sniff paw.match(TK_EQ):
+            init2 = paw.expression()
+        paw.consume_newline()
+        mut nt: int = 0
+        sniff is_mutable:
+            nt = NODE_MUT_DECL
+        else:
+            nt = NODE_LET_DECL
+        let node2: Node = paw.make_node(nt)
+        node2.line = name.line
+        node2.col = name.col
+        node2.var_name = name
+        node2.var_type_ann = type_ann2
+        node2.var_initializer = init2
+        node2.var_mutable = is_mutable
+        fetch node2
+
+    trick compound_assign_base_op(t: int): int:
+        sniff t == TK_PLUSEQ:
+            fetch TK_PLUS
+        esniff t == TK_MINUSEQ:
+            fetch TK_MINUS
+        esniff t == TK_STAREQ:
+            fetch TK_STAR
+        esniff t == TK_SLASHEQ:
+            fetch TK_SLASH
+        esniff t == TK_PERCENTEQ:
+            fetch TK_PERCENT
+        esniff t == TK_AMPEQ:
+            fetch TK_AMP
+        esniff t == TK_PIPEEQ:
+            fetch TK_PIPE
+        esniff t == TK_CARETEQ:
+            fetch TK_CARET
+        esniff t == TK_SHLEQ:
+            fetch TK_SHL
+        esniff t == TK_SHREQ:
+            fetch TK_SHR
+        esniff t == TK_POWEQ:
+            fetch TK_POW
+        fetch TK_ERROR
+
+    trick parse_expression_statement(): Node:
+        let expr: Node = paw.expression()
+        sniff paw.match(TK_EQ):
+            let value: Node = paw.expression()
+            paw.consume_newline()
+            let node: Node = paw.make_node(NODE_ASSIGN)
+            node.assign_target = expr
+            node.assign_value = value
+            fetch node
+        let base_op: int = paw.compound_assign_base_op(paw.current.kind)
+        sniff base_op != TK_ERROR:
+            paw.advance()
+            let rhs: Node = paw.expression()
+            paw.consume_newline()
+            let binary_node: Node = paw.make_node(NODE_BINARY)
+            binary_node.binary_op = base_op
+            binary_node.binary_left = expr
+            binary_node.binary_right = rhs
+            let node2: Node = paw.make_node(NODE_ASSIGN)
+            node2.assign_target = expr
+            node2.assign_value = binary_node
+            fetch node2
+        paw.consume_newline()
+        let node3: Node = paw.make_node(NODE_EXPRESSION_STMT)
+        node3.expr_stmt_expr = expr
+        fetch node3
+
+    trick parse_block(): Node:
+        paw.consume(TK_INDENT, "expected indented block")
+        let stmts: [Node] = []
+        paw.skip_newlines()
+        loop while not paw.check(TK_DEDENT) and not paw.check(TK_EOF):
+            let stmt: Node = paw.parse_declaration()
+            sniff not stmt.is_blank():
+                stmts.push(stmt)
+            sniff paw.panic_mode:
+                paw.synchronize()
+            paw.skip_newlines()
+        paw.consume(TK_DEDENT, "expected end of indented block")
+        let node: Node = paw.make_node(NODE_BLOCK)
+        node.block_stmts = stmts
+        fetch node
+
+    trick parse_if(): Node:
+        let condition: Node = paw.expression()
+        paw.consume(TK_COLON, "expected ':' after sniff condition")
+        paw.consume_newline()
+        let then_block: Node = paw.parse_block()
+        let esniff_conds: [Node] = []
+        let esniff_blocks: [Node] = []
+        loop while paw.match(TK_ESNIFF):
+            let econd: Node = paw.expression()
+            paw.consume(TK_COLON, "expected ':' after esniff condition")
+            paw.consume_newline()
+            esniff_conds.push(econd)
+            esniff_blocks.push(paw.parse_block())
+        mut else_block: Node = Node.blank()
+        sniff paw.match(TK_ELSE):
+            paw.consume(TK_COLON, "expected ':' after else")
+            paw.consume_newline()
+            else_block = paw.parse_block()
+        let node: Node = paw.make_node(NODE_IF)
+        node.if_condition = condition
+        node.if_then = then_block
+        node.if_esniff_conds = esniff_conds
+        node.if_esniff_blocks = esniff_blocks
+        node.if_else = else_block
+        fetch node
+
+    trick parse_destructured_loop(label: Token): Node:
+        paw.advance()
+        paw.consume(TK_IDENT, "expected first variable name in destructuring")
+        let var1: Token = paw.previous
+        paw.consume(TK_COMMA, "expected ',' in destructuring pattern")
+        paw.consume(TK_IDENT, "expected second variable name in destructuring")
+        let var2: Token = paw.previous
+        paw.consume(TK_RPAREN, "expected ')' after destructuring pattern")
+        paw.consume(TK_IN, "expected 'in' after destructuring pattern")
+        let iterable: Node = paw.expression()
+        paw.consume(TK_COLON, "expected ':' after loop iterable")
+        paw.consume_newline()
+        let body: Node = paw.parse_block()
+        let node: Node = paw.make_node(NODE_LOOP_EACH)
+        node.loop_each_var = var1
+        node.loop_each_var2 = var2
+        node.loop_each_destructured = true
+        node.jump_label = label
+        node.loop_each_iterable = iterable
+        node.loop_each_body = body
+        fetch node
+
+    trick parse_loop(): Node:
+        mut loop_label: Token = zero_token()
+        sniff paw.check_identifier("while"):
+            paw.advance()
+            let condition: Node = paw.expression()
+            paw.consume(TK_COLON, "expected ':' after loop while condition")
+            paw.consume_newline()
+            let body: Node = paw.parse_block()
+            let node: Node = paw.make_node(NODE_LOOP_WHILE)
+            node.loop_while_cond = condition
+            node.loop_while_body = body
+            fetch node
+        sniff paw.check(TK_LPAREN):
+            fetch paw.parse_destructured_loop(zero_token())
+        paw.consume(TK_IDENT, "expected loop variable name")
+        let first: Token = paw.previous
+        sniff paw.check(TK_LPAREN):
+            fetch paw.parse_destructured_loop(first)
+        sniff paw.check_identifier("while"):
+            loop_label = first
+            paw.advance()
+            let condition2: Node = paw.expression()
+            paw.consume(TK_COLON, "expected ':' after loop while condition")
+            paw.consume_newline()
+            let body2: Node = paw.parse_block()
+            let node2: Node = paw.make_node(NODE_LOOP_WHILE)
+            node2.loop_while_cond = condition2
+            node2.loop_while_body = body2
+            node2.jump_label = loop_label
+            fetch node2
+        mut var: Token = first
+        sniff paw.check(TK_IDENT):
+            loop_label = first
+            paw.advance()
+            var = paw.previous
+        paw.consume(TK_IN, "expected 'in' after loop variable")
+        let range_expr: Node = paw.expression()
+        sniff not range_expr.is_blank() and range_expr.kind == NODE_BINARY and range_expr.binary_op == TK_DOTDOT:
+            let start: Node = range_expr.binary_left
+            let end: Node = range_expr.binary_right
+            mut step_expr: Node = Node.blank()
+            sniff paw.check_identifier("step"):
+                paw.advance()
+                step_expr = paw.expression()
+            paw.consume(TK_COLON, "expected ':' after loop range")
+            paw.consume_newline()
+            let body3: Node = paw.parse_block()
+            let node3: Node = paw.make_node(NODE_LOOP_RANGE)
+            node3.loop_range_var = var
+            node3.loop_range_start = start
+            node3.loop_range_end = end
+            node3.loop_range_step = step_expr
+            node3.jump_label = loop_label
+            node3.loop_range_body = body3
+            fetch node3
+        paw.consume(TK_COLON, "expected ':' after loop iterable")
+        paw.consume_newline()
+        let body4: Node = paw.parse_block()
+        let node4: Node = paw.make_node(NODE_LOOP_EACH)
+        node4.loop_each_var = var
+        node4.loop_each_destructured = false
+        node4.jump_label = loop_label
+        node4.loop_each_iterable = range_expr
+        node4.loop_each_body = body4
+        fetch node4
+
+    trick parse_break(): Node:
+        let node: Node = paw.make_node(NODE_BREAK)
+        sniff paw.check(TK_IDENT):
+            paw.advance()
+            node.jump_label = paw.previous
+        paw.consume_newline()
+        fetch node
+
+    trick parse_continue(): Node:
+        let node: Node = paw.make_node(NODE_CONTINUE)
+        sniff paw.check(TK_IDENT):
+            paw.advance()
+            node.jump_label = paw.previous
+        paw.consume_newline()
+        fetch node
+
+    trick parse_return(): Node:
+        mut value: Node = Node.blank()
+        sniff not paw.check(TK_NEWLINE) and not paw.check(TK_EOF) and not paw.check(TK_DEDENT):
+            value = paw.expression()
+        paw.consume_newline()
+        let node: Node = paw.make_node(NODE_RETURN)
+        node.return_value = value
+        fetch node
+
+    trick parse_fn(): Node:
+        paw.consume(TK_IDENT, "expected function name")
+        let name: Token = paw.previous
+        paw.consume(TK_LPAREN, "expected '(' after function name")
+        let params: [Node] = []
+        let defaults: [Node] = []
+        mut seen_default: bool = false
+        mut default_count: int = 0
+        sniff not paw.check(TK_RPAREN):
+            loop while true:
+                paw.consume(TK_IDENT, "expected parameter name")
+                let pname: Token = paw.previous
+                paw.consume(TK_COLON, "expected ':' after parameter name")
+                let ptype: Node = paw.parse_type_annotation()
+                mut default_val: Node = Node.blank()
+                sniff paw.match(TK_EQ):
+                    sniff paw.check(TK_INT) or paw.check(TK_FLOAT) or paw.check(TK_STRING) or paw.check(TK_TRUE) or paw.check(TK_FALSE):
+                        paw.advance()
+                        default_val = paw.make_node(NODE_LITERAL)
+                        default_val.literal_value = paw.previous
+                    else:
+                        paw.error_at_current("default parameter value must be a literal (int, float, str, or bool)")
+                    seen_default = true
+                    default_count = default_count + 1
+                esniff seen_default:
+                    paw.error_at_current("non-default parameter cannot follow a default parameter")
+                let param: Node = paw.make_node(NODE_PARAM)
+                param.param_name = pname
+                param.param_type_ann = ptype
+                params.push(param)
+                defaults.push(default_val)
+                sniff not paw.match(TK_COMMA):
+                    sit
+        paw.consume(TK_RPAREN, "expected ')' after parameters")
+        mut ret_type: Node = Node.blank()
+        sniff paw.match(TK_COLON):
+            sniff not paw.check(TK_NEWLINE) and not paw.check(TK_INDENT) and not paw.check(TK_EOF):
+                ret_type = paw.parse_type_annotation()
+                paw.consume(TK_COLON, "expected ':' before function body")
+        paw.consume_newline()
+        let body: Node = paw.parse_block()
+        let node: Node = paw.make_node(NODE_FN_DEF)
+        node.fn_name = name
+        node.fn_params = params
+        node.fn_defaults = defaults
+        node.fn_default_count = default_count
+        node.fn_return_type = ret_type
+        node.fn_body = body
+        fetch node
+
+    trick parse_breed_field(): Node:
+        let name: Token = paw.previous
+        paw.consume(TK_COLON, "expected ':' after field name")
+        let type_ann: Node = paw.parse_type_annotation()
+        paw.consume_newline()
+        let node: Node = paw.make_node(NODE_PARAM)
+        node.param_name = name
+        node.param_type_ann = type_ann
+        fetch node
+
+    trick parse_trick(): Node:
+        paw.consume(TK_IDENT, "expected method name after 'trick'")
+        let name: Token = paw.previous
+        paw.consume(TK_LPAREN, "expected '(' after method name")
+        let params: [Node] = []
+        let defaults: [Node] = []
+        mut seen_default: bool = false
+        mut default_count: int = 0
+        sniff not paw.check(TK_RPAREN):
+            loop while true:
+                paw.consume(TK_IDENT, "expected parameter name")
+                let pname: Token = paw.previous
+                paw.consume(TK_COLON, "expected ':' after parameter name")
+                let ptype: Node = paw.parse_type_annotation()
+                mut default_val: Node = Node.blank()
+                sniff paw.match(TK_EQ):
+                    sniff paw.check(TK_INT) or paw.check(TK_FLOAT) or paw.check(TK_STRING) or paw.check(TK_TRUE) or paw.check(TK_FALSE):
+                        paw.advance()
+                        default_val = paw.make_node(NODE_LITERAL)
+                        default_val.literal_value = paw.previous
+                    else:
+                        paw.error_at_current("default parameter value must be a literal (int, float, str, or bool)")
+                    seen_default = true
+                    default_count = default_count + 1
+                esniff seen_default:
+                    paw.error_at_current("non-default parameter cannot follow a default parameter")
+                let param: Node = paw.make_node(NODE_PARAM)
+                param.param_name = pname
+                param.param_type_ann = ptype
+                params.push(param)
+                defaults.push(default_val)
+                sniff not paw.match(TK_COMMA):
+                    sit
+        paw.consume(TK_RPAREN, "expected ')' after parameters")
+        mut ret_type: Node = Node.blank()
+        sniff paw.match(TK_COLON):
+            sniff not paw.check(TK_NEWLINE) and not paw.check(TK_INDENT) and not paw.check(TK_EOF):
+                ret_type = paw.parse_type_annotation()
+                paw.consume(TK_COLON, "expected ':' before method body")
+        paw.consume_newline()
+        let body: Node = paw.parse_block()
+        let node: Node = paw.make_node(NODE_FN_DEF)
+        node.fn_name = name
+        node.fn_params = params
+        node.fn_defaults = defaults
+        node.fn_default_count = default_count
+        node.fn_return_type = ret_type
+        node.fn_body = body
+        fetch node
+
+
+    trick parse_enum_def(): Node:
+        paw.consume(TK_IDENT, "expected enum name")
+        let name: Token = paw.previous
+        paw.consume(TK_COLON, "expected ':' after enum name")
+        paw.consume_newline()
+        paw.consume(TK_INDENT, "expected indented enum members")
+        let member_names: [Token] = []
+        let member_values: [int] = []
+        mut next_value: int = 0
+        loop while true:
+            loop while paw.current.kind == TK_NEWLINE:
+                paw.advance()
+            sniff paw.check(TK_DEDENT) or paw.check(TK_EOF):
+                sit
+            paw.consume(TK_IDENT, "expected enum member name")
+            let member: Token = paw.previous
+            mut value: int = 0
+            sniff next_value > 2147483647:
+                paw.error_at_token(member, "enum member value exceeds the supported int range")
+            else:
+                value = next_value
+            sniff paw.match(TK_EQ):
+                paw.consume(TK_INT, "enum member value must be an integer literal")
+                let vtok: Token = paw.previous
+                let vlex: str = vtok.lexeme_str()
+                mut parsed: int = 0
+                mut vi: int = 0
+                loop while vi < vlex.length():
+                    let digit: int = ord_at(vlex, vi) - 48
+                    sniff parsed > (2147483647 - digit) / 10:
+                        paw.error_at_token(vtok, "enum member value exceeds the supported int range")
+                        sit
+                    parsed = parsed * 10 + digit
+                    vi = vi + 1
+                value = parsed
+
+            next_value = value + 1
+            member_names.push(member)
+            member_values.push(value)
+            sniff not paw.match(TK_NEWLINE):
+                sniff not paw.check(TK_DEDENT) and not paw.check(TK_EOF):
+                    paw.error_at_current("expected newline after enum member")
+            sniff member_names.length() > 255:
+                paw.error_at_token(member, "too many enum members (max 255)")
+        paw.consume(TK_DEDENT, "expected dedent after enum body")
+        let node: Node = paw.make_node(NODE_ENUM_DEF)
+        node.enum_name = name
+        node.enum_members = member_names
+        node.enum_values = member_values
+        fetch node
+
+
+
+    trick parse_breed(): Node:
+        paw.consume(TK_IDENT, "expected breed name")
+        let name: Token = paw.previous
+        mut parent_name: Token = zero_token()
+        mut has_parent: bool = false
+        sniff paw.match(TK_EXTENDS):
+            paw.consume(TK_IDENT, "expected parent breed name after 'extends'")
+            parent_name = paw.previous
+            has_parent = true
+        paw.consume(TK_COLON, "expected ':' after breed name")
+        paw.consume_newline()
+        paw.consume(TK_INDENT, "expected indented block")
+        let members: [Node] = []
+        paw.skip_newlines()
+        loop while not paw.check(TK_DEDENT) and not paw.check(TK_EOF):
+            mut is_override: bool = false
+            mut is_static: bool = false
+            sniff paw.match(TK_OVERRIDE):
+                is_override = true
+                sniff paw.check_identifier("static"):
+                    paw.advance()
+                    is_static = true
+                sniff not paw.check(TK_TRICK):
+                    paw.error_at_current("expected 'trick' after 'override' or 'override static'")
+                    sniff paw.panic_mode:
+                        paw.synchronize()
+                    paw.skip_newlines()
+                    stay
+            esniff paw.check_identifier("static"):
+                paw.advance()
+                is_static = true
+                sniff not paw.check(TK_TRICK):
+                    paw.error_at_current("expected 'trick' after 'static'")
+                    sniff paw.panic_mode:
+                        paw.synchronize()
+                    paw.skip_newlines()
+                    stay
+            sniff paw.match(TK_TRICK):
+                let method: Node = paw.parse_trick()
+                sniff not method.is_blank():
+                    method.fn_override = is_override
+                    method.fn_static = is_static
+                    members.push(method)
+            esniff paw.check(TK_IDENT):
+                paw.advance()
+                let field: Node = paw.parse_breed_field()
+                sniff not field.is_blank():
+                    members.push(field)
+            esniff paw.check(TK_LET) or paw.check(TK_MUT):
+                paw.error_at_current("breed fields are declared as 'name: type', without 'let' or 'mut'")
+                paw.advance()
+                sniff paw.panic_mode:
+                    paw.synchronize()
+            else:
+                paw.error_at_current("expected field declaration or 'trick' method")
+                sniff paw.panic_mode:
+                    paw.synchronize()
+                sniff paw.current.kind != TK_DEDENT and paw.current.kind != TK_EOF:
+                    paw.advance()
+            paw.skip_newlines()
+        paw.consume(TK_DEDENT, "expected end of breed body")
+        let node: Node = paw.make_node(NODE_BREED_DEF)
+        node.breed_name = name
+        node.breed_parent = parent_name
+        node.breed_has_parent = has_parent
+        node.breed_members = members
+        fetch node
+
+    trick parse_retrieve(): Node:
+        let names: [Token] = []
+        paw.consume(TK_IDENT, "expected identifier after 'retrieve'")
+        names.push(paw.previous)
+        loop while paw.match(TK_COMMA):
+            paw.consume(TK_IDENT, "expected identifier after ','")
+            names.push(paw.previous)
+        paw.consume(TK_FROM, "expected 'from' after import names")
+        paw.consume(TK_STRING, "expected module path string after 'from'")
+        let path: Token = paw.previous
+        let node: Node = paw.make_node(NODE_RETRIEVE)
+        node.retrieve_names = names
+        node.retrieve_path = path
+        paw.consume_newline()
+        fetch node
+
+    trick parse_dig(): Node:
+        let subject: Node = paw.expression()
+        paw.consume(TK_COLON, "expected ':' after dig subject")
+        paw.consume_newline()
+        paw.consume(TK_INDENT, "expected indented block after dig")
+        let kinds: [int] = []
+        let values: [[Node]] = []
+        let value_counts: [int] = []
+        let type_names: [Token] = []
+        let binding_names: [Token] = []
+        let guards: [Node] = []
+        let bodies: [Node] = []
+        loop while paw.match(TK_BONE):
+            sniff paw.check_identifier("is"):
+                paw.advance()
+                mut type_name: Token = zero_token()
+                sniff paw.check(TK_INTT) or paw.check(TK_FLOATT) or paw.check(TK_STRT) or paw.check(TK_BOOLT) or paw.check(TK_IDENT):
+                    type_name = paw.current
+                    paw.advance()
+                else:
+                    paw.error_at_current("expected type name after 'is' in bone arm")
+                mut binding: Token = zero_token()
+                sniff paw.check_identifier("as"):
+                    paw.advance()
+                    paw.consume(TK_IDENT, "expected variable name after 'as'")
+                    binding = paw.previous
+                paw.consume(TK_COLON, "expected ':' after bone type pattern")
+                kinds.push(BONE_TYPE)
+                values.push(empty_nodes())
+                value_counts.push(0)
+                type_names.push(type_name)
+                binding_names.push(binding)
+                guards.push(Node.blank())
+            esniff paw.check(TK_OK) or paw.check(TK_ERR) or paw.check(TK_SOMETHING):
+                let vt: int = paw.current.kind
+                paw.advance()
+                paw.consume(TK_LPAREN, "expected '(' after variant pattern.")
+                paw.consume(TK_IDENT, "expected binding name in variant pattern.")
+                let binding2: Token = paw.previous
+                paw.consume(TK_RPAREN, "expected ')' after variant binding.")
+                paw.consume(TK_COLON, "expected ':' after bone variant pattern")
+                mut bk2: int = 0
+                sniff vt == TK_OK:
+                    bk2 = BONE_RESULT_OK
+                esniff vt == TK_ERR:
+                    bk2 = BONE_RESULT_ERR
+                else:
+                    bk2 = BONE_MAYBE_SOMETHING
+                kinds.push(bk2)
+                values.push(empty_nodes())
+                value_counts.push(0)
+                type_names.push(zero_token())
+                binding_names.push(binding2)
+                guards.push(Node.blank())
+            esniff paw.check(TK_NOTHING):
+                paw.advance()
+                paw.consume(TK_COLON, "expected ':' after bone nothing pattern")
+                kinds.push(BONE_MAYBE_NOTHING)
+                values.push(empty_nodes())
+                value_counts.push(0)
+                type_names.push(zero_token())
+                binding_names.push(zero_token())
+                guards.push(Node.blank())
+            esniff paw.check(TK_IDENT) and paw.current.lexeme.length() == 1 and paw.current.lexeme.get(0) == 95:
+                paw.advance()
+                paw.consume(TK_COLON, "expected ':' after bone wildcard")
+                kinds.push(BONE_WILDCARD)
+                values.push(empty_nodes())
+                value_counts.push(0)
+                type_names.push(zero_token())
+                binding_names.push(zero_token())
+                guards.push(Node.blank())
+            esniff paw.check(TK_INT) or paw.check(TK_FLOAT) or paw.check(TK_STRING) or paw.check(TK_TRUE) or paw.check(TK_FALSE) or paw.check(TK_MINUS):
+                let vals: [Node] = [paw.expression()]
+                loop while paw.match(TK_COMMA):
+                    vals.push(paw.expression())
+                paw.consume(TK_COLON, "expected ':' after bone value pattern")
+                kinds.push(BONE_VALUE)
+                values.push(vals)
+                value_counts.push(vals.length())
+                type_names.push(zero_token())
+                binding_names.push(zero_token())
+                guards.push(Node.blank())
+            esniff paw.check(TK_IDENT) and paw.peek_is_dot():
+                paw.advance()
+                let id_node: Node = paw.make_node(NODE_IDENTIFIER)
+                id_node.ident_name = paw.previous
+                paw.advance()
+                paw.consume(TK_IDENT, "expected enum member after '.'")
+                let member_node: Node = paw.make_node(NODE_MEMBER)
+                member_node.member_object = id_node
+                member_node.member_name = paw.previous
+                let vals2: [Node] = [member_node]
+                loop while paw.match(TK_COMMA):
+                    vals2.push(paw.expression())
+                paw.consume(TK_COLON, "expected ':' after bone value pattern")
+                kinds.push(BONE_VALUE)
+                values.push(vals2)
+                value_counts.push(vals2.length())
+                type_names.push(zero_token())
+                binding_names.push(zero_token())
+                guards.push(Node.blank())
+            esniff paw.check(TK_IDENT):
+                let binding3: Token = paw.current
+                paw.advance()
+                mut guard: Node = Node.blank()
+                sniff paw.check_identifier("when"):
+                    paw.advance()
+                    guard = paw.expression()
+                paw.consume(TK_COLON, "expected ':' after bone binding pattern")
+                kinds.push(BONE_BINDING)
+                values.push(empty_nodes())
+                value_counts.push(0)
+                type_names.push(zero_token())
+                binding_names.push(binding3)
+                guards.push(guard)
+            else:
+                paw.error_at_current("expected pattern after 'bone' (literal, 'is Type', identifier, or '_')")
+                sniff paw.panic_mode:
+                    paw.synchronize()
+                paw.skip_newlines()
+                stay
+            paw.consume_newline()
+            bodies.push(paw.parse_block())
+            paw.skip_newlines()
+        sniff not paw.match(TK_ELSE):
+            paw.error_at_current("dig requires an 'else:' arm -- every dig must handle all cases")
+        paw.consume(TK_COLON, "expected ':' after else")
+        paw.consume_newline()
+        let else_body: Node = paw.parse_block()
+        paw.consume(TK_DEDENT, "expected dedent after dig block")
+        let node: Node = paw.make_node(NODE_DIG)
+        node.dig_subject = subject
+        node.bone_kinds = kinds
+        node.bone_values = values
+        node.bone_value_counts = value_counts
+        node.bone_type_names = type_names
+        node.bone_binding_names = binding_names
+        node.bone_guards = guards
+        node.bone_bodies = bodies
+        node.dig_else_body = else_body
+        fetch node
+
+    trick parse_declaration(): Node:
+        sniff paw.match(TK_LET):
+            fetch paw.parse_let_or_mut(false)
+        sniff paw.match(TK_MUT):
+            fetch paw.parse_let_or_mut(true)
+        sniff paw.match(TK_FN):
+            fetch paw.parse_fn()
+        sniff paw.match(TK_SNIFF):
+            fetch paw.parse_if()
+        sniff paw.match(TK_LOOP):
+            fetch paw.parse_loop()
+        sniff paw.match(TK_SIT):
+            fetch paw.parse_break()
+        sniff paw.match(TK_STAY):
+            fetch paw.parse_continue()
+        sniff paw.match(TK_FETCH):
+            fetch paw.parse_return()
+        sniff paw.match(TK_BREED):
+            fetch paw.parse_breed()
+        sniff paw.match(TK_ENUM):
+            fetch paw.parse_enum_def()
+        sniff paw.match(TK_DIG):
+            fetch paw.parse_dig()
+        sniff paw.match(TK_RETRIEVE):
+            fetch paw.parse_retrieve()
+        fetch paw.parse_expression_statement()
+
+    trick parse_program(): Node:
+        paw.skip_newlines()
+        let stmts: [Node] = []
+        loop while not paw.check(TK_EOF):
+            let stmt: Node = paw.parse_declaration()
+            sniff not stmt.is_blank():
+                stmts.push(stmt)
+            sniff paw.panic_mode:
+                paw.synchronize()
+            paw.skip_newlines()
+        let prog: Node = Node.make(NODE_PROGRAM, 1, 1)
+        prog.program_stmts = stmts
+        fetch prog
+
+
+
+
+
+
+
+
+
+
+
+
+

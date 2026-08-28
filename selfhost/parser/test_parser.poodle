@@ -1,0 +1,257 @@
+# In-Pepper unit tests for the self-hosted parser. Run:
+#   build-g6/pepper.exe run selfhost/parser/test_parser.poodle
+# Expression/statement shape is verified through node_to_string(), which is
+# itself held byte-identical to stage-0's --dump-ast by scripts/ast_parity.sh,
+# so an exact S-expression match here implies the same tree stage-0 builds.
+
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./parser.poodle"
+retrieve Node, node_to_string from "./ast.poodle"
+retrieve TK_IDENT, TK_INT, TK_FLOAT, TK_STRING, TK_EOF from "./../lexer/token.poodle"
+retrieve check, check_eq_i, check_eq_s from "./../util/testutil.poodle"
+
+# Parse a full source into its program node.
+fn parse_prog(src: str): Node:
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        assert(false)
+    fetch prog
+
+# Parse and render; the workhorse for shape checks.
+fn ast_of(src: str): str:
+    fetch node_to_string(parse_prog(src))
+
+# Parse exactly one expression (after priming the token stream).
+fn expr_ast_of(src: str): str:
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let e: Node = p.expression()
+    sniff p.had_error:
+        assert(false)
+    fetch node_to_string(e)
+
+# Expect a parse error somewhere in src.
+fn expect_error(src: str, label: str):
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    check(p.had_error, label)
+
+fn stmt(src: str): str:
+    fetch ast_of(src)
+
+# --- expressions ---
+
+fn test_literals():
+    check_eq_s(expr_ast_of("42"), "(literal 42)", "int literal")
+    check_eq_s(expr_ast_of("3.5"), "(literal 3.5)", "float literal")
+    check_eq_s(expr_ast_of("\"hi\""), "(literal \"hi\")", "string literal")
+    check_eq_s(expr_ast_of("true"), "(literal true)", "true literal")
+    check_eq_s(expr_ast_of("false"), "(literal false)", "false literal")
+
+fn test_ident_and_member():
+    check_eq_s(expr_ast_of("x"), "(ident x)", "identifier")
+    check_eq_s(expr_ast_of("obj.field"), "(member (ident obj) field)", "member access")
+
+fn test_binary_precedence():
+    check_eq_s(expr_ast_of("1 + 2 * 3"),
+        "(binary + (literal 1) (binary * (literal 2) (literal 3)))",
+        "mul binds tighter than add")
+    check_eq_s(expr_ast_of("(1 + 2) * 3"),
+        "(binary * (group (binary + (literal 1) (literal 2))) (literal 3))",
+        "grouping overrides precedence")
+    check_eq_s(expr_ast_of("1 < 2 and 3 >= 3 or false"),
+        "(binary or (binary and (binary < (literal 1) (literal 2)) (binary >= (literal 3) (literal 3))) (literal false))",
+        "and/or precedence")
+    check_eq_s(expr_ast_of("2 ** 3 ** 2"),
+        "(binary ** (literal 2) (binary ** (literal 3) (literal 2)))",
+        "pow is right-associative")
+    check_eq_s(expr_ast_of("1 .. 5"),
+        "(binary .. (literal 1) (literal 5))",
+        "range operator")
+
+fn test_unary():
+    check_eq_s(expr_ast_of("not true"), "(unary not (literal true))", "not")
+    check_eq_s(expr_ast_of("-5"), "(unary - (literal 5))", "negate")
+    check_eq_s(expr_ast_of("~7"), "(unary ~ (literal 7))", "bitwise not")
+
+fn test_calls():
+    check_eq_s(expr_ast_of("f()"), "(call (ident f))", "no-arg call")
+    check_eq_s(expr_ast_of("f(1, 2)"),
+        "(call (ident f) (literal 1) (literal 2))",
+        "positional args")
+    check_eq_s(expr_ast_of("f(1, x: 2)"),
+        "(call (ident f) (literal 1) (literal 2))",
+        "named arg")
+    check_eq_s(expr_ast_of("s.length()"),
+        "(call (member (ident s) length))",
+        "method call")
+
+fn test_index():
+    check_eq_s(expr_ast_of("a[0]"),
+        "(index (ident a) (literal 0))", "index get")
+
+fn test_collections():
+    check_eq_s(expr_ast_of("[1, 2]"),
+        "(array (literal 1) (literal 2))", "array literal")
+    check_eq_s(expr_ast_of("{\"a\": 1}"),
+        "(dict-literal (literal \"a\"):(literal 1))", "dict literal")
+    check_eq_s(expr_ast_of("{1, 2}"),
+        "(set-literal (literal 1) (literal 2))", "set literal")
+    check_eq_s(expr_ast_of("(1, 2)"),
+        "(tuple-literal (literal 1) (literal 2))", "tuple literal")
+
+fn test_fstring():
+    # Literal-part lexemes here mirror stage-0's parser exactly (verified
+    # byte-identical via scripts/ast_parity.sh); runtime f-strings are
+    # compiled from the token, so execution is unaffected.
+    check_eq_s(stmt("bark(f\"x={x}\")"),
+        "(program (expr-stmt (call (ident bark) (fstring (literal \"\") (ident x)))))",
+        "fstring interpolation")
+
+fn test_ternary():
+    # `X sniff Y else Z` parses with Y as the condition, X as the then-value
+    # (the infix rule rebinds the left operand); stage-0 behaves identically.
+    check_eq_s(expr_ast_of("a sniff b else c"),
+        "(ternary (ident b) (ident a) (ident c))",
+        "conditional expression")
+
+fn test_lambda():
+    check_eq_s(expr_ast_of("fn(x: int): int => x * 2"),
+        "(fn  ((param x :int)) :int (block (return (binary * (ident x) (literal 2)))))",
+        "arrow lambda desugars to fn def")
+
+fn test_pipe():
+    check_eq_s(expr_ast_of("5 |> double"),
+        "(call (ident double) (literal 5))",
+        "pipe threads into call")
+
+fn test_maybe_result():
+    check_eq_s(expr_ast_of("ok(1)"), "(ok (literal 1))", "ok ctor")
+    check_eq_s(expr_ast_of("err(\"bad\")"), "(err (literal \"bad\"))", "err ctor")
+    check_eq_s(expr_ast_of("something(9)"), "(something (literal 9))", "something ctor")
+    check_eq_s(expr_ast_of("nothing"), "(nothing)", "nothing ctor")
+    check_eq_s(expr_ast_of("m or else 0"),
+        "(or-else (ident m) (literal 0))", "or-else infix")
+    check_eq_s(expr_ast_of("r snag"), "(snag (ident r))", "snag postfix")
+
+# --- statements ---
+
+fn test_let_mut():
+    check_eq_s(stmt("let x: int = 1"),
+        "(program (let x :int (literal 1)))", "let with type")
+    check_eq_s(stmt("mut y = 2"),
+        "(program (mut y (literal 2)))", "mut without type")
+    check_eq_s(stmt("let (a, b) = t"),
+        "(program (tuple-destructure (a b) (ident t)))", "tuple destructure")
+
+fn test_assign():
+    check_eq_s(stmt("x = 3"),
+        "(program (assign (ident x) (literal 3)))", "plain assign")
+    check_eq_s(stmt("xs[0] = 3"),
+        "(program (assign (index (ident xs) (literal 0)) (literal 3)))", "index assign")
+    check_eq_s(stmt("n += 2"),
+        "(program (assign (ident n) (binary + (ident n) (literal 2))))", "aug assign")
+
+fn test_sniff_chain():
+    check_eq_s(stmt("sniff a:\n    bark(1)\nesniff b:\n    bark(2)\nelse:\n    bark(3)"),
+        "(program (if (ident a) (block (expr-stmt (call (ident bark) (literal 1)))) (esniff (ident b) (block (expr-stmt (call (ident bark) (literal 2))))) (else (block (expr-stmt (call (ident bark) (literal 3)))))))",
+        "sniff/esniff/else chain")
+
+fn test_loops():
+    check_eq_s(stmt("loop i in 0..3:\n    bark(i)"),
+        "(program (loop-range i (literal 0) (literal 3) (block (expr-stmt (call (ident bark) (ident i))))))",
+        "range loop")
+    check_eq_s(stmt("loop i in 0..10..2:\n    sit"),
+        "(program (loop-range i (binary .. (literal 0) (literal 10)) (literal 2) (block (break))))",
+        "stepped range loop")
+    check_eq_s(stmt("loop while ready:\n    stay"),
+        "(program (loop-while (ident ready) (block (continue))))",
+        "while loop")
+    check_eq_s(stmt("loop each v in xs:\n    bark(v)"),
+        "(program (loop-each v in (ident xs) (block (expr-stmt (call (ident bark) (ident v))))))",
+        "for-each loop")
+
+fn test_jump_labels():
+    # Labels parse (jump_label field) but stage-0's printer omits them.
+    check_eq_s(stmt("sit outer"), "(program (break))", "labeled break prints unlabeled")
+    check_eq_s(stmt("stay inner"), "(program (continue))", "labeled continue prints unlabeled")
+
+fn test_return_fetch():
+    check_eq_s(stmt("fetch 1 + 2"),
+        "(program (return (binary + (literal 1) (literal 2))))", "fetch value")
+    check_eq_s(stmt("fetch"), "(program (return))", "bare fetch")
+
+fn test_fn_def():
+    check_eq_s(stmt("fn add(a: int, b: int = 2): int:\n    fetch a + b"),
+        "(program (fn add ((param a :int) (param b :int)) :int (block (return (binary + (ident a) (ident b))))))",
+        "fn with default param")
+
+fn test_breed_def():
+    # static tricks print like plain methods (fn_static is a printer-invisible flag)
+    check_eq_s(stmt("breed P:\n    x: int\n\n    trick bump(): int:\n        fetch paw.x + 1\n\n    static trick zero(): P:\n        fetch P(x: 0)"),
+        "(program (breed P ((param x :int) (fn bump () :int (block (return (binary + (member (ident paw) x) (literal 1))))) (fn zero () :P (block (return (call (ident P) (literal 0))))))))",
+        "breed with field, method, static")
+
+fn test_enum_def():
+    # Stage-0's printer stops emitting after an enum-def node (it appends one
+    # byte too many and its printf stops at the embedded NUL); byte-parity
+    # requires reproducing that truncation exactly.
+    check_eq_s(stmt("enum Color:\n    RED\n    GREEN"),
+        "(program (enum-def)", "enum truncates output like stage-0")
+
+fn test_dig():
+    check_eq_s(stmt("dig classify(n):\n    bone 0:\n        bark(\"z\")\n    bone is str as s:\n        bark(s)\n    bone k when k > 0:\n        bark(k)\n    bone Status.Done:\n        bark(\"d\")\n    bone _:\n        bark(\"w\")\n    else:\n        bark(\"e\")"),
+        "(program (dig (call (ident classify) (ident n)) (bone (literal 0) (block (expr-stmt (call (ident bark) (literal \"z\"))))) (bone is str as s (block (expr-stmt (call (ident bark) (ident s))))) (bone k when (binary > (ident k) (literal 0)) (block (expr-stmt (call (ident bark) (ident k))))) (bone (member (ident Status) Done) (block (expr-stmt (call (ident bark) (literal \"d\"))))) (bone _ (block (expr-stmt (call (ident bark) (literal \"w\"))))) (else (block (expr-stmt (call (ident bark) (literal \"e\")))))))",
+        "dig arm forms")
+
+fn test_retrieve():
+    check_eq_s(stmt("retrieve a, b from \"m.poodle\""),
+        "(program (retrieve [a, b] from \"m.poodle\"))", "retrieve names")
+
+fn test_program_structure():
+    let prog: Node = parse_prog("let a: int = 1\nlet b: int = 2\nbark(a)")
+    check_eq_i(prog.program_stmts.length(), 3, "program statement count")
+    check_eq_i(prog.kind, 36, "program node kind")
+
+# --- error cases ---
+
+fn test_parse_errors():
+    expect_error("let = 3\n", "missing name after let")
+    expect_error("f(\n", "unclosed call paren")
+    expect_error("1 +\n", "dangling binary operator")
+    expect_error("sniff:\n    bark(1)\n", "sniff without condition")
+    expect_error("[1, 2\n", "unclosed array literal")
+    expect_error("fn(: int => 1\n", "lambda missing parameter name")
+
+test_literals()
+test_ident_and_member()
+test_binary_precedence()
+test_unary()
+test_calls()
+test_index()
+test_collections()
+test_fstring()
+test_ternary()
+test_lambda()
+test_pipe()
+test_maybe_result()
+test_let_mut()
+test_assign()
+test_sniff_chain()
+test_loops()
+test_jump_labels()
+test_return_fetch()
+test_fn_def()
+test_breed_def()
+test_enum_def()
+test_dig()
+test_retrieve()
+test_program_structure()
+test_parse_errors()
+bark("PARSER TESTS OK")

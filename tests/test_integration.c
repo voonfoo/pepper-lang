@@ -1501,7 +1501,10 @@ void test_retrieve_multiple_names(void) {
 }
 
 void test_retrieve_circular_import_detected(void) {
-    /* File A imports B, file B imports A -> circular error */
+    /* File A imports B, file B imports A -> circular error. The checker's
+     * module loading (added with local-module type resolution) detects the
+     * cycle at type-check time, so this now surfaces as a compile error
+     * rather than a VM runtime error. */
     write_temp_file("test_mod_a.poodle",
         "retrieve b_val from \"./test_mod_b.poodle\"\n"
         "let a_val: int = 1\n"
@@ -1513,7 +1516,7 @@ void test_retrieve_circular_import_detected(void) {
 
     const char* src = "retrieve a_val from \"./test_mod_a.poodle\"\nbark(a_val)\n";
     InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
-    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 
     remove("test_mod_a.poodle");
     remove("test_mod_b.poodle");
@@ -1612,9 +1615,11 @@ void test_retrieve_extension_fallback(void) {
 }
 
 void test_retrieve_nonexistent_module_error(void) {
+    /* The checker's local-module resolution rejects missing modules at
+     * type-check time, so this is a compile error now. */
     const char* src = "retrieve x from \"./nonexistent.poodle\"\n";
     InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
-    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 }
 
 void test_retrieve_nonexistent_name_error(void) {
@@ -1622,9 +1627,11 @@ void test_retrieve_nonexistent_name_error(void) {
         "let x: int = 1\n"
     );
 
+    /* Importing a name the module does not export is caught by the
+     * checker's local-module member validation at type-check time. */
     const char* src = "retrieve y from \"./test_mod_noname.poodle\"\n";
     InterpretResult r = run_program_with_file_path(src, "test_main.poodle");
-    TEST_ASSERT_EQUAL_INT(INTERPRET_RUNTIME_ERROR, r);
+    TEST_ASSERT_EQUAL_INT(INTERPRET_COMPILE_ERROR, r);
 
     remove("test_mod_noname.poodle");
 }

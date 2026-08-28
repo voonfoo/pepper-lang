@@ -1,0 +1,337 @@
+# In-Pepper unit tests for the self-hosted lexer. Run:
+#   build-g6/pepper.exe selfhost/lexer/test_lexer.poodle
+# Every check prints "ok <label>"; a failing check aborts with diagnostics.
+
+retrieve Lexer, lex_all from "./lexer.poodle"
+retrieve Token, tk_name from "./token.poodle"
+retrieve TK_IDENT, TK_INT, TK_FLOAT, TK_STRING, TK_RAWSTRING from "./token.poodle"
+retrieve TK_MULTISTRING, TK_FSTRING, TK_INDENT, TK_DEDENT, TK_NEWLINE from "./token.poodle"
+retrieve TK_EOF, TK_ERROR, TK_LPAREN, TK_RPAREN, TK_COMMA, TK_COLON from "./token.poodle"
+retrieve TK_PLUS, TK_MINUS, TK_STAR, TK_POW, TK_POWEQ, TK_SLASH, TK_PERCENT from "./token.poodle"
+retrieve TK_PLUSEQ, TK_MINUSEQ, TK_STAREQ, TK_SLASHEQ, TK_PERCENTEQ from "./token.poodle"
+retrieve TK_AMP, TK_PIPE, TK_CARET, TK_TILDE, TK_SHL, TK_SHR from "./token.poodle"
+retrieve TK_AMPEQ, TK_PIPEEQ, TK_CARETEQ, TK_SHLEQ, TK_SHREQ, TK_PARROW from "./token.poodle"
+retrieve TK_EQ, TK_EQEQ, TK_BANG, TK_BANGEQ, TK_LESS, TK_LESSEQ from "./token.poodle"
+retrieve TK_GREATER, TK_GREATEREQ, TK_FATARROW, TK_DOTDOT, TK_DOT from "./token.poodle"
+retrieve TK_LBRACKET, TK_RBRACKET, TK_LBRACE, TK_RBRACE from "./token.poodle"
+retrieve TK_BARK, TK_RETRIEVE, TK_FROM, TK_FETCH, TK_SIT, TK_STAY from "./token.poodle"
+retrieve TK_LOOP, TK_SNIFF, TK_ESNIFF, TK_ELSE, TK_TRUE, TK_FALSE from "./token.poodle"
+retrieve TK_BREED, TK_ENUM, TK_PAW, TK_TRICK, TK_EXTENDS, TK_OVERRIDE from "./token.poodle"
+retrieve TK_SUPER, TK_DIG, TK_BONE, TK_OK, TK_ERR, TK_SOMETHING from "./token.poodle"
+retrieve TK_NOTHING, TK_SNAG, TK_FN, TK_LET, TK_MUT, TK_AND, TK_OR from "./token.poodle"
+retrieve TK_NOT, TK_IN, TK_INTT, TK_FLOATT, TK_STRT, TK_BOOLT from "./token.poodle"
+retrieve TK_DICTT, TK_SETT, TK_MATRIXT from "./token.poodle"
+retrieve check, check_eq_i, check_eq_s from "./../util/testutil.poodle"
+
+# Lex all tokens of a source and return the token array.
+fn lex_src(src: str): [Token]:
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    fetch lex_all(lex)
+
+fn kind_at(toks: [Token], i: int): int:
+    fetch toks[i].kind
+
+fn lexeme_at(toks: [Token], i: int): str:
+    fetch toks[i].lexeme_str()
+
+# --- literal scanning ---
+
+fn test_keywords():
+    let toks: [Token] = lex_src("bark fetch sit stay loop sniff esniff else\n")
+    check_eq_i(toks[0].kind, TK_BARK, "kw bark")
+    check_eq_i(toks[1].kind, TK_FETCH, "kw fetch")
+    check_eq_i(toks[2].kind, TK_SIT, "kw sit")
+    check_eq_i(toks[3].kind, TK_STAY, "kw stay")
+    check_eq_i(toks[4].kind, TK_LOOP, "kw loop")
+    check_eq_i(toks[5].kind, TK_SNIFF, "kw sniff")
+    check_eq_i(toks[6].kind, TK_ESNIFF, "kw esniff")
+    check_eq_i(toks[7].kind, TK_ELSE, "kw else")
+
+fn test_keywords_disambiguation():
+    # Identifiers that look like keyword prefixes stay identifiers.
+    let toks: [Token] = lex_src("barky fetchy inner enumx errant\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "barky ident")
+    check_eq_i(toks[1].kind, TK_IDENT, "fetchy ident")
+    check_eq_i(toks[2].kind, TK_IDENT, "inner ident")
+    check_eq_i(toks[3].kind, TK_IDENT, "enumx ident")
+    check_eq_i(toks[4].kind, TK_IDENT, "errant ident")
+
+fn test_number_literals():
+    let toks: [Token] = lex_src("42 0x1F 0b1010 3.14 1e10 2.5e-3 0Xff 0B01\n")
+    check_eq_i(toks[0].kind, TK_INT, "dec int")
+    check_eq_i(toks[1].kind, TK_INT, "hex int")
+    check_eq_i(toks[2].kind, TK_INT, "bin int")
+    check_eq_i(toks[3].kind, TK_FLOAT, "float")
+    check_eq_i(toks[4].kind, TK_FLOAT, "exp float")
+    check_eq_i(toks[5].kind, TK_FLOAT, "neg exp float")
+    check_eq_i(toks[6].kind, TK_INT, "upper hex")
+    check_eq_i(toks[7].kind, TK_INT, "upper bin")
+    check_eq_s(lexeme_at(toks, 1), "0x1F", "hex lexeme")
+    check_eq_s(lexeme_at(toks, 4), "1e10", "exp lexeme")
+
+fn test_number_error_tokens():
+    let toks: [Token] = lex_src("0x 0b\n")
+    check_eq_i(toks[0].kind, TK_ERROR, "bad hex prefix")
+    check_eq_i(toks[1].kind, TK_ERROR, "bad bin prefix")
+
+fn test_string_literals():
+    let toks: [Token] = lex_src("\"hi\" r\"raw\\n\" \"esc\\n\\t\\\"\\\\\"\n")
+    check_eq_i(toks[0].kind, TK_STRING, "string")
+    check_eq_i(toks[1].kind, TK_RAWSTRING, "raw string")
+    check_eq_i(toks[2].kind, TK_STRING, "escapes string")
+    check_eq_s(lexeme_at(toks, 1), "r\"raw\\n\"", "raw lexeme")
+
+fn test_multiline_string():
+    let toks: [Token] = lex_src("\"\"\"line one\nline two\"\"\"\n")
+    check_eq_i(toks[0].kind, TK_MULTISTRING, "multiline")
+    check_eq_i(toks[0].line, 1, "multiline start line")
+
+fn test_fstring():
+    let toks: [Token] = lex_src("f\"a {x} b\"\n")
+    check_eq_i(toks[0].kind, TK_FSTRING, "fstring")
+    let toks2: [Token] = lex_src("f\"{{literal}} {arr.join(\", \")}\"\n")
+    check_eq_i(toks2[0].kind, TK_FSTRING, "fstring nested string")
+
+fn test_string_errors():
+    let toks: [Token] = lex_src("\"unterminated\n")
+    check_eq_i(toks[0].kind, TK_ERROR, "unterminated string")
+    let toks2: [Token] = lex_src("r\"unterminated\n")
+    check_eq_i(toks2[0].kind, TK_ERROR, "unterminated raw")
+    let toks3: [Token] = lex_src("\"bad \\q escape\"\n")
+    check_eq_i(toks3[0].kind, TK_ERROR, "invalid escape")
+    let toks4: [Token] = lex_src("f\"bad {x\n")
+    check_eq_i(toks4[0].kind, TK_ERROR, "unterminated fstring")
+
+# --- operators ---
+
+fn test_operators():
+    let toks: [Token] = lex_src("+ - * ** / % & | ^ ~ << >> < <= > >= == != = => .. |> . , : ( ) [ ] { }\n")
+    let expected: [int] = [
+        TK_PLUS, TK_MINUS, TK_STAR, TK_POW, TK_SLASH, TK_PERCENT,
+        TK_AMP, TK_PIPE, TK_CARET, TK_TILDE, TK_SHL, TK_SHR,
+        TK_LESS, TK_LESSEQ, TK_GREATER, TK_GREATEREQ, TK_EQEQ, TK_BANGEQ,
+        TK_EQ, TK_FATARROW, TK_DOTDOT, TK_PARROW, TK_DOT, TK_COMMA,
+TK_COLON, TK_LPAREN, TK_RPAREN, TK_LBRACKET, TK_RBRACKET,
+        TK_LBRACE, TK_RBRACE
+    ]
+    loop i in 0..expected.length():
+        let label: str = f"op {i}"
+        check_eq_i(toks[i].kind, expected[i], label)
+
+fn test_compound_assign():
+    let toks: [Token] = lex_src("+= -= *= **= /= %= &= |= ^= <<= >>=\n")
+    let expected: [int] = [TK_PLUSEQ, TK_MINUSEQ, TK_STAREQ, TK_POWEQ,
+        TK_SLASHEQ, TK_PERCENTEQ, TK_AMPEQ, TK_PIPEEQ, TK_CARETEQ,
+        TK_SHLEQ, TK_SHREQ]
+    loop i in 0..expected.length():
+        check_eq_i(toks[i].kind, expected[i], f"compound {i}")
+
+fn test_bang_error():
+    let toks: [Token] = lex_src("! \n")
+    check_eq_i(toks[0].kind, TK_ERROR, "bang error")
+    check_eq_s(lexeme_at(toks, 0), "unexpected character '!'", "bang message")
+
+# --- indentation ---
+
+fn test_indent_dedent():
+    let toks: [Token] = lex_src("fn f():\n    bark(1)\n    bark(2)\nbark(3)\n")
+    # fn f ( ) : NEWLINE INDENT bark(1) NEWLINE bark(2) NEWLINE DEDENT bark(3) NEWLINE EOF
+    check_eq_i(toks[6].kind, TK_INDENT, "indent")
+    check_eq_i(toks[6].line, 2, "indent line")
+    check_eq_i(toks[17].kind, TK_DEDENT, "dedent")
+    check_eq_i(toks[17].line, 4, "dedent line")
+    check_eq_i(toks[18].kind, TK_BARK, "after dedent")
+
+fn test_nested_indentation():
+    let toks: [Token] = lex_src("a:\n    b:\n        c\n    d\ne\n")
+    # a : NEWLINE INDENT b : NEWLINE INDENT c NEWLINE DEDENT d NEWLINE DEDENT e NEWLINE EOF
+    check_eq_i(toks[3].kind, TK_INDENT, "i1")
+    check_eq_i(toks[7].kind, TK_INDENT, "i2")
+    check_eq_i(toks[10].kind, TK_DEDENT, "d1")
+    check_eq_i(toks[13].kind, TK_DEDENT, "d2")
+
+fn test_blank_lines_skipped():
+    let toks: [Token] = lex_src("a\n\n\nb\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a")
+    check_eq_i(toks[2].kind, TK_IDENT, "b")
+
+fn test_comment_lines_skipped():
+    let toks: [Token] = lex_src("a\n# comment\nb\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a0")
+    check_eq_i(toks[2].kind, TK_IDENT, "b0")
+    check_eq_s(lexeme_at(toks, 2), "b", "b lexeme")
+
+fn test_inline_comment():
+    let toks: [Token] = lex_src("a # trailing\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a1")
+    check_eq_i(toks[1].kind, TK_NEWLINE, "nl after comment")
+
+fn test_block_comment_single_line():
+    let toks: [Token] = lex_src("a #| block |# b\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a2")
+    check_eq_i(toks[1].kind, TK_IDENT, "b2")
+
+fn test_block_comment_multiline():
+    let toks: [Token] = lex_src("a\n#| line1\n   line2 |#\nb\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a3")
+    check_eq_i(toks[2].kind, TK_IDENT, "b3")
+
+fn test_nested_block_comments():
+    let toks: [Token] = lex_src("a #| out #| in |# out |# b\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a4")
+    check_eq_i(toks[1].kind, TK_IDENT, "b4")
+
+fn test_unterminated_block_comment():
+    let toks: [Token] = lex_src("a #| never closed\n")
+    check_eq_i(toks[1].kind, TK_ERROR, "unterminated block")
+
+fn test_tab_error():
+    let toks: [Token] = lex_src("    a\n\tb\n")
+    check_eq_i(toks[0].kind, TK_INDENT, "lead indent")
+    check_eq_i(toks[1].kind, TK_IDENT, "a5")
+    check_eq_i(toks[3].kind, TK_ERROR, "tab error")
+    check_eq_s(lexeme_at(toks, 3), "tab character found, Pepper uses spaces", "tab message")
+
+fn test_bad_dedent():
+    let toks: [Token] = lex_src("a:\n    b\n  c\n")
+    # dedent from 4 to 2 is not an existing level -> error token
+    mut err_idx: int = -1
+    loop i in 0..toks.length():
+        sniff toks[i].kind == TK_ERROR:
+            err_idx = i
+    check(err_idx != -1, "bad dedent error")
+
+fn test_indent_not_multiple_of_4():
+    let toks: [Token] = lex_src("a:\n     b\n")
+    mut err_idx: int = -1
+    loop i in 0..toks.length():
+        sniff toks[i].kind == TK_ERROR:
+            err_idx = i
+    check(err_idx != -1, "non-4 indent error")
+
+# --- paren suppression ---
+
+fn test_newline_suppressed_in_parens():
+    let toks: [Token] = lex_src("foo(\n    1,\n    2\n)\n")
+    # no NEWLINE tokens between ( and )
+    check_eq_i(toks[0].kind, TK_IDENT, "foo")
+    check_eq_i(toks[1].kind, TK_LPAREN, "lparen")
+    check_eq_i(toks[2].kind, TK_INT, "one")
+    check_eq_i(toks[3].kind, TK_COMMA, "comma")
+    check_eq_i(toks[4].kind, TK_INT, "two")
+    check_eq_i(toks[5].kind, TK_RPAREN, "rparen")
+
+# --- line/column tracking ---
+
+fn test_line_and_column():
+    let toks: [Token] = lex_src("abc\n    def\n")
+    check_eq_i(toks[0].line, 1, "line 1")
+    check_eq_i(toks[0].col, 1, "col 1")
+    check_eq_i(toks[1].kind, TK_NEWLINE, "nl")
+    check_eq_i(toks[1].col, 0, "nl col 0")
+    check_eq_i(toks[2].kind, TK_INDENT, "indent tok")
+    check_eq_i(toks[3].kind, TK_IDENT, "def")
+    check_eq_i(toks[3].line, 2, "line 2")
+    check_eq_i(toks[3].col, 5, "col 5")
+
+# --- EOF handling ---
+
+fn test_eof_no_trailing_newline():
+    let toks: [Token] = lex_src("abc")
+    check_eq_i(toks[0].kind, TK_IDENT, "abc")
+    check_eq_i(toks[1].kind, TK_NEWLINE, "synthetic newline")
+    check_eq_i(toks[2].kind, TK_EOF, "eof")
+
+fn test_eof_after_newline():
+    let toks: [Token] = lex_src("abc\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "abc2")
+    check_eq_i(toks[1].kind, TK_NEWLINE, "real newline")
+    check_eq_i(toks[2].kind, TK_EOF, "eof2")
+
+fn test_empty_source():
+    let toks: [Token] = lex_src("")
+    check_eq_i(toks[0].kind, TK_EOF, "empty eof")
+
+fn test_eof_flushes_dedents():
+    let toks: [Token] = lex_src("a:\n    b\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a6")
+    check_eq_i(toks[3].kind, TK_INDENT, "i3")
+    check_eq_i(toks[4].kind, TK_IDENT, "b6")
+    check_eq_i(toks[5].kind, TK_NEWLINE, "nl4")
+    check_eq_i(toks[6].kind, TK_DEDENT, "flush dedent")
+    check_eq_i(toks[7].kind, TK_EOF, "eof3")
+
+# --- paw/trick kinds print as (null) in dumps (parity) ---
+
+fn test_paw_trick_kinds():
+    let toks: [Token] = lex_src("paw trick\n")
+    check_eq_i(toks[0].kind, TK_PAW, "paw kind")
+    check_eq_i(toks[1].kind, TK_TRICK, "trick kind")
+
+# --- CRLF handling ---
+
+fn test_crlf_newlines():
+    let toks: [Token] = lex_src("a\r\nb\r\n")
+    check_eq_i(toks[0].kind, TK_IDENT, "a7")
+    check_eq_i(toks[1].kind, TK_NEWLINE, "crlf nl")
+    check_eq_i(toks[2].kind, TK_IDENT, "b7")
+
+# --- non-ASCII bytes in strings ---
+
+fn test_unicode_string():
+    let toks: [Token] = lex_src("\"caf\u00e9!\"\n")
+    check_eq_i(toks[0].kind, TK_STRING, "unicode string")
+    check_eq_i(toks[0].line, 1, "unicode line")
+    check(toks[0].lexeme.length() == 8, "unicode lexeme bytes")
+
+test_keywords()
+bark("M1")
+test_keywords_disambiguation()
+bark("M2")
+test_number_literals()
+bark("M3")
+test_number_error_tokens()
+bark("M4")
+test_string_literals()
+bark("M5")
+test_multiline_string()
+bark("M6")
+test_fstring()
+bark("M7")
+test_string_errors()
+bark("M8")
+test_operators()
+bark("M9")
+test_compound_assign()
+bark("M10")
+test_bang_error()
+bark("M11")
+test_indent_dedent()
+bark("M12")
+test_nested_indentation()
+bark("M13")
+test_blank_lines_skipped()
+bark("M14")
+test_comment_lines_skipped()
+bark("M15")
+test_inline_comment()
+test_block_comment_single_line()
+test_block_comment_multiline()
+test_nested_block_comments()
+test_unterminated_block_comment()
+test_tab_error()
+test_bad_dedent()
+test_indent_not_multiple_of_4()
+test_newline_suppressed_in_parens()
+test_line_and_column()
+test_eof_no_trailing_newline()
+test_eof_after_newline()
+test_empty_source()
+test_eof_flushes_dedents()
+test_paw_trick_kinds()
+test_crlf_newlines()
+test_unicode_string()
+bark("LEXER TESTS OK")
+
+
+

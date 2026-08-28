@@ -1,0 +1,13 @@
+# Minimal in-language test harness (roadmap G6), built on the assert builtin:
+# a failing check aborts with diagnostics; a passing check prints "ok <label>".
+# Top-level helpers are `fn` (a `trick` is a breed method in Pepper).
+
+fn check(cond: bool, label: str):
+    assert(cond)
+    bark(f"ok {label}")
+
+fn check_eq_i(a: int, b: int, label: str):
+    check(a == b, label)
+
+fn check_eq_s(a: str, b: str, label: str):
+    check(a == b, label)

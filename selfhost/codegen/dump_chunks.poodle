@@ -1,0 +1,45 @@
+# Chunk-dump parity driver: parses + checks + compiles a file with the
+# self-hosted toolchain, then prints the recursive chunk disassembly to
+# stdout in stage-0's format.
+#
+# Usage: pepper run selfhost/codegen/dump_chunks.poodle <file.poodle>
+
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve Checker from "./../checker/checker.poodle"
+retrieve path_dirname from "./../checker/checker.poodle"
+retrieve PT from "./../checker/types.poodle"
+retrieve compile_program, Ctx from "./codegen.poodle"
+retrieve Disassembler from "./codegen_disasm.poodle"
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+retrieve read_file, write from "io"
+retrieve args, exit from "os"
+
+fn main():
+    let av: [str] = args()
+    sniff av.length() < 1:
+        bark("dump_chunks.poodle: expected a file path argument")
+        exit(2)
+    let src: str = read_file(av[0])
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        bark("parse error")
+        exit(2)
+    let c: Checker = Checker.init()
+    c.module_dir = path_dirname(av[0])
+    c.chk(prog, PT.blank())
+    sniff c.had_error:
+        bark("type error")
+        exit(2)
+    let ctx: Ctx = Ctx.init()
+    ctx.module_dir = path_dirname(av[0])
+    let pf = compile_program(ctx, prog)
+    let d: Disassembler = Disassembler.init(ctx)
+    d.chunk_header(av[0])
+    d.walk(pf.chunk)
+    write(1, d.out.to_str())
+main()

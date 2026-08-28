@@ -118,6 +118,10 @@ typedef struct {
  * Returns a CompileResult with the ObjFunction holding the bytecode. */
 CompileResult compile(ASTNode* program, const char* source, bool repl_mode);
 
+/* Base directory for resolving local-module imports (dirname of the main
+ * source file). NULL/empty means resolve relative to the process CWD. */
+void compiler_set_module_dir(const char* dir);
+
 /* Backward-compatible macro for REPL compilation. */
 #define compile_repl(p, s) compile((p), (s), true)
 

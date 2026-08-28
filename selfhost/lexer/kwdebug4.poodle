@@ -1,0 +1,14 @@
+retrieve Lexer, lex_all from "./lexer.poodle"
+retrieve tk_name, TK_INDENT, TK_DEDENT from "./token.poodle"
+retrieve check_eq_i from "./../util/testutil.poodle"
+
+fn lex_src(src: str): [Token]:
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    fetch lex_all(lex)
+
+let toks = lex_src("a:\n    b:\n        c\n    d\ne\n")
+check_eq_i(toks[3].kind, TK_INDENT, "i1")
+check_eq_i(toks[7].kind, TK_INDENT, "i2")
+check_eq_i(toks[10].kind, TK_DEDENT, "d1")
+check_eq_i(toks[13].kind, TK_DEDENT, "d2")
+bark("NESTED OK")

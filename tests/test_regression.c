@@ -509,6 +509,56 @@ void test_closure_capture(void) {
     TEST_ASSERT_EQUAL_STRING("3\n", captured_output);
 }
 
+/* ========== Nested-loop break/continue patching ==========
+ *
+ * Pending break/continue jumps must behave like a stack: a nested loop's
+ * jumps may not clobber the outer loop's registered-but-unpatched entries.
+ * This regressed as silently mis-patched OP_JUMP placeholders (target
+ * 65560), making an inner 'sit' abort the enclosing function. */
+
+void test_nested_loop_break_patches(void) {
+    InterpretResult r = run_program(
+        "fn f(): int:\n"
+        "    mut total = 0\n"
+        "    mut k = 0\n"
+        "    loop while k < 3:\n"
+        "        sniff k == 9:\n"
+        "            sit\n"
+        "        mut p = 0\n"
+        "        loop while p < 2:\n"
+        "            sniff p == 1:\n"
+        "                sit\n"
+        "            total = total + 1\n"
+        "            p = p + 1\n"
+        "        total = total + 10\n"
+        "        k = k + 1\n"
+        "    fetch total\n"
+        "bark(f())\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    TEST_ASSERT_EQUAL_STRING("33\n", captured_output);
+}
+
+void test_nested_each_break_and_continue(void) {
+    InterpretResult r = run_program(
+        "mut total = 0\n"
+        "loop x in [1, 2, 3]:\n"
+        "    sniff x == 3:\n"
+        "        sit\n"
+        "    loop y in [10, 20]:\n"
+        "        sniff y == 20:\n"
+        "            stay\n"
+        "        sniff x == 2:\n"
+        "            sit\n"
+        "        total += y\n"
+        "    total += 1\n"
+        "bark(total)\n");
+    TEST_ASSERT_EQUAL_INT(INTERPRET_OK, r);
+    /* x=1: inner adds 10 then stays at 20; +1 -> 11.
+     * x=2: inner 'sit' at y==10 exits only the inner loop; +1 -> 12.
+     * x=3: outer sit before reaching the inner loop. */
+    TEST_ASSERT_EQUAL_STRING("12\n", captured_output);
+}
+
 /* ========== Compound assignment ========== */
 
 void test_compound_assignment(void) {
@@ -630,6 +680,8 @@ int main(void) {
     RUN_TEST(test_matrix_ops);
     RUN_TEST(test_dig_bone_match);
     RUN_TEST(test_closure_capture);
+    RUN_TEST(test_nested_loop_break_patches);
+    RUN_TEST(test_nested_each_break_and_continue);
 
     /* Compound assignment */
     RUN_TEST(test_compound_assignment);

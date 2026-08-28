@@ -19,6 +19,7 @@ typedef enum PepperTypeKind {
     TYPE_SET,       /* set type set[T] -- element_type */
     TYPE_TUPLE,     /* tuple type (int, str, bool) -- element_types gives per-position types */
     TYPE_MATRIX,    /* matrix type -- 2D numeric array, no inner types */
+    TYPE_BYTES,     /* bytes type -- fixed-length mutable byte buffer */
     TYPE_BREED,     /* breed (user-defined struct type) */
     TYPE_ENUM,      /* enum (int-backed named constant set) */
     TYPE_FUNCTION,  /* first-class function type fn(T1, T2): R */
@@ -55,6 +56,7 @@ static const PepperType TYPE_STR_VAL   = { TYPE_STR, {{0}} };
 static const PepperType TYPE_VOID_VAL  = { TYPE_VOID, {{0}} };
 static const PepperType TYPE_ERROR_VAL = { TYPE_ERROR, {{0}} };
 static const PepperType TYPE_MATRIX_VAL = { TYPE_MATRIX, {{0}} };
+static const PepperType TYPE_BYTES_VAL = { TYPE_BYTES, {{0}} };
 
 /* Return a human-readable name for a type.
  * For simple types: "int", "str", etc.
@@ -91,6 +93,19 @@ typedef struct {
  * Takes the AST root from ParseResult.program and the original source string.
  * All allocations come from the provided arena. */
 CheckResult check(ASTNode* program, const char* source, Arena* arena);
+
+/* ---------- Type trace (--dump-types) ----------
+ * While enabled, every node visit during checking records the computed type.
+ * The dumper walks the AST and looks nodes up here. Enable before check(),
+ * then walk with checker_type_trace_find(). */
+
+void checker_type_trace_enable(bool on);
+bool checker_type_trace_find(const ASTNode* node, PepperType* out);
+
+/* Set the directory used to resolve local (file) module imports during
+ * checking. Pass the dirname of the file being checked; NULL (default)
+ * resolves module paths as-is. Mirrors the runtime's relative resolution. */
+void checker_set_module_dir(const char* dir);
 
 /* Format a type error into a Rust-style diagnostic string.
  * Writes into buf (up to buf_size bytes). Returns number of bytes written.

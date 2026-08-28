@@ -1,0 +1,221 @@
+# Token kinds and the Token breed for the self-hosted lexer.
+#
+# `kind` is an int mirroring the C lexer's TokenType ordinal (see
+# src/lexer/token.h). We deliberately use ints, not a Pepper enum: Pepper
+# enums cannot be converted to their integer value, and parity with the C
+# lexer's --dump-tokens output requires exact ordinals and names.
+#
+# TK_NAMES must stay in EXACTLY the same order as the C TokenType enum so
+# that token_type_name() (src/lexer/token.c) and tk_name() agree byte-for-byte.
+
+
+retrieve ord_at, chr from "str"
+
+# ---- Name table (order = C TokenType) ----
+
+let TK_NAMES: [str] = [
+    "(", ")", "[", "]", "{", "}", ",", ".", ":", "+", "-", "*", "**", "**=",
+    "/", "%", "&", "|", "^", "~", "<<", ">>", "|>",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+    "=", "==", "!", "!=", "<", "<=", ">", ">=", "=>", "..",
+    "IDENTIFIER", "STRING", "RAW_STRING", "MULTILINE_STRING", "INT", "FLOAT", "FSTRING",
+    "bark", "retrieve", "from", "fetch", "sit", "stay", "loop", "sniff",
+    "esniff", "else", "true", "false", "breed", "enum",
+    "paw", "trick",
+    "extends", "override", "super",
+    "dig", "bone",
+    "ok", "err", "something", "nothing", "snag",
+    "fn", "let", "mut", "and", "or", "not", "in",
+    "int", "float", "str", "bool", "dict", "set", "matrix",
+    "INDENT", "DEDENT", "NEWLINE",
+    "EOF", "ERROR"
+]
+
+fn tk_name(k: int): str:
+    sniff k >= 0 and k < TK_NAMES.length():
+        fetch TK_NAMES[k]
+    fetch "<unknown>"
+
+# Index of a name (used to build the kind constants below). Returns -1 if the
+# name is not in the table (programming error at module-load time).
+fn tk_index(name: str): int:
+    loop i in 0..TK_NAMES.length():
+        sniff TK_NAMES[i] == name:
+            fetch i
+    fetch -1
+
+# ---- Kind constants (derived once at load; mirrors C TokenType) ----
+
+let TK_LPAREN: int = tk_index("(")
+let TK_RPAREN: int = tk_index(")")
+let TK_LBRACKET: int = tk_index("[")
+let TK_RBRACKET: int = tk_index("]")
+let TK_LBRACE: int = tk_index("{")
+let TK_RBRACE: int = tk_index("}")
+let TK_COMMA: int = tk_index(",")
+let TK_DOT: int = tk_index(".")
+let TK_COLON: int = tk_index(":")
+let TK_PLUS: int = tk_index("+")
+let TK_MINUS: int = tk_index("-")
+let TK_STAR: int = tk_index("*")
+let TK_POW: int = tk_index("**")
+let TK_POWEQ: int = tk_index("**=")
+let TK_SLASH: int = tk_index("/")
+let TK_PERCENT: int = tk_index("%")
+let TK_AMP: int = tk_index("&")
+let TK_PIPE: int = tk_index("|")
+let TK_CARET: int = tk_index("^")
+let TK_TILDE: int = tk_index("~")
+let TK_SHL: int = tk_index("<<")
+let TK_SHR: int = tk_index(">>")
+let TK_PARROW: int = tk_index("|>")
+let TK_PLUSEQ: int = tk_index("+=")
+let TK_MINUSEQ: int = tk_index("-=")
+let TK_STAREQ: int = tk_index("*=")
+let TK_SLASHEQ: int = tk_index("/=")
+let TK_PERCENTEQ: int = tk_index("%=")
+let TK_AMPEQ: int = tk_index("&=")
+let TK_PIPEEQ: int = tk_index("|=")
+let TK_CARETEQ: int = tk_index("^=")
+let TK_SHLEQ: int = tk_index("<<=")
+let TK_SHREQ: int = tk_index(">>=")
+let TK_EQ: int = tk_index("=")
+let TK_EQEQ: int = tk_index("==")
+let TK_BANG: int = tk_index("!")
+let TK_BANGEQ: int = tk_index("!=")
+let TK_LESS: int = tk_index("<")
+let TK_LESSEQ: int = tk_index("<=")
+let TK_GREATER: int = tk_index(">")
+let TK_GREATEREQ: int = tk_index(">=")
+let TK_FATARROW: int = tk_index("=>")
+let TK_DOTDOT: int = tk_index("..")
+let TK_IDENT: int = tk_index("IDENTIFIER")
+let TK_STRING: int = tk_index("STRING")
+let TK_RAWSTRING: int = tk_index("RAW_STRING")
+let TK_MULTISTRING: int = tk_index("MULTILINE_STRING")
+let TK_INT: int = tk_index("INT")
+let TK_FLOAT: int = tk_index("FLOAT")
+let TK_FSTRING: int = tk_index("FSTRING")
+let TK_BARK: int = tk_index("bark")
+let TK_RETRIEVE: int = tk_index("retrieve")
+let TK_FROM: int = tk_index("from")
+let TK_FETCH: int = tk_index("fetch")
+let TK_SIT: int = tk_index("sit")
+let TK_STAY: int = tk_index("stay")
+let TK_LOOP: int = tk_index("loop")
+let TK_SNIFF: int = tk_index("sniff")
+let TK_ESNIFF: int = tk_index("esniff")
+let TK_ELSE: int = tk_index("else")
+let TK_TRUE: int = tk_index("true")
+let TK_FALSE: int = tk_index("false")
+let TK_BREED: int = tk_index("breed")
+let TK_ENUM: int = tk_index("enum")
+let TK_PAW: int = tk_index("paw")
+let TK_TRICK: int = tk_index("trick")
+let TK_EXTENDS: int = tk_index("extends")
+let TK_OVERRIDE: int = tk_index("override")
+let TK_SUPER: int = tk_index("super")
+let TK_DIG: int = tk_index("dig")
+let TK_BONE: int = tk_index("bone")
+let TK_OK: int = tk_index("ok")
+let TK_ERR: int = tk_index("err")
+let TK_SOMETHING: int = tk_index("something")
+let TK_NOTHING: int = tk_index("nothing")
+let TK_SNAG: int = tk_index("snag")
+let TK_FN: int = tk_index("fn")
+let TK_LET: int = tk_index("let")
+let TK_MUT: int = tk_index("mut")
+let TK_AND: int = tk_index("and")
+let TK_OR: int = tk_index("or")
+let TK_NOT: int = tk_index("not")
+let TK_IN: int = tk_index("in")
+let TK_INTT: int = tk_index("int")
+let TK_FLOATT: int = tk_index("float")
+let TK_STRT: int = tk_index("str")
+let TK_BOOLT: int = tk_index("bool")
+let TK_DICTT: int = tk_index("dict")
+let TK_SETT: int = tk_index("set")
+let TK_MATRIXT: int = tk_index("matrix")
+let TK_INDENT: int = tk_index("INDENT")
+let TK_DEDENT: int = tk_index("DEDENT")
+let TK_NEWLINE: int = tk_index("NEWLINE")
+let TK_EOF: int = tk_index("EOF")
+let TK_ERROR: int = tk_index("ERROR")
+breed Token:
+    kind: int
+    lexeme: bytes
+    line: int
+    col: int
+
+    trick lexeme_str(): str:
+        fetch paw.lexeme.to_str()
+
+    trick kind_name(): str:
+        fetch tk_name(paw.kind)
+
+# Name -> ordinal table (lets consumers look up kinds without importing
+# dozens of individual names, keeping their script-level pools small).
+# Keys use the C-enum spelling: "TK_" + uppercased name ("TK_INT", "TK_AND").
+mut TOKEN_KINDS: dict[str, int] = {}
+
+fn fill_token_kinds():
+    loop i in 0..TK_NAMES.length():
+        let raw: str = TK_NAMES[i]
+        mut up: str = ""
+        loop j in 0..raw.length():
+            let c: int = ord_at(raw, j)
+            sniff c >= 97 and c <= 122:
+                up = up + chr(c - 32)
+            else:
+                up = up + chr(c)
+        # First wins: the canonical uppercase spellings ("INT") precede the
+        # keyword spellings ("int") that would otherwise collide.
+        sniff not TOKEN_KINDS.has("TK_" + up):
+            TOKEN_KINDS["TK_" + up] = i
+    # Aliases for the shortened spellings used by the toolchain modules.
+    TOKEN_KINDS["TK_RAWSTRING"] = tk_index("RAW_STRING")
+    TOKEN_KINDS["TK_MULTISTRING"] = tk_index("MULTILINE_STRING")
+    TOKEN_KINDS["TK_IDENT"] = tk_index("IDENTIFIER")
+    TOKEN_KINDS["TK_PLUS"] = tk_index("+")
+    TOKEN_KINDS["TK_MINUS"] = tk_index("-")
+    TOKEN_KINDS["TK_STAR"] = tk_index("*")
+    TOKEN_KINDS["TK_SLASH"] = tk_index("/")
+    TOKEN_KINDS["TK_PERCENT"] = tk_index("%")
+    TOKEN_KINDS["TK_POW"] = tk_index("**")
+    TOKEN_KINDS["TK_AMP"] = tk_index("&")
+    TOKEN_KINDS["TK_PIPE"] = tk_index("|")
+    TOKEN_KINDS["TK_CARET"] = tk_index("^")
+    TOKEN_KINDS["TK_SHL"] = tk_index("<<")
+    TOKEN_KINDS["TK_SHR"] = tk_index(">>")
+    TOKEN_KINDS["TK_EQEQ"] = tk_index("==")
+    TOKEN_KINDS["TK_BANGEQ"] = tk_index("!=")
+    TOKEN_KINDS["TK_LESS"] = tk_index("<")
+    TOKEN_KINDS["TK_LESSEQ"] = tk_index("<=")
+    TOKEN_KINDS["TK_GREATER"] = tk_index(">")
+    TOKEN_KINDS["TK_GREATEREQ"] = tk_index(">=")
+    TOKEN_KINDS["TK_AND"] = tk_index("and")
+    TOKEN_KINDS["TK_OR"] = tk_index("or")
+    TOKEN_KINDS["TK_NOT"] = tk_index("not")
+    TOKEN_KINDS["TK_DOTDOT"] = tk_index("..")
+    TOKEN_KINDS["TK_LPAREN"] = tk_index("(")
+    TOKEN_KINDS["TK_RPAREN"] = tk_index(")")
+    TOKEN_KINDS["TK_LBRACKET"] = tk_index("[")
+    TOKEN_KINDS["TK_RBRACKET"] = tk_index("]")
+    TOKEN_KINDS["TK_LBRACE"] = tk_index("{")
+    TOKEN_KINDS["TK_RBRACE"] = tk_index("}")
+    TOKEN_KINDS["TK_COMMA"] = tk_index(",")
+    TOKEN_KINDS["TK_DOT"] = tk_index(".")
+    TOKEN_KINDS["TK_COLON"] = tk_index(":")
+    TOKEN_KINDS["TK_EQ"] = tk_index("=")
+    TOKEN_KINDS["TK_PARROW"] = tk_index("|>")
+    TOKEN_KINDS["TK_FATARROW"] = tk_index("=>")
+    TOKEN_KINDS["TK_INTT"] = tk_index("int")
+    TOKEN_KINDS["TK_FLOATT"] = tk_index("float")
+    TOKEN_KINDS["TK_STRT"] = tk_index("str")
+    TOKEN_KINDS["TK_BOOLT"] = tk_index("bool")
+    TOKEN_KINDS["TK_DICTT"] = tk_index("dict")
+    TOKEN_KINDS["TK_SETT"] = tk_index("set")
+    TOKEN_KINDS["TK_MATRIXT"] = tk_index("matrix")
+    TOKEN_KINDS["TK_TILDE"] = tk_index("~")
+
+fill_token_kinds()

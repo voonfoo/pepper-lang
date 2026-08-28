@@ -1,0 +1,2067 @@
+# Self-hosted bytecode emitter: port of src/compiler/compiler.c + chunk.c
+# (script mode). Byte-parity targets:
+#   - identical opcode streams, jump offsets, and constant-pool ORDER
+#   - identical per-byte line/column attribution
+# The checker must run before compiling: it stamps array element type hints
+# that op("OP_ARRAY_NEW") encodes (same pipeline order as stage-0).
+
+retrieve Token from "./../lexer/token.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve read_file, file_readable from "io"
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+retrieve TOKEN_KINDS from "./../lexer/token.poodle"
+retrieve NODE_KINDS, BONE_KINDS from "./../parser/ast.poodle"
+retrieve OPCODES from "./opcodes.poodle"
+fn op(name: str): int:
+    fetch OPCODES[name]
+
+fn tk(name: str): int:
+    fetch TOKEN_KINDS[name]
+
+fn nk(name: str): int:
+    fetch NODE_KINDS[name]
+
+fn bk(name: str): int:
+    fetch BONE_KINDS[name]
+retrieve ord_at, to_float, chr from "str"
+retrieve pow from "math"
+
+# ---- opcodes (ordinals must match src/compiler/opcode.h) ----
+
+
+
+breed FnDefaults:
+    param_names: [str]
+    defaults: [Node]          # blank entry = no default for that slot
+    param_count: int
+    required_count: int
+
+    trick is_blank(): bool:
+        # param_count -1 marks the "not found" sentinel.
+        fetch paw.param_count == 0 - 1
+
+    static trick none(): FnDefaults:
+        let d: FnDefaults = new_blank_breed(FnDefaults)
+        let pn0: [str] = []
+        let df0: [Node] = []
+        d.param_names = pn0
+        d.defaults = df0
+        d.param_count = 0 - 1
+        d.required_count = 0
+        fetch d
+
+fn nstr(n: int): str:
+    fetch f"{n}"
+
+# ---- constants ----
+
+breed CVal:
+    tag: int        # 0 int, 1 float, 2 bool, 3 str, 4 nil, 5 function
+    i: int
+    f: float
+    b: bool
+    s: str
+
+    trick is_blank(): bool:
+        # tag -1 marks the "no value" sentinel returned by constant folding.
+        fetch paw.tag == 0 - 1
+
+    trick key(): str:
+        # Mirrors C ValueTable equality: values dedup by tag+payload,
+        # functions by identity (uid stored in i for tag 5).
+        sniff paw.tag == 0:
+            fetch "i:" + nstr(paw.i)
+        sniff paw.tag == 1:
+            let raw: bytes = bytes(8)
+            raw.set_f64(0, paw.f)
+            fetch "f:" + nstr(raw.get_u64(0))
+        sniff paw.tag == 2:
+            sniff paw.b:
+                fetch "b:1"
+            fetch "b:0"
+        sniff paw.tag == 3:
+            fetch "s:" + paw.s
+        sniff paw.tag == 4:
+            fetch "n"
+        fetch "o:" + nstr(paw.i)
+
+fn cv_int(n: int): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 0
+    v.i = n
+    fetch v
+
+fn cv_none(): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 0 - 1
+    fetch v
+
+fn cv_float(x: float): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 1
+    v.f = x
+    fetch v
+
+fn cv_bool(x: bool): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 2
+    v.b = x
+    fetch v
+
+fn cv_str(s: str): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 3
+    v.s = s
+    fetch v
+
+# ---- chunk + function model ----
+
+breed Chunk:
+    code: [int]
+    lines: [int]
+    cols: [int]
+    constants: [CVal]
+    const_index: dict[str, int]
+
+    static trick init(): Chunk:
+        let ch: Chunk = new_blank_breed(Chunk)
+        let code0: [int] = []
+        let lines0: [int] = []
+        let cols0: [int] = []
+        let consts0: [CVal] = []
+        let idx0: dict[str, int] = {}
+        ch.code = code0
+        ch.lines = lines0
+        ch.cols = cols0
+        ch.constants = consts0
+        ch.const_index = idx0
+        fetch ch
+
+    trick write(byte: int, line: int, col: int):
+        paw.code.push(byte)
+        paw.lines.push(line)
+        paw.cols.push(col)
+
+    trick add_constant(v: CVal): int:
+        let k: str = v.key()
+        sniff paw.const_index.has(k):
+            fetch paw.const_index[k]
+        paw.constants.push(v)
+        let idx: int = paw.constants.length() - 1
+        paw.const_index[k] = idx
+        fetch idx
+
+breed PFunction:
+    name: str
+    arity: int
+    upvalue_count: int
+    chunk: Chunk
+    uid: int
+
+fn cv_fn(f: PFunction): CVal:
+    let v: CVal = new_blank_breed(CVal)
+    v.tag = 5
+    v.i = f.uid
+    v.s = f.name
+    fetch v
+
+breed ELocal:
+    name: str
+    depth: int
+    mutable: bool
+    captured: bool
+
+breed EUpval:
+    index: int
+    is_local: bool
+
+breed LoopFrame:
+    label: str
+    scope_depth: int
+    frame_id: int
+    is_range: bool
+    continue_target: int
+
+fn new_pfunction_named(name: str, arity: int, uid: int): PFunction:
+    let f: PFunction = new_blank_breed(PFunction)
+    f.name = name
+    f.arity = arity
+    f.upvalue_count = 0
+    f.chunk = Chunk.init()
+    f.uid = uid
+    fetch f
+
+# ---- escape processing (port of process_escapes) ----
+
+fn encode_utf8_cp(cp: int): str:
+    sniff cp <= 127:
+        fetch chr(cp)
+    sniff cp <= 2047:
+        fetch chr(192 | (cp >> 6)) + chr(128 | (cp & 63))
+    sniff cp <= 65535:
+        fetch chr(224 | (cp >> 12)) + chr(128 | ((cp >> 6) & 63)) + chr(128 | (cp & 63))
+    sniff cp <= 1114111:
+        fetch chr(240 | (cp >> 18)) + chr(128 | ((cp >> 12) & 63)) + chr(128 | ((cp >> 6) & 63)) + chr(128 | (cp & 63))
+    fetch chr(239) + chr(191) + chr(189)
+
+fn hex_digit_val(c: int): int:
+    sniff c >= 48 and c <= 57:
+        fetch c - 48
+    sniff c >= 97 and c <= 102:
+        fetch c - 87
+    sniff c >= 65 and c <= 70:
+        fetch c - 55
+    fetch 0
+
+fn process_escapes(src: str): str:
+    let n: int = src.length()
+    mut out: str = ""
+    mut i: int = 0
+    loop while i < n:
+        sniff src.slice(i, i + 1) == "\\" and i + 1 < n:
+            let esc: str = src.slice(i + 1, i + 2)
+            sniff esc == "n":
+                out = out + "\n"
+                i = i + 2
+            esniff esc == "t":
+                out = out + "\t"
+                i = i + 2
+            esniff esc == "\\":
+                out = out + "\\"
+                i = i + 2
+            esniff esc == "\"":
+                out = out + "\""
+                i = i + 2
+            esniff esc == "0":
+                out = out + chr(0)
+                i = i + 2
+            esniff esc == "r":
+                out = out + "\r"
+                i = i + 2
+            esniff esc == "u":
+                sniff i + 5 < n:
+                    mut cp: int = 0
+                    loop k in 0..4:
+                        cp = (cp << 4) | hex_digit_val(ord_at(src, i + 2 + k))
+                    out = out + encode_utf8_cp(cp)
+                    i = i + 6
+                else:
+                    out = out + "\\"
+                    i = i + 1
+            esniff esc == "U":
+                sniff i + 9 < n:
+                    mut cp2: int = 0
+                    loop k2 in 0..8:
+                        cp2 = (cp2 << 4) | hex_digit_val(ord_at(src, i + 2 + k2))
+                    out = out + encode_utf8_cp(cp2)
+                    i = i + 10
+                else:
+                    out = out + "\\"
+                    i = i + 1
+            else:
+                out = out + "\\"
+                i = i + 1
+        else:
+            out = out + src.slice(i, i + 1)
+            i = i + 1
+    fetch out
+
+# ---- module path resolution (mirrors compiler-side enum scanning in C) ----
+
+fn cg_resolve_module(base: str, module_path: str): str:
+    mut m: str = module_path
+    sniff m.length() >= 2 and m.slice(0, 1) == "." and (m.slice(1, 2) == "/" or m.slice(1, 2) == "\\"):
+        m = m.slice(2, m.length())
+    # Join with the importing file's directory when one is set.
+    sniff base.length() > 0:
+        mut sep: str = "/"
+        sniff base.slice(base.length() - 1, base.length()) == "/" or base.slice(base.length() - 1, base.length()) == "\\":
+            sep = ""
+        fetch base + sep + m
+    fetch m
+
+fn ends_with_poodle_cg(p: str): bool:
+    let n: int = p.length()
+    sniff n < 7:
+        fetch false
+    fetch p.slice(n - 7, n) == ".poodle"
+
+# Scan a local module's top-level enums so member references compile to int
+breed Ctx:
+    module_dir: str        # base dir for local-module resolution
+    breed_fields: dict[str, [str]]
+    enum_values: dict[str, dict[str, int]]
+    fn_defaults: dict[str, FnDefaults]
+    scanned_modules: dict[str, [str]]
+    pfunctions: dict[int, PFunction]
+    fn_uid: int
+
+    static trick init(): Ctx:
+        let t: Ctx = new_blank_breed(Ctx)
+        let bf: dict[str, [str]] = {}
+        let ev: dict[str, dict[str, int]] = {}
+        let fd: dict[str, FnDefaults] = {}
+        let sm: dict[str, [str]] = {}
+        let pf: dict[int, PFunction] = {}
+        t.breed_fields = bf
+        t.enum_values = ev
+        t.fn_defaults = fd
+        t.scanned_modules = sm
+        t.pfunctions = pf
+        t.fn_uid = 0
+        t.module_dir = ""
+        fetch t
+
+    trick new_pfunction(name: str, arity: int): PFunction:
+        paw.fn_uid = paw.fn_uid + 1
+        let f: PFunction = new_pfunction_named(name, arity, paw.fn_uid)
+        paw.pfunctions[f.uid] = f
+        fetch f
+
+    trick pfunction_by_uid(uid: int): PFunction:
+        fetch paw.pfunctions[uid]
+
+
+
+
+# constants; returns the module's enum type names (for op("OP_IMPORT") filtering).
+
+fn scan_module_enums(ctx: Ctx, raw_path: str): [str]:
+    let resolved: str = cg_resolve_module(ctx.module_dir, raw_path)
+    mut probe: str = resolved
+    sniff not file_readable(probe) and not ends_with_poodle_cg(probe):
+        probe = probe + ".poodle"
+    sniff ctx.scanned_modules.has(probe):
+        fetch ctx.scanned_modules[probe]
+    let names: [str] = []
+    ctx.scanned_modules[probe] = names
+    let source: str = read_file(probe)
+    let lex: Lexer = Lexer.init(bytes.from_str(source))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        fetch names
+    loop i in 0..prog.program_stmts.length():
+        let stmt: Node = prog.program_stmts[i]
+        sniff stmt.kind == nk("NODE_ENUM_DEF") and not stmt.is_blank():
+            let ename: str = stmt.enum_name.lexeme_str()
+            let members: dict[str, int] = {}
+            loop v in 0..stmt.enum_members.length():
+                let vn: str = stmt.enum_members[v].lexeme_str()
+                members[vn] = stmt.enum_values[v]
+            ctx.enum_values[ename] = members
+            names.push(ename)
+    fetch names
+
+# ---- emitter ----
+
+breed Emitter:
+    blank: bool             # sentinel root marker (unset on dummies)
+    enclosing: Emitter
+    ctx: Ctx
+    fno: PFunction
+    locals: [ELocal]
+    scope_depth: int
+    had_error: bool
+    upvals: [EUpval]
+    super_breed: str
+    innermost_loop_start: int
+    innermost_loop_continue: int
+    innermost_loop_scope: int
+    break_jumps: [int]
+    continue_jumps: [int]
+    is_range_loop: bool
+    loop_frames: [LoopFrame]
+    next_frame_id: int
+    labeled_offsets: [int]
+    labeled_frames: [int]
+    labeled_kinds: [int]
+
+    static trick init(ctx: Ctx, enclosing: Emitter): Emitter:
+        let e: Emitter = new_blank_breed(Emitter)
+        e.blank = false
+        e.ctx = ctx
+        let locals0: [ELocal] = []
+        let upvals0: [EUpval] = []
+        let frames0: [LoopFrame] = []
+        e.enclosing = enclosing
+        e.fno = ctx.new_pfunction("", 0)
+        e.locals = locals0
+        e.scope_depth = 0
+        e.had_error = false
+        e.upvals = upvals0
+        e.super_breed = ""
+        e.innermost_loop_start = 0 - 1
+        e.innermost_loop_continue = 0 - 1
+        e.innermost_loop_scope = 0 - 1
+        let bj0: [int] = []
+        let cj0: [int] = []
+        e.break_jumps = bj0
+        e.continue_jumps = cj0
+        e.is_range_loop = false
+        e.loop_frames = frames0
+        e.next_frame_id = 0
+        let lo0: [int] = []
+        let lf0: [int] = []
+        let lk0: [int] = []
+        e.labeled_offsets = lo0
+        e.labeled_frames = lf0
+        e.labeled_kinds = lk0
+        fetch e
+
+    # ---- low-level emission ----
+
+    trick cur(): Chunk:
+        fetch paw.fno.chunk
+
+    trick emit(byte: int, line: int, col: int):
+        paw.cur().write(byte, line, col)
+
+    trick emit2(b1: int, b2: int, line: int, col: int):
+        paw.emit(b1, line, col)
+        paw.emit(b2, line, col)
+
+    trick add_const(v: CVal): int:
+        fetch paw.cur().add_constant(v)
+
+    trick add_name_const(name: str): int:
+        fetch paw.add_const(cv_str(name))
+
+    trick emit_constant(v: CVal, line: int, col: int):
+        let index: int = paw.add_const(v)
+        sniff index > 65535:
+            paw.had_error = true
+            bark("error: too many constants in one function (limit 65535)")
+            fetch
+        sniff index <= 255:
+            paw.emit2(op("OP_CONSTANT"), index, line, col)
+        else:
+            paw.emit(op("OP_CONSTANT_LONG"), line, col)
+            paw.emit((index >> 8) & 255, line, col)
+            paw.emit(index & 255, line, col)
+
+    trick emit_cidx(index: int, line: int, col: int):
+        sniff index > 255:
+            paw.had_error = true
+            bark("error: too many named constants in one function (limit 256)")
+            paw.emit(0, line, col)
+            fetch
+        paw.emit(index, line, col)
+
+    trick guard_u8(count: int, what: str): int:
+        sniff count < 0 or count > 255:
+            paw.had_error = true
+            bark("error: too many " + what + " (limit 255)")
+            fetch 0
+        fetch count
+
+    trick emit_jump(op: int, line: int, col: int): int:
+        paw.emit(op, line, col)
+        paw.emit(255, line, col)
+        paw.emit(255, line, col)
+        fetch paw.cur().code.length() - 2
+
+    trick patch_jump(offset: int):
+        let jump: int = paw.cur().code.length() - offset - 2
+        sniff jump > 65535:
+            paw.had_error = true
+            bark("error: jump offset too large (" + nstr(jump) + ")")
+            fetch
+        paw.cur().code[offset] = (jump >> 8) & 255
+        paw.cur().code[offset + 1] = jump & 255
+
+    trick emit_loop_op(loop_start: int, line: int, col: int):
+        paw.emit(op("OP_LOOP"), line, col)
+        let offset: int = paw.cur().code.length() - loop_start + 2
+        sniff offset > 65535:
+            paw.had_error = true
+            bark("error: loop body too large (" + nstr(offset) + ")")
+            fetch
+        paw.emit((offset >> 8) & 255, line, col)
+        paw.emit(offset & 255, line, col)
+
+    # ---- scopes / locals / upvalues ----
+
+    trick begin_scope():
+        paw.scope_depth = paw.scope_depth + 1
+
+    trick end_scope(line: int, col: int):
+        loop while paw.locals.length() > 0 and paw.locals[paw.locals.length() - 1].depth == paw.scope_depth:
+            sniff paw.locals[paw.locals.length() - 1].captured:
+                paw.emit(op("OP_CLOSE_UPVALUE"), line, col)
+            else:
+                paw.emit(op("OP_POP"), line, col)
+            paw.locals.pop()
+        paw.scope_depth = paw.scope_depth - 1
+
+    trick add_local(name: str, mutable: bool):
+        let l: ELocal = new_blank_breed(ELocal)
+        l.name = name
+        l.depth = paw.scope_depth
+        l.mutable = mutable
+        l.captured = false
+        paw.locals.push(l)
+
+    trick resolve_local(name: str): int:
+        mut i: int = paw.locals.length() - 1
+        loop while i >= 0:
+            sniff paw.locals[i].name == name:
+                fetch i
+            i = i - 1
+        fetch 0 - 1
+
+    trick add_upval(index: int, is_local: bool): int:
+        loop i in 0..paw.upvals.length():
+            sniff paw.upvals[i].index == index and paw.upvals[i].is_local == is_local:
+                fetch i
+        sniff paw.upvals.length() >= 256:
+            paw.had_error = true
+            bark("error: too many upvalues in function")
+            fetch 0
+        let uv: EUpval = new_blank_breed(EUpval)
+        uv.index = index
+        uv.is_local = is_local
+        paw.upvals.push(uv)
+        paw.fno.upvalue_count = paw.fno.upvalue_count + 1
+        fetch paw.upvals.length() - 1
+
+    trick resolve_upval(name: str): int:
+        sniff paw.enclosing.blank:
+            fetch 0 - 1
+        let local: int = paw.enclosing.resolve_local(name)
+        sniff local != 0 - 1:
+            paw.enclosing.locals[local].captured = true
+            fetch paw.add_upval(local, true)
+        let upvalue: int = paw.enclosing.resolve_upval(name)
+        sniff upvalue != 0 - 1:
+            fetch paw.add_upval(upvalue, false)
+        fetch 0 - 1
+
+    # ---- integer literal parsing (port of parse_int_literal) ----
+
+    trick parse_int_literal(lexeme: str): int:
+        let n: int = lexeme.length()
+        mut body: str = lexeme
+        mut base: int = 10
+        sniff n > 2 and lexeme.slice(0, 1) == "0" and (lexeme.slice(1, 2) == "x" or lexeme.slice(1, 2) == "X"):
+            base = 16
+            body = lexeme.slice(2, n)
+        esniff n > 2 and lexeme.slice(0, 1) == "0" and (lexeme.slice(1, 2) == "b" or lexeme.slice(1, 2) == "B"):
+            base = 2
+            body = lexeme.slice(2, n)
+        mut value: int = 0
+        mut i: int = 0
+        loop while i < body.length():
+            let c: int = ord_at(body, i)
+            mut d: int = 0 - 1
+            sniff c >= 48 and c <= 57:
+                d = c - 48
+            esniff c >= 97 and c <= 102:
+                d = c - 87
+            esniff c >= 65 and c <= 70:
+                d = c - 55
+            sniff d < 0 or d >= base:
+                paw.had_error = true
+                bark("error: malformed integer literal")
+                fetch 0
+            value = value * base + d
+            i = i + 1
+        fetch value
+
+    # ---- literal compilation ----
+
+    trick emit_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let ktok: int = node.literal_value.kind
+        let lexeme: str = node.literal_value.lexeme_str()
+        sniff ktok == tk("TK_INT"):
+            paw.emit_constant(cv_int(paw.parse_int_literal(lexeme)), line, col)
+            fetch
+        sniff ktok == tk("TK_FLOAT"):
+            paw.emit_constant(cv_float(to_float(lexeme)), line, col)
+            fetch
+        sniff ktok == tk("TK_STRING"):
+            paw.emit_constant(cv_str(process_escapes(lexeme.slice(1, lexeme.length() - 1))), line, col)
+            fetch
+        sniff ktok == tk("TK_RAWSTRING"):
+            paw.emit_constant(cv_str(lexeme.slice(2, lexeme.length() - 1)), line, col)
+            fetch
+        sniff ktok == tk("TK_MULTISTRING"):
+            paw.emit_constant(cv_str(process_escapes(lexeme.slice(3, lexeme.length() - 3))), line, col)
+            fetch
+        sniff ktok == tk("TK_TRUE"):
+            paw.emit(op("OP_TRUE"), line, col)
+            fetch
+        sniff ktok == tk("TK_FALSE"):
+            paw.emit(op("OP_FALSE"), line, col)
+            fetch
+        paw.had_error = true
+        bark("error: unknown literal type kind=" + nstr(ktok) + " lex=" + lexeme)
+
+    # ---- constant folding (port of try_fold_constant) ----
+
+    trick fold_int_pow(base: int, exponent: int): int:
+        mut result: int = 1
+        mut b: int = base
+        mut e: int = exponent
+        loop while e > 0:
+            sniff (e & 1) == 1:
+                result = result * b
+            e = e >> 1
+            sniff e > 0:
+                b = b * b
+        fetch result
+
+    trick try_fold(node: Node): CVal:
+        sniff node.is_blank():
+            fetch cv_none()
+        sniff node.kind == nk("NODE_GROUPING"):
+            fetch paw.try_fold(node.group_expr)
+        sniff node.kind == nk("NODE_LITERAL"):
+            let ktok: int = node.literal_value.kind
+            sniff ktok == tk("TK_INT"):
+                fetch cv_int(paw.parse_int_literal(node.literal_value.lexeme_str()))
+            sniff ktok == tk("TK_FLOAT"):
+                fetch cv_float(to_float(node.literal_value.lexeme_str()))
+            sniff ktok == tk("TK_TRUE"):
+                fetch cv_bool(true)
+            sniff ktok == tk("TK_FALSE"):
+                fetch cv_bool(false)
+            fetch cv_none()
+        sniff node.kind == nk("NODE_UNARY"):
+            let operand: CVal = paw.try_fold(node.unary_operand)
+            sniff operand.is_blank():
+                fetch operand
+            sniff node.unary_op == tk("TK_MINUS") and operand.tag == 0:
+                fetch cv_int(0 - operand.i)
+            sniff node.unary_op == tk("TK_MINUS") and operand.tag == 1:
+                fetch cv_float(0.0 - operand.f)
+            sniff node.unary_op == tk("TK_TILDE") and operand.tag == 0:
+                fetch cv_int(~operand.i)
+            fetch cv_none()
+        sniff node.kind != nk("NODE_BINARY"):
+            fetch cv_none()
+        let left: CVal = paw.try_fold(node.binary_left)
+        sniff left.is_blank():
+            fetch left
+        let right: CVal = paw.try_fold(node.binary_right)
+        sniff right.is_blank():
+            fetch right
+        let bop: int = node.binary_op
+        sniff left.tag == 0 and right.tag == 0:
+            let a: int = left.i
+            let b: int = right.i
+            sniff bop == tk("TK_PLUS"):
+                fetch cv_int(a + b)
+            sniff bop == tk("TK_MINUS"):
+                fetch cv_int(a - b)
+            sniff bop == tk("TK_STAR"):
+                fetch cv_int(a * b)
+            sniff bop == tk("TK_SLASH"):
+                sniff b == 0 or b == 0 - 1:
+                    fetch cv_none()
+                fetch cv_int(a / b)
+            sniff bop == tk("TK_PERCENT"):
+                sniff b == 0:
+                    fetch cv_none()
+                fetch cv_int(a % b)
+            sniff bop == tk("TK_POW"):
+                sniff b < 0:
+                    fetch cv_none()
+                fetch cv_int(paw.fold_int_pow(a, b))
+            sniff bop == tk("TK_AMP"):
+                fetch cv_int(a & b)
+            sniff bop == tk("TK_PIPE"):
+                fetch cv_int(a | b)
+            sniff bop == tk("TK_CARET"):
+                fetch cv_int(a ^ b)
+            sniff bop == tk("TK_SHL"):
+                sniff b < 0 or b >= 64:
+                    fetch cv_none()
+                fetch cv_int(a << b)
+            sniff bop == tk("TK_SHR"):
+                sniff b < 0 or b >= 64:
+                    fetch cv_none()
+                fetch cv_int(a >> b)
+            fetch cv_none()
+        sniff left.tag == 1 and right.tag == 1:
+            let x: float = left.f
+            let y: float = right.f
+            sniff bop == tk("TK_PLUS"):
+                fetch cv_float(x + y)
+            sniff bop == tk("TK_MINUS"):
+                fetch cv_float(x - y)
+            sniff bop == tk("TK_STAR"):
+                fetch cv_float(x * y)
+            sniff bop == tk("TK_SLASH"):
+                sniff y == 0.0:
+                    fetch cv_none()
+                fetch cv_float(x / y)
+            sniff bop == tk("TK_POW"):
+                fetch cv_float(pow(x, y))
+            fetch cv_none()
+        sniff bop == tk("TK_POW") and (left.tag == 0 or left.tag == 1) and (right.tag == 0 or right.tag == 1):
+            mut xa: float = 0.0
+            mut xb: float = 0.0
+            sniff left.tag == 0:
+                xa = to_float(nstr(left.i))
+            else:
+                xa = left.f
+            sniff right.tag == 0:
+                xb = to_float(nstr(right.i))
+            else:
+                xb = right.f
+            fetch cv_float(pow(xa, xb))
+        fetch cv_none()
+
+    trick emit_folded(v: CVal, line: int, col: int):
+        sniff v.tag == 2:
+            sniff v.b:
+                paw.emit(op("OP_TRUE"), line, col)
+            else:
+                paw.emit(op("OP_FALSE"), line, col)
+            fetch
+        paw.emit_constant(v, line, col)
+
+    # ---- expressions ----
+
+    trick emit_unary(node: Node):
+        let folded: CVal = paw.try_fold(node)
+        sniff not folded.is_blank():
+            paw.emit_folded(folded, node.line, node.col)
+            fetch
+        paw.emit_node(node.unary_operand)
+        let line: int = node.line
+        let col: int = node.col
+        sniff node.unary_op == tk("TK_MINUS"):
+            paw.emit(op("OP_NEGATE"), line, col)
+        esniff node.unary_op == tk("TK_NOT"):
+            paw.emit(op("OP_NOT"), line, col)
+        esniff node.unary_op == tk("TK_TILDE"):
+            paw.emit(op("OP_BIT_NOT"), line, col)
+        else:
+            paw.had_error = true
+            bark("error: unknown unary operator")
+
+    trick emit_binary(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let folded: CVal = paw.try_fold(node)
+        sniff not folded.is_blank():
+            paw.emit_folded(folded, line, col)
+            fetch
+        sniff node.binary_op == tk("TK_AND"):
+            paw.emit_node(node.binary_left)
+            let end_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+            paw.emit(op("OP_POP"), line, col)
+            paw.emit_node(node.binary_right)
+            paw.patch_jump(end_jump)
+            fetch
+        sniff node.binary_op == tk("TK_OR"):
+            paw.emit_node(node.binary_left)
+            let else_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+            let end_jump: int = paw.emit_jump(op("OP_JUMP"), line, col)
+            paw.patch_jump(else_jump)
+            paw.emit(op("OP_POP"), line, col)
+            paw.emit_node(node.binary_right)
+            paw.patch_jump(end_jump)
+            fetch
+        paw.emit_node(node.binary_left)
+        paw.emit_node(node.binary_right)
+        let bop: int = node.binary_op
+        sniff bop == tk("TK_PLUS"):
+            paw.emit(op("OP_ADD"), line, col)
+        esniff bop == tk("TK_MINUS"):
+            paw.emit(op("OP_SUBTRACT"), line, col)
+        esniff bop == tk("TK_STAR"):
+            paw.emit(op("OP_MULTIPLY"), line, col)
+        esniff bop == tk("TK_SLASH"):
+            paw.emit(op("OP_DIVIDE"), line, col)
+        esniff bop == tk("TK_PERCENT"):
+            paw.emit(op("OP_MODULO"), line, col)
+        esniff bop == tk("TK_POW"):
+            paw.emit(op("OP_POW"), line, col)
+        esniff bop == tk("TK_AMP"):
+            paw.emit(op("OP_BIT_AND"), line, col)
+        esniff bop == tk("TK_PIPE"):
+            paw.emit(op("OP_BIT_OR"), line, col)
+        esniff bop == tk("TK_CARET"):
+            paw.emit(op("OP_BIT_XOR"), line, col)
+        esniff bop == tk("TK_SHL"):
+            paw.emit(op("OP_SHL"), line, col)
+        esniff bop == tk("TK_SHR"):
+            paw.emit(op("OP_SHR"), line, col)
+        esniff bop == tk("TK_EQEQ"):
+            paw.emit(op("OP_EQUAL"), line, col)
+        esniff bop == tk("TK_BANGEQ"):
+            paw.emit(op("OP_NOT_EQUAL"), line, col)
+        esniff bop == tk("TK_LESS"):
+            paw.emit(op("OP_LESS"), line, col)
+        esniff bop == tk("TK_LESSEQ"):
+            paw.emit(op("OP_LESS_EQUAL"), line, col)
+        esniff bop == tk("TK_GREATER"):
+            paw.emit(op("OP_GREATER"), line, col)
+        esniff bop == tk("TK_GREATEREQ"):
+            paw.emit(op("OP_GREATER_EQUAL"), line, col)
+        else:
+            paw.had_error = true
+            bark("error: unknown binary operator")
+
+    trick emit_grouping(node: Node):
+        paw.emit_node(node.group_expr)
+
+    trick is_native_builtin(name: str): bool:
+        fetch name == "input" or name == "new_blank_breed"
+
+    trick emit_identifier(node: Node):
+        let name: str = node.ident_name.lexeme_str()
+        let slot: int = paw.resolve_local(name)
+        sniff slot != 0 - 1:
+            paw.emit2(op("OP_GET_LOCAL"), slot, node.line, node.col)
+            fetch
+        let upvalue: int = paw.resolve_upval(name)
+        sniff upvalue != 0 - 1:
+            paw.emit2(op("OP_GET_UPVALUE"), upvalue, node.line, node.col)
+            fetch
+        sniff paw.is_native_builtin(name):
+            let idx: int = paw.add_name_const(name)
+            paw.emit2(op("OP_GET_GLOBAL"), idx, node.line, node.col)
+            fetch
+        paw.had_error = true
+        bark("error: undefined variable '" + name + "' at line " + nstr(node.line))
+
+    # ---- declarations ----
+
+    trick emit_matrix_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let row_count: int = node.array_elements.length()
+        let col_count: int = node.array_elements[0].array_elements.length()
+        loop r in 0..row_count:
+            let row: Node = node.array_elements[r]
+            loop ci in 0..col_count:
+                paw.emit_node(row.array_elements[ci])
+        paw.emit(op("OP_MATRIX_NEW"), line, col)
+        paw.emit(4, line, col)
+        paw.emit(row_count & 255, line, col)
+        paw.emit(col_count & 255, line, col)
+
+    trick is_matrix_literal_decl(node: Node): bool:
+        sniff node.var_type_ann.is_blank():
+            fetch false
+        sniff node.var_type_ann.type_name.kind != tk("TK_MATRIXT"):
+            fetch false
+        sniff node.var_initializer.is_blank():
+            fetch false
+        fetch node.var_initializer.kind == nk("NODE_ARRAY_LITERAL")
+
+    trick emit_var_decl(node: Node):
+        sniff paw.is_matrix_literal_decl(node):
+            paw.emit_matrix_literal(node.var_initializer)
+        else:
+            paw.emit_node(node.var_initializer)
+        paw.add_local(node.var_name.lexeme_str(), node.var_mutable)
+
+    trick emit_assign(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        # obj.field = val
+        sniff not node.assign_target.is_blank() and node.assign_target.kind == nk("NODE_MEMBER"):
+            paw.emit_node(node.assign_target.member_object)
+            paw.emit_node(node.assign_value)
+            let fname: str = node.assign_target.member_name.lexeme_str()
+            let nidx: int = paw.add_name_const(fname)
+            paw.emit2(op("OP_SET_PROPERTY"), nidx, line, col)
+            paw.emit(op("OP_POP"), line, col)
+            fetch
+        # arr[i] = val
+        sniff not node.assign_target.is_blank() and node.assign_target.kind == nk("NODE_INDEX"):
+            paw.emit_node(node.assign_target.index_object)
+            paw.emit_node(node.assign_target.index_index)
+            paw.emit_node(node.assign_value)
+            paw.emit(op("OP_INDEX_SET"), line, col)
+            paw.emit(op("OP_POP"), line, col)
+            fetch
+        paw.emit_node(node.assign_value)
+        let name: str = node.assign_target.ident_name.lexeme_str()
+        let slot: int = paw.resolve_local(name)
+        sniff slot != 0 - 1:
+            paw.emit2(op("OP_SET_LOCAL"), slot, line, col)
+        else:
+            let upvalue: int = paw.resolve_upval(name)
+            sniff upvalue != 0 - 1:
+                paw.emit2(op("OP_SET_UPVALUE"), upvalue, line, col)
+            else:
+                paw.had_error = true
+                bark("error: undefined variable '" + name + "' at line " + nstr(line))
+        paw.emit(op("OP_POP"), line, col)
+
+    # ---- control flow ----
+
+    trick emit_if(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let end_jumps: [int] = []
+        paw.emit_node(node.if_condition)
+        let then_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+        paw.emit(op("OP_POP"), line, col)
+        paw.emit_block(node.if_then)
+        end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+        paw.patch_jump(then_jump)
+        paw.emit(op("OP_POP"), line, col)
+        loop i in 0..node.if_esniff_conds.length():
+            paw.emit_node(node.if_esniff_conds[i])
+            let esniff_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+            paw.emit(op("OP_POP"), line, col)
+            sniff not node.if_esniff_blocks[i].is_blank():
+                paw.emit_block(node.if_esniff_blocks[i])
+            end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+            paw.patch_jump(esniff_jump)
+            paw.emit(op("OP_POP"), line, col)
+        sniff not node.if_else.is_blank():
+            paw.emit_block(node.if_else)
+        loop j in 0..end_jumps.length():
+            paw.patch_jump(end_jumps[j])
+
+    trick emit_dig(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.begin_scope()
+        paw.emit_node(node.dig_subject)
+        paw.add_local("$dig", false)
+        let subject_slot: int = paw.locals.length() - 1
+        let end_jumps: [int] = []
+        loop i in 0..node.bone_kinds.length():
+            let bknd: int = node.bone_kinds[i]
+            sniff bknd == bk("BONE_VALUE"):
+                let count: int = node.bone_value_counts[i]
+                let arm_body_jumps: [int] = []
+                loop v in 0..count:
+                    paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                    paw.emit_node(node.bone_values[i][v])
+                    paw.emit(op("OP_EQUAL"), line, col)
+                    sniff v < count - 1:
+                        let false_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+                        paw.emit(op("OP_POP"), line, col)
+                        arm_body_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+                        paw.patch_jump(false_jump)
+                        paw.emit(op("OP_POP"), line, col)
+                    else:
+                        let last_false: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+                        paw.emit(op("OP_POP"), line, col)
+                        loop j in 0..arm_body_jumps.length():
+                            paw.patch_jump(arm_body_jumps[j])
+                        paw.emit_block(node.bone_bodies[i])
+                        end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+                        paw.patch_jump(last_false)
+                        paw.emit(op("OP_POP"), line, col)
+            sniff bknd == bk("BONE_TYPE"):
+                paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                let tname: str = node.bone_type_names[i].lexeme_str()
+                let tidx: int = paw.add_name_const(tname)
+                paw.emit2(op("OP_TYPE_CHECK"), tidx, line, col)
+                let false_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+                paw.emit(op("OP_POP"), line, col)
+                let binding: str = node.bone_binding_names[i].lexeme_str()
+                sniff binding.length() > 0:
+                    paw.begin_scope()
+                    paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                    paw.add_local(binding, false)
+                    paw.emit_block(node.bone_bodies[i])
+                    paw.end_scope(line, col)
+                else:
+                    paw.emit_block(node.bone_bodies[i])
+                end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+                paw.patch_jump(false_jump)
+                paw.emit(op("OP_POP"), line, col)
+            sniff bknd == bk("BONE_BINDING"):
+                sniff not node.bone_guards[i].is_blank():
+                    paw.begin_scope()
+                    paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                    paw.add_local(node.bone_binding_names[i].lexeme_str(), false)
+                    paw.emit_node(node.bone_guards[i])
+                    let guard_fail: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+                    paw.emit(op("OP_POP"), line, col)
+                    paw.emit_block(node.bone_bodies[i])
+                    paw.end_scope(line, col)
+                    end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+                    paw.patch_jump(guard_fail)
+                    paw.emit(op("OP_POP"), line, col)
+                    paw.emit(op("OP_POP"), line, col)
+                else:
+                    paw.begin_scope()
+                    paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                    paw.add_local(node.bone_binding_names[i].lexeme_str(), false)
+                    paw.emit_block(node.bone_bodies[i])
+                    paw.end_scope(line, col)
+                    end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+            sniff bknd == bk("BONE_WILDCARD"):
+                paw.emit_block(node.bone_bodies[i])
+                end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+            sniff bknd == bk("BONE_RESULT_OK") or bknd == bk("BONE_RESULT_ERR") or bknd == bk("BONE_MAYBE_SOMETHING") or bknd == bk("BONE_MAYBE_NOTHING"):
+                mut check_op2: int = op("OP_MAYBE_CHECK")
+                sniff bknd == bk("BONE_RESULT_OK") or bknd == bk("BONE_RESULT_ERR"):
+                    check_op2 = op("OP_RESULT_CHECK")
+                mut tag: int = 0
+                sniff bknd == bk("BONE_RESULT_ERR") or bknd == bk("BONE_MAYBE_NOTHING"):
+                    tag = 1
+                let has_binding: bool = bknd != bk("BONE_MAYBE_NOTHING")
+                paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                paw.emit2(check_op2, tag, line, col)
+                let false_jump2: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+                paw.emit(op("OP_POP"), line, col)
+                sniff has_binding:
+                    paw.begin_scope()
+                    paw.emit2(op("OP_GET_LOCAL"), subject_slot, line, col)
+                    paw.emit(op("OP_UNWRAP_VARIANT"), line, col)
+                    paw.add_local(node.bone_binding_names[i].lexeme_str(), false)
+                    paw.emit_block(node.bone_bodies[i])
+                    paw.end_scope(line, col)
+                else:
+                    paw.emit_block(node.bone_bodies[i])
+                end_jumps.push(paw.emit_jump(op("OP_JUMP"), line, col))
+                paw.patch_jump(false_jump2)
+                paw.emit(op("OP_POP"), line, col)
+        sniff not node.dig_else_body.is_blank():
+            paw.emit_block(node.dig_else_body)
+        loop j in 0..end_jumps.length():
+            paw.patch_jump(end_jumps[j])
+        paw.end_scope(line, col)
+
+    # ---- labeled-loop frames ----
+
+    trick push_loop_frame(label: str, is_range: bool, continue_target: int): int:
+        sniff label.length() == 0:
+            fetch 0 - 1
+        let f: LoopFrame = new_blank_breed(LoopFrame)
+        f.label = label
+        f.scope_depth = paw.innermost_loop_scope
+        f.frame_id = paw.next_frame_id
+        f.is_range = is_range
+        f.continue_target = continue_target
+        paw.loop_frames.push(f)
+        paw.next_frame_id = paw.next_frame_id + 1
+        fetch f.frame_id
+
+    trick pop_loop_frame():
+        sniff paw.loop_frames.length() > 0:
+            paw.loop_frames.pop()
+
+    trick find_loop_frame(label: str): int:
+        mut i: int = paw.loop_frames.length() - 1
+        loop while i >= 0:
+            sniff paw.loop_frames[i].label == label:
+                fetch i
+            i = i - 1
+        fetch 0 - 1
+
+    trick record_labeled_jump(offset: int, frame: int, kind: int):
+        paw.labeled_offsets.push(offset)
+        paw.labeled_frames.push(frame)
+        paw.labeled_kinds.push(kind)
+
+    trick patch_labeled_jumps(frame_id: int, break_at: int, continue_at: int):
+        mut w: int = 0
+        loop i in 0..paw.labeled_offsets.length():
+            sniff paw.labeled_frames[i] == frame_id:
+                mut at: int = continue_at
+                sniff paw.labeled_kinds[i] == 0:
+                    at = break_at
+                sniff at >= 0:
+                    let idx: int = paw.labeled_offsets[i]
+                    let jump: int = at - idx - 2
+                    paw.cur().code[idx] = (jump >> 8) & 255
+                    paw.cur().code[idx + 1] = jump & 255
+                    stay
+            paw.labeled_offsets[w] = paw.labeled_offsets[i]
+            paw.labeled_frames[w] = paw.labeled_frames[i]
+            paw.labeled_kinds[w] = paw.labeled_kinds[i]
+            w = w + 1
+        mut k: int = paw.labeled_offsets.length() - 1
+        loop while k >= w:
+            paw.labeled_offsets.pop()
+            paw.labeled_frames.pop()
+            paw.labeled_kinds.pop()
+            k = k - 1
+
+    trick emit_locals_cleanup(scope_depth: int, line: int, col: int):
+        mut i: int = paw.locals.length() - 1
+        loop while i >= 0:
+            sniff paw.locals[i].depth <= scope_depth:
+                fetch
+            sniff paw.locals[i].captured:
+                paw.emit(op("OP_CLOSE_UPVALUE"), line, col)
+            else:
+                paw.emit(op("OP_POP"), line, col)
+            i = i - 1
+
+    trick emit_break(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let label: str = node.jump_label.lexeme_str()
+        sniff label.length() > 0:
+            let idx: int = paw.find_loop_frame(label)
+            sniff idx < 0:
+                paw.had_error = true
+                bark("error: no enclosing loop labeled '" + label + "' at line " + nstr(line))
+                fetch
+            paw.emit_locals_cleanup(paw.loop_frames[idx].scope_depth, line, col)
+            let jump: int = paw.emit_jump(op("OP_JUMP"), line, col)
+            paw.record_labeled_jump(jump, paw.loop_frames[idx].frame_id, 0)
+            fetch
+        sniff paw.innermost_loop_start == 0 - 1:
+            paw.had_error = true
+            bark("error: 'sit' used outside of a loop at line " + nstr(line))
+            fetch
+        paw.emit_locals_cleanup(paw.innermost_loop_scope, line, col)
+        let jump2: int = paw.emit_jump(op("OP_JUMP"), line, col)
+        paw.break_jumps.push(jump2)
+
+    trick emit_continue(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let label: str = node.jump_label.lexeme_str()
+        sniff label.length() > 0:
+            let idx: int = paw.find_loop_frame(label)
+            sniff idx < 0:
+                paw.had_error = true
+                bark("error: no enclosing loop labeled '" + label + "' at line " + nstr(line))
+                fetch
+            paw.emit_locals_cleanup(paw.loop_frames[idx].scope_depth, line, col)
+            sniff paw.loop_frames[idx].is_range:
+                let jump: int = paw.emit_jump(op("OP_JUMP"), line, col)
+                paw.record_labeled_jump(jump, paw.loop_frames[idx].frame_id, 1)
+            else:
+                paw.emit_loop_op(paw.loop_frames[idx].continue_target, line, col)
+            fetch
+        sniff paw.innermost_loop_start == 0 - 1:
+            paw.had_error = true
+            bark("error: 'stay' used outside of a loop at line " + nstr(line))
+            fetch
+        paw.emit_locals_cleanup(paw.innermost_loop_scope, line, col)
+        sniff paw.is_range_loop:
+            let jump2: int = paw.emit_jump(op("OP_JUMP"), line, col)
+            paw.continue_jumps.push(jump2)
+        else:
+            paw.emit_loop_op(paw.innermost_loop_continue, line, col)
+
+    trick emit_loop_while(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let saved_start: int = paw.innermost_loop_start
+        let saved_cont: int = paw.innermost_loop_continue
+        let saved_scope: int = paw.innermost_loop_scope
+        let saved_range: bool = paw.is_range_loop
+        let saved_break_base: int = paw.break_jumps.length()
+        let saved_cont_base: int = paw.continue_jumps.length()
+
+        let loop_start: int = paw.cur().code.length()
+        paw.innermost_loop_start = loop_start
+        paw.innermost_loop_continue = loop_start
+        paw.innermost_loop_scope = paw.scope_depth
+        paw.is_range_loop = false
+
+        let frame_id: int = paw.push_loop_frame(node.jump_label.lexeme_str(), false, loop_start)
+
+        paw.emit_node(node.loop_while_cond)
+        let exit_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+        paw.emit(op("OP_POP"), line, col)
+        paw.emit_block(node.loop_while_body)
+        paw.emit_loop_op(loop_start, line, col)
+        paw.patch_jump(exit_jump)
+        paw.emit(op("OP_POP"), line, col)
+
+        let break_base: int = saved_break_base
+        loop i in break_base..paw.break_jumps.length():
+            paw.patch_jump(paw.break_jumps[i])
+        paw.truncate_breaks(break_base)
+        paw.patch_labeled_jumps(frame_id, paw.cur().code.length(), 0 - 1)
+
+        sniff frame_id >= 0:
+            paw.pop_loop_frame()
+        paw.innermost_loop_start = saved_start
+        paw.innermost_loop_continue = saved_cont
+        paw.innermost_loop_scope = saved_scope
+        paw.is_range_loop = saved_range
+
+    trick truncate_breaks(base: int):
+        loop while paw.break_jumps.length() > base:
+            paw.break_jumps.pop()
+
+    trick truncate_continues(base: int):
+        loop while paw.continue_jumps.length() > base:
+            paw.continue_jumps.pop()
+
+    trick emit_loop_range(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.begin_scope()
+        paw.emit_node(node.loop_range_start)
+        paw.add_local(node.loop_range_var.lexeme_str(), false)
+        let var_slot: int = paw.locals.length() - 1
+        paw.emit_node(node.loop_range_end)
+        paw.add_local("$end", false)
+        let end_slot: int = paw.locals.length() - 1
+        mut step_slot: int = 0 - 1
+        sniff not node.loop_range_step.is_blank():
+            paw.emit_node(node.loop_range_step)
+            paw.add_local("$step", false)
+            step_slot = paw.locals.length() - 1
+
+        let saved_start: int = paw.innermost_loop_start
+        let saved_cont: int = paw.innermost_loop_continue
+        let saved_scope: int = paw.innermost_loop_scope
+        let saved_range: bool = paw.is_range_loop
+        let saved_break_base: int = paw.break_jumps.length()
+        let saved_cont_base: int = paw.continue_jumps.length()
+
+        let loop_start: int = paw.cur().code.length()
+        paw.innermost_loop_start = loop_start
+        paw.innermost_loop_continue = 0 - 1
+        paw.innermost_loop_scope = paw.scope_depth
+        paw.is_range_loop = true
+
+        let frame_id: int = paw.push_loop_frame(node.jump_label.lexeme_str(), true, 0 - 1)
+
+        sniff step_slot >= 0:
+            paw.emit(op("OP_FOR_RANGE_INIT"), line, col)
+            paw.emit(var_slot, line, col)
+            paw.emit(end_slot, line, col)
+            paw.emit(step_slot, line, col)
+        else:
+            paw.emit(op("OP_FOR_INT_INIT"), line, col)
+            paw.emit(var_slot, line, col)
+            paw.emit(end_slot, line, col)
+        let init_offset: int = paw.cur().code.length()
+        paw.emit(255, line, col)
+        paw.emit(255, line, col)
+
+        paw.emit_block(node.loop_range_body)
+
+        let continue_patch_at: int = paw.cur().code.length()
+        loop i in saved_cont_base..paw.continue_jumps.length():
+            paw.patch_jump(paw.continue_jumps[i])
+        paw.truncate_continues(saved_cont_base)
+        paw.patch_labeled_jumps(frame_id, 0 - 1, continue_patch_at)
+
+        sniff step_slot >= 0:
+            paw.emit(op("OP_FOR_RANGE_STEP"), line, col)
+            paw.emit(var_slot, line, col)
+            paw.emit(step_slot, line, col)
+        else:
+            paw.emit(op("OP_FOR_INT_STEP"), line, col)
+            paw.emit(var_slot, line, col)
+        let back_offset: int = paw.cur().code.length() + 2 - loop_start
+        sniff back_offset > 65535:
+            paw.had_error = true
+            bark("error: loop body too large (" + nstr(back_offset) + ")")
+        paw.emit((back_offset >> 8) & 255, line, col)
+        paw.emit(back_offset & 255, line, col)
+
+        let forward_offset: int = paw.cur().code.length() - init_offset - 2
+        sniff forward_offset > 65535:
+            paw.had_error = true
+            bark("error: loop body too large (" + nstr(forward_offset) + ")")
+        paw.cur().code[init_offset] = (forward_offset >> 8) & 255
+        paw.cur().code[init_offset + 1] = forward_offset & 255
+
+        loop i in saved_break_base..paw.break_jumps.length():
+            paw.patch_jump(paw.break_jumps[i])
+        paw.truncate_breaks(saved_break_base)
+        paw.patch_labeled_jumps(frame_id, paw.cur().code.length(), 0 - 1)
+
+        sniff frame_id >= 0:
+            paw.pop_loop_frame()
+        paw.innermost_loop_start = saved_start
+        paw.innermost_loop_continue = saved_cont
+        paw.innermost_loop_scope = saved_scope
+        paw.is_range_loop = saved_range
+        paw.end_scope(line, col)
+
+    trick emit_loop_each(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.begin_scope()
+        paw.emit_node(node.loop_each_iterable)
+        paw.add_local("$coll", false)
+        let coll_slot: int = paw.locals.length() - 1
+        mut indexable_slot: int = coll_slot
+        sniff node.loop_each_destructured:
+            paw.emit2(op("OP_GET_LOCAL"), coll_slot, line, col)
+            let keys_idx: int = paw.add_name_const("keys")
+            paw.emit(op("OP_INVOKE"), line, col)
+            paw.emit_cidx(keys_idx, line, col)
+            paw.emit(0, line, col)
+            paw.add_local("$keys", false)
+            indexable_slot = paw.locals.length() - 1
+        else:
+            paw.emit2(op("OP_GET_LOCAL"), coll_slot, line, col)
+            let elems_idx: int = paw.add_name_const("elements")
+            paw.emit(op("OP_INVOKE"), line, col)
+            paw.emit_cidx(elems_idx, line, col)
+            paw.emit(0, line, col)
+            paw.add_local("$elems", false)
+            indexable_slot = paw.locals.length() - 1
+        paw.emit2(op("OP_GET_LOCAL"), indexable_slot, line, col)
+        let len_idx: int = paw.add_name_const("length")
+        paw.emit(op("OP_INVOKE"), line, col)
+        paw.emit_cidx(len_idx, line, col)
+        paw.emit(0, line, col)
+        paw.add_local("$len", false)
+        let len_slot: int = paw.locals.length() - 1
+        paw.emit_constant(cv_int(0), line, col)
+        paw.add_local("$i", false)
+        let i_slot: int = paw.locals.length() - 1
+
+        let saved_start: int = paw.innermost_loop_start
+        let saved_cont: int = paw.innermost_loop_continue
+        let saved_scope: int = paw.innermost_loop_scope
+        let saved_range: bool = paw.is_range_loop
+        let saved_break_base: int = paw.break_jumps.length()
+        let saved_cont_base: int = paw.continue_jumps.length()
+
+        let loop_start: int = paw.cur().code.length()
+        paw.innermost_loop_start = loop_start
+        paw.innermost_loop_continue = 0 - 1
+        paw.innermost_loop_scope = paw.scope_depth
+        paw.is_range_loop = true
+
+        let frame_id: int = paw.push_loop_frame(node.jump_label.lexeme_str(), true, 0 - 1)
+
+        paw.emit2(op("OP_GET_LOCAL"), i_slot, line, col)
+        paw.emit2(op("OP_GET_LOCAL"), len_slot, line, col)
+        paw.emit(op("OP_LESS"), line, col)
+        let exit_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+        paw.emit(op("OP_POP"), line, col)
+
+        paw.begin_scope()
+        sniff node.loop_each_destructured:
+            paw.emit2(op("OP_GET_LOCAL"), indexable_slot, line, col)
+            paw.emit2(op("OP_GET_LOCAL"), i_slot, line, col)
+            paw.emit(op("OP_INDEX_GET"), line, col)
+            paw.add_local(node.loop_each_var.lexeme_str(), false)
+            let k_slot: int = paw.locals.length() - 1
+            paw.emit2(op("OP_GET_LOCAL"), coll_slot, line, col)
+            paw.emit2(op("OP_GET_LOCAL"), k_slot, line, col)
+            paw.emit(op("OP_INDEX_GET"), line, col)
+            paw.add_local(node.loop_each_var2.lexeme_str(), false)
+        else:
+            paw.emit2(op("OP_GET_LOCAL"), indexable_slot, line, col)
+            paw.emit2(op("OP_GET_LOCAL"), i_slot, line, col)
+            paw.emit(op("OP_INDEX_GET"), line, col)
+            paw.add_local(node.loop_each_var.lexeme_str(), false)
+
+        paw.emit_block(node.loop_each_body)
+        paw.end_scope(line, col)
+
+        let continue_patch_at: int = paw.cur().code.length()
+        loop i in saved_cont_base..paw.continue_jumps.length():
+            paw.patch_jump(paw.continue_jumps[i])
+        paw.truncate_continues(saved_cont_base)
+        paw.patch_labeled_jumps(frame_id, 0 - 1, continue_patch_at)
+
+        paw.emit2(op("OP_GET_LOCAL"), i_slot, line, col)
+        paw.emit_constant(cv_int(1), line, col)
+        paw.emit(op("OP_ADD"), line, col)
+        paw.emit2(op("OP_SET_LOCAL"), i_slot, line, col)
+        paw.emit(op("OP_POP"), line, col)
+        paw.emit_loop_op(loop_start, line, col)
+        paw.patch_jump(exit_jump)
+        paw.emit(op("OP_POP"), line, col)
+
+        loop i in saved_break_base..paw.break_jumps.length():
+            paw.patch_jump(paw.break_jumps[i])
+        paw.truncate_breaks(saved_break_base)
+        paw.patch_labeled_jumps(frame_id, paw.cur().code.length(), 0 - 1)
+
+        sniff frame_id >= 0:
+            paw.pop_loop_frame()
+        paw.innermost_loop_start = saved_start
+        paw.innermost_loop_continue = saved_cont
+        paw.innermost_loop_scope = saved_scope
+        paw.is_range_loop = saved_range
+        paw.end_scope(line, col)
+
+    trick emit_fetch(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        sniff not node.return_value.is_blank():
+            paw.emit_node(node.return_value)
+        else:
+            paw.emit(op("OP_FALSE"), line, col)
+        paw.emit(op("OP_RETURN"), line, col)
+
+    # ---- functions / breeds ----
+
+    trick emit_closure_for(pf: PFunction, child: Emitter, line: int, col: int):
+        let fn_constant: int = paw.add_const(cv_fn(pf))
+        sniff fn_constant > 255:
+            paw.emit2(op("OP_CLOSURE_LONG"), (fn_constant >> 8) & 255, line, col)
+            paw.emit(fn_constant & 255, line, col)
+        else:
+            paw.emit2(op("OP_CLOSURE"), fn_constant, line, col)
+        loop i in 0..child.upvals.length():
+            sniff child.upvals[i].is_local:
+                paw.emit(1, line, col)
+            else:
+                paw.emit(0, line, col)
+            paw.emit(child.upvals[i].index, line, col)
+
+    trick register_defaults(key: str, fn_def: Node):
+        sniff fn_def.fn_default_count <= 0:
+            fetch
+        let info: FnDefaults = new_blank_breed(FnDefaults)
+        let pnames: [str] = []
+        loop i in 0..fn_def.fn_params.length():
+            pnames.push(fn_def.fn_params[i].param_name.lexeme_str())
+        info.param_names = pnames
+        info.defaults = fn_def.fn_defaults
+        info.param_count = fn_def.fn_params.length()
+        info.required_count = fn_def.fn_params.length() - fn_def.fn_default_count
+        paw.ctx.fn_defaults[key] = info
+
+    trick copy_inherited_defaults(child_name: str, parent_name: str):
+        loop key in paw.ctx.fn_defaults.keys():
+            sniff key.length() > parent_name.length() + 1 and key.slice(0, parent_name.length()) == parent_name and key.slice(parent_name.length(), parent_name.length() + 1) == ".":
+                let method_part: str = key.slice(parent_name.length() + 1, key.length())
+                let child_key: str = child_name + "." + method_part
+                sniff not paw.ctx.fn_defaults.has(child_key):
+                    let di: FnDefaults = paw.ctx.fn_defaults[key]
+                    let copied: FnDefaults = new_blank_breed(FnDefaults)
+                    copied.param_names = di.param_names
+                    copied.defaults = di.defaults
+                    copied.param_count = di.param_count
+                    copied.required_count = di.required_count
+                    paw.ctx.fn_defaults[child_key] = copied
+
+    trick emit_fn_def(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let fname: str = node.fn_name.lexeme_str()
+        let child: Emitter = Emitter.init(paw.ctx, paw)
+        let pf: PFunction = paw.ctx.new_pfunction(fname, node.fn_params.length())
+        child.fno = pf
+        child.scope_depth = 1
+        child.add_local(fname, false)
+        loop i in 0..node.fn_params.length():
+            child.add_local(node.fn_params[i].param_name.lexeme_str(), false)
+        sniff not node.fn_body.is_blank():
+            loop j in 0..node.fn_body.block_stmts.length():
+                child.emit_node(node.fn_body.block_stmts[j])
+        mut end_line: int = line
+        mut end_col: int = col
+        sniff not node.fn_body.is_blank() and node.fn_body.block_stmts.length() > 0:
+            let last: Node = node.fn_body.block_stmts[node.fn_body.block_stmts.length() - 1]
+            end_line = last.line
+            end_col = last.col
+        child.emit(op("OP_FALSE"), end_line, end_col)
+        child.emit(op("OP_RETURN"), end_line, end_col)
+        sniff child.had_error:
+            paw.had_error = true
+        paw.emit_closure_for(pf, child, line, col)
+        paw.register_defaults(fname, node)
+        sniff fname.length() == 0:
+            fetch
+        paw.add_local(fname, false)
+
+    trick pre_register_enum(stmt: Node):
+        let ename: str = stmt.enum_name.lexeme_str()
+        let members: dict[str, int] = {}
+        loop v in 0..stmt.enum_members.length():
+            members[stmt.enum_members[v].lexeme_str()] = stmt.enum_values[v]
+        paw.ctx.enum_values[ename] = members
+
+    trick emit_breed_def(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let bname: str = node.breed_name.lexeme_str()
+        # Merged field list: parent fields first, then own fields.
+        let merged: [str] = []
+        sniff node.breed_has_parent:
+            let pname: str = node.breed_parent.lexeme_str()
+            sniff paw.ctx.breed_fields.has(pname):
+                let pfields: [str] = paw.ctx.breed_fields[pname]
+                loop i in 0..pfields.length():
+                    merged.push(pfields[i])
+        loop i in 0..node.breed_members.length():
+            let member: Node = node.breed_members[i]
+            sniff member.kind == nk("NODE_PARAM") and not member.is_blank():
+                merged.push(member.param_name.lexeme_str())
+        paw.ctx.breed_fields[bname] = merged
+        # op("OP_CLASS") name + merged field names.
+        let name_idx: int = paw.add_name_const(bname)
+        paw.emit2(op("OP_CLASS"), name_idx, line, col)
+        paw.emit(paw.guard_u8(merged.length(), "breed fields"), line, col)
+        loop i in 0..merged.length():
+            let fidx: int = paw.add_name_const(merged[i])
+            paw.emit_cidx(fidx, line, col)
+        # Inherit from parent.
+        sniff node.breed_has_parent:
+            let pname: str = node.breed_parent.lexeme_str()
+            let pslot: int = paw.resolve_local(pname)
+            sniff pslot != 0 - 1:
+                paw.emit2(op("OP_GET_LOCAL"), pslot, line, col)
+            else:
+                let pup: int = paw.resolve_upval(pname)
+                sniff pup != 0 - 1:
+                    paw.emit2(op("OP_GET_UPVALUE"), pup, line, col)
+                else:
+                    let pidx: int = paw.add_name_const(pname)
+                    paw.emit2(op("OP_GET_GLOBAL"), pidx, line, col)
+            paw.emit(op("OP_INHERIT"), line, col)
+        paw.add_local(bname, false)
+        # Methods.
+        loop i in 0..node.breed_members.length():
+            let member: Node = node.breed_members[i]
+            sniff member.kind == nk("NODE_FN_DEF") and not member.is_blank():
+                let child: Emitter = Emitter.init(paw.ctx, paw)
+                sniff node.breed_has_parent:
+                    child.super_breed = node.breed_parent.lexeme_str()
+                let mname: str = member.fn_name.lexeme_str()
+                let pf: PFunction = paw.ctx.new_pfunction(mname, member.fn_params.length())
+                child.fno = pf
+                child.scope_depth = 1
+                child.add_local("paw", false)
+                loop j in 0..member.fn_params.length():
+                    child.add_local(member.fn_params[j].param_name.lexeme_str(), false)
+                sniff not member.fn_body.is_blank():
+                    loop j in 0..member.fn_body.block_stmts.length():
+                        child.emit_node(member.fn_body.block_stmts[j])
+                mut mend_line: int = member.line
+                mut mend_col: int = member.col
+                sniff not member.fn_body.is_blank() and member.fn_body.block_stmts.length() > 0:
+                    let mlast: Node = member.fn_body.block_stmts[member.fn_body.block_stmts.length() - 1]
+                    mend_line = mlast.line
+                    mend_col = mlast.col
+                child.emit(op("OP_FALSE"), mend_line, mend_col)
+                child.emit(op("OP_RETURN"), mend_line, mend_col)
+                sniff child.had_error:
+                    paw.had_error = true
+                paw.emit_closure_for(pf, child, line, col)
+                paw.register_defaults(bname + "." + mname, member)
+                let method_name_idx: int = paw.add_name_const(mname)
+                sniff method_name_idx > 255:
+                    paw.emit2(op("OP_METHOD_LONG"), (method_name_idx >> 8) & 255, line, col)
+                    paw.emit(method_name_idx & 255, line, col)
+                else:
+                    paw.emit2(op("OP_METHOD"), method_name_idx, line, col)
+        sniff node.breed_has_parent:
+            paw.copy_inherited_defaults(bname, node.breed_parent.lexeme_str())
+
+    # ---- property access / invoke / calls ----
+
+    trick find_enum_value(ename: str, member: str): int:
+        sniff paw.ctx.enum_values.has(ename):
+            let members: dict[str, int] = paw.ctx.enum_values[ename]
+            sniff members.has(member):
+                fetch members[member]
+        fetch 0 - 1
+
+    trick has_runtime_binding(name: str): bool:
+        sniff paw.resolve_local(name) != 0 - 1:
+            fetch true
+        sniff paw.resolve_upval(name) != 0 - 1:
+            fetch true
+        fetch false
+
+    trick emit_get_property(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        # Enum member access when the receiver has no runtime binding.
+        sniff not node.member_object.is_blank() and node.member_object.kind == nk("NODE_IDENTIFIER"):
+            let ename: str = node.member_object.ident_name.lexeme_str()
+            sniff not paw.has_runtime_binding(ename):
+                let value: int = paw.find_enum_value(ename, node.member_name.lexeme_str())
+                sniff value >= 0:
+                    paw.emit_constant(cv_int(value), line, col)
+                    fetch
+                sniff paw.ctx.enum_values.has(ename):
+                    paw.had_error = true
+                    bark("error: enum '" + ename + "' has no member '" + node.member_name.lexeme_str() + "'")
+                    fetch
+        paw.emit_node(node.member_object)
+        let nidx: int = paw.add_name_const(node.member_name.lexeme_str())
+        paw.emit2(op("OP_GET_PROPERTY"), nidx, line, col)
+
+    trick emit_fstring(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        sniff node.fstring_parts.length() == 0:
+            paw.emit_constant(cv_str(""), line, col)
+            fetch
+        loop i in 0..node.fstring_parts.length():
+            let part: Node = node.fstring_parts[i]
+            sniff part.kind == nk("NODE_LITERAL") and part.literal_value.kind == tk("TK_STRING"):
+                let processed: str = process_escapes(part.literal_value.lexeme_str())
+                paw.emit_constant(cv_str(processed), part.line, part.col)
+            else:
+                paw.emit_node(part)
+                paw.emit(op("OP_TO_STRING"), part.line, part.col)
+            sniff i > 0:
+                paw.emit(op("OP_ADD"), line, col)
+
+    trick find_method_defaults(owner: str, mname: str): FnDefaults:
+        sniff owner.length() == 0:
+            fetch FnDefaults.none()
+        let key: str = owner + "." + mname
+        sniff paw.ctx.fn_defaults.has(key):
+            fetch paw.ctx.fn_defaults[key]
+        fetch FnDefaults.none()
+
+    trick emit_invoke(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let member_node: Node = node.call_callee
+        let mname: str = member_node.member_name.lexeme_str()
+        let recv_obj: Node = member_node.member_object
+        # super.method(...)
+        sniff not recv_obj.is_blank() and recv_obj.kind == nk("NODE_IDENTIFIER") and recv_obj.ident_name.lexeme_str() == "super":
+            paw.emit2(op("OP_GET_LOCAL"), 0, line, col)
+            let fd: FnDefaults = paw.find_method_defaults(node.call_resolved_owner, mname)
+            sniff not fd.is_blank() and node.call_args.length() < fd.param_count:
+                loop i in 0..node.call_args.length():
+                    paw.emit_node(node.call_args[i])
+                loop i in node.call_args.length()..fd.param_count:
+                    paw.emit_node(fd.defaults[i])
+                let acount: int = paw.guard_u8(fd.param_count, "parameters")
+                let name_idx: int = paw.add_name_const(mname)
+                let parent_idx: int = paw.add_name_const(paw.super_breed)
+                paw.emit2(op("OP_SUPER_INVOKE"), name_idx, line, col)
+                paw.emit_cidx(parent_idx, line, col)
+                paw.emit(acount, line, col)
+            else:
+                loop i in 0..node.call_args.length():
+                    paw.emit_node(node.call_args[i])
+                let acount2: int = paw.guard_u8(node.call_args.length(), "arguments")
+                let name_idx2: int = paw.add_name_const(mname)
+                let parent_idx2: int = paw.add_name_const(paw.super_breed)
+                paw.emit2(op("OP_SUPER_INVOKE"), name_idx2, line, col)
+                paw.emit_cidx(parent_idx2, line, col)
+                paw.emit(acount2, line, col)
+            fetch
+        # Regular method call.
+        paw.emit_node(member_node.member_object)
+        let fd2: FnDefaults = paw.find_method_defaults(node.call_resolved_owner, mname)
+        mut arg_count: int = node.call_args.length()
+        sniff not fd2.is_blank() and arg_count < fd2.param_count:
+            loop i in 0..arg_count:
+                paw.emit_node(node.call_args[i])
+            loop i in arg_count..fd2.param_count:
+                paw.emit_node(fd2.defaults[i])
+            arg_count = fd2.param_count
+        else:
+            loop i in 0..arg_count:
+                paw.emit_node(node.call_args[i])
+        let nidx: int = paw.add_name_const(mname)
+        sniff nidx <= 255:
+            paw.emit(op("OP_INVOKE"), line, col)
+            paw.emit_cidx(nidx, line, col)
+        else:
+            paw.emit(op("OP_INVOKE_LONG"), line, col)
+            paw.emit((nidx >> 8) & 255, line, col)
+            paw.emit(nidx & 255, line, col)
+        paw.emit(paw.guard_u8(arg_count, "arguments"), line, col)
+
+    trick emit_array_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let count: int = node.array_elements.length()
+        loop i in 0..count:
+            paw.emit_node(node.array_elements[i])
+        mut element_type: int = 255
+        sniff node.array_elem_hint == tk("TK_INTT"):
+            element_type = 0
+        esniff node.array_elem_hint == tk("TK_FLOATT"):
+            element_type = 1
+        esniff node.array_elem_hint == tk("TK_BOOLT"):
+            element_type = 2
+        esniff node.array_elem_hint == tk("TK_STRT"):
+            element_type = 3
+        paw.emit(op("OP_ARRAY_NEW"), line, col)
+        paw.emit(paw.guard_u8(count, "array literal elements"), line, col)
+        paw.emit(element_type, line, col)
+
+    trick emit_dict_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let count: int = node.dict_keys.length()
+        loop i in 0..count:
+            paw.emit_node(node.dict_keys[i])
+            paw.emit_node(node.dict_values[i])
+        paw.emit(op("OP_DICT_NEW"), line, col)
+        paw.emit(paw.guard_u8(count, "dict literal pairs"), line, col)
+
+    trick emit_set_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let count: int = node.set_elements.length()
+        loop i in 0..count:
+            paw.emit_node(node.set_elements[i])
+        paw.emit(op("OP_SET_NEW"), line, col)
+        paw.emit(paw.guard_u8(count, "set literal elements"), line, col)
+
+    trick emit_tuple_literal(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let count: int = node.array_elements.length()
+        loop i in 0..count:
+            paw.emit_node(node.array_elements[i])
+        paw.emit2(op("OP_TUPLE_NEW"), paw.guard_u8(count, "tuple elements"), line, col)
+
+    trick emit_tuple_destructure(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.emit_node(node.tuple_initializer)
+        paw.add_local("$tup", false)
+        let tup_slot: int = paw.locals.length() - 1
+        loop i in 0..node.tuple_names.length():
+            let name_tok: Token = node.tuple_names[i]
+            let name: str = name_tok.lexeme_str()
+            paw.emit2(op("OP_GET_LOCAL"), tup_slot, line, col)
+            paw.emit_constant(cv_int(i), line, col)
+            paw.emit(op("OP_INDEX_GET"), line, col)
+            sniff name == "_":
+                paw.emit(op("OP_POP"), line, col)
+            else:
+                paw.add_local(name, node.var_mutable)
+
+    trick emit_index(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.emit_node(node.index_object)
+        paw.emit_node(node.index_index)
+        paw.emit(op("OP_INDEX_GET"), line, col)
+
+    trick is_bark_call(node: Node): bool:
+        sniff node.is_blank() or node.kind != nk("NODE_CALL"):
+            fetch false
+        sniff node.call_callee.kind != nk("NODE_IDENTIFIER"):
+            fetch false
+        fetch node.call_callee.ident_name.lexeme_str() == "bark"
+
+    trick is_assert_call(node: Node): bool:
+        sniff node.is_blank() or node.kind != nk("NODE_CALL"):
+            fetch false
+        sniff node.call_callee.kind != nk("NODE_IDENTIFIER"):
+            fetch false
+        fetch node.call_callee.ident_name.lexeme_str() == "assert"
+
+    trick emit_call(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        # bark(arg) / assert(cond)
+        sniff paw.is_bark_call(node):
+            sniff node.call_args.length() >= 1:
+                paw.emit_node(node.call_args[0])
+            paw.emit(op("OP_BARK"), line, col)
+            fetch
+        sniff paw.is_assert_call(node):
+            sniff node.call_args.length() >= 1:
+                paw.emit_node(node.call_args[0])
+            paw.emit2(op("OP_ASSERT"), 1, line, col)
+            fetch
+        # bytes constructors
+        mut is_bytes_ctor: bool = false
+        mut bytes_mode: int = 0 - 1
+        sniff not node.call_callee.is_blank() and node.call_callee.kind == nk("NODE_IDENTIFIER") and node.call_callee.ident_name.lexeme_str() == "bytes":
+            is_bytes_ctor = true
+            bytes_mode = 0
+        esniff not node.call_callee.is_blank() and node.call_callee.kind == nk("NODE_MEMBER") and not node.call_callee.member_object.is_blank() and node.call_callee.member_object.kind == nk("NODE_IDENTIFIER"):
+            let recv_name: str = node.call_callee.member_object.ident_name.lexeme_str()
+            let meth: str = node.call_callee.member_name.lexeme_str()
+            sniff recv_name == "bytes" and meth == "from_array":
+                is_bytes_ctor = true
+                bytes_mode = 1
+            esniff recv_name == "bytes" and meth == "from_str":
+                is_bytes_ctor = true
+                bytes_mode = 2
+        sniff is_bytes_ctor:
+            sniff node.call_args.length() >= 1:
+                paw.emit_node(node.call_args[0])
+            paw.emit2(op("OP_BYTES_NEW"), bytes_mode, line, col)
+            fetch
+        # Matrix.identity / Matrix.zeros
+        sniff not node.call_callee.is_blank() and node.call_callee.kind == nk("NODE_MEMBER") and not node.call_callee.member_object.is_blank() and node.call_callee.member_object.kind == nk("NODE_IDENTIFIER") and node.call_callee.member_object.ident_name.lexeme_str() == "Matrix":
+            let meth2: str = node.call_callee.member_name.lexeme_str()
+            sniff meth2 == "identity":
+                paw.emit_node(node.call_args[0])
+                paw.emit2(op("OP_MATRIX_NEW"), 5, line, col)
+                fetch
+            sniff meth2 == "zeros":
+                paw.emit_node(node.call_args[0])
+                paw.emit_node(node.call_args[1])
+                paw.emit2(op("OP_MATRIX_NEW"), 6, line, col)
+                fetch
+        # Method calls -> op("OP_INVOKE")
+        sniff not node.call_callee.is_blank() and node.call_callee.kind == nk("NODE_MEMBER"):
+            paw.emit_invoke(node)
+            fetch
+        # Plain Matrix(rows, cols [, fill])
+        sniff not node.call_callee.is_blank() and node.call_callee.kind == nk("NODE_IDENTIFIER") and node.call_callee.ident_name.lexeme_str() == "Matrix":
+            loop i in 0..node.call_args.length():
+                paw.emit_node(node.call_args[i])
+            paw.emit2(op("OP_MATRIX_NEW"), paw.guard_u8(node.call_args.length(), "arguments"), line, col)
+            fetch
+        # General call.
+        paw.emit_node(node.call_callee)
+        mut callee_name: str = ""
+        sniff node.call_callee.kind == nk("NODE_IDENTIFIER"):
+            callee_name = node.call_callee.ident_name.lexeme_str()
+        mut fd: FnDefaults = FnDefaults.none()
+        sniff callee_name.length() > 0 and paw.ctx.fn_defaults.has(callee_name):
+            fd = paw.ctx.fn_defaults[callee_name]
+        mut has_named: bool = false
+        loop i in 0..node.call_arg_names.length():
+            sniff node.call_arg_names[i].lexeme.length() > 0:
+                has_named = true
+        sniff not fd.is_blank() and (node.call_args.length() < fd.param_count or has_named):
+            let slots: [Node] = []
+            let filled: [bool] = []
+            loop i in 0..fd.param_count:
+                slots.push(new_blank_breed(Node))
+                filled.push(false)
+            let total: int = node.call_args.length()
+            mut positional: int = 0
+            loop i in 0..total:
+                sniff node.call_arg_names[i].lexeme.length() == 0:
+                    slots[positional] = node.call_args[i]
+                    filled[positional] = true
+                    positional = positional + 1
+            loop i in 0..total:
+                let aname_tok: Token = node.call_arg_names[i]
+                sniff aname_tok.lexeme.length() > 0:
+                    let aname: str = aname_tok.lexeme_str()
+                    loop p in 0..fd.param_count:
+                        sniff fd.param_names[p] == aname:
+                            slots[p] = node.call_args[i]
+                            filled[p] = true
+                            stay
+            loop i in 0..fd.param_count:
+                sniff filled[i]:
+                    paw.emit_node(slots[i])
+                else:
+                    paw.emit_node(fd.defaults[i])
+            paw.emit2(op("OP_CALL"), paw.guard_u8(fd.param_count, "parameters"), line, col)
+        esniff has_named and node.call_args.length() > 0:
+            # Named-args breed construction: reorder by field declaration order.
+            sniff paw.ctx.breed_fields.has(callee_name):
+                let fields: [str] = paw.ctx.breed_fields[callee_name]
+                loop fi in 0..fields.length():
+                    loop ai in 0..node.call_args.length():
+                        sniff node.call_arg_names[ai].lexeme_str() == fields[fi]:
+                            paw.emit_node(node.call_args[ai])
+                            stay
+                paw.emit2(op("OP_CALL"), paw.guard_u8(fields.length(), "arguments"), line, col)
+            else:
+                loop i in 0..node.call_args.length():
+                    paw.emit_node(node.call_args[i])
+                paw.emit2(op("OP_CALL"), paw.guard_u8(node.call_args.length(), "arguments"), line, col)
+        else:
+            loop i in 0..node.call_args.length():
+                paw.emit_node(node.call_args[i])
+            paw.emit2(op("OP_CALL"), paw.guard_u8(node.call_args.length(), "arguments"), line, col)
+
+    # ---- statements ----
+
+    trick emit_expr_stmt(node: Node):
+        let expr: Node = node.expr_stmt_expr
+        paw.emit_node(expr)
+        sniff paw.is_bark_call(expr) or paw.is_assert_call(expr):
+            fetch
+        paw.emit(op("OP_POP"), node.line, node.col)
+
+    trick emit_block(node: Node):
+        paw.begin_scope()
+        loop i in 0..node.block_stmts.length():
+            paw.emit_node(node.block_stmts[i])
+        paw.end_scope(node.line, node.col)
+
+    trick emit_retrieve(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let raw_path: str = node.retrieve_path.lexeme_str()
+        let mod_path: str = raw_path.slice(1, raw_path.length() - 1)
+        # Stdlib modules import unchanged; local modules filter enum names.
+        mut enum_names: [str] = []
+        let is_stdlib: bool = mod_path == "math" or mod_path == "str" or mod_path == "io" or mod_path == "os"
+        sniff not is_stdlib:
+            enum_names = scan_module_enums(paw.ctx, mod_path)
+        let kept: [Token] = []
+        loop i in 0..node.retrieve_names.length():
+            let nm: str = node.retrieve_names[i].lexeme_str()
+            mut is_enum_type: bool = false
+            sniff not is_stdlib:
+                loop e in 0..enum_names.length():
+                    sniff enum_names[e] == nm:
+                        is_enum_type = true
+            sniff not is_enum_type:
+                kept.push(node.retrieve_names[i])
+        sniff kept.length() == 0:
+            fetch
+        let path_idx: int = paw.add_name_const(mod_path)
+        paw.emit(op("OP_IMPORT"), line, col)
+        paw.emit_cidx(path_idx, line, col)
+        paw.emit(paw.guard_u8(kept.length(), "import names"), line, col)
+        loop i in 0..kept.length():
+            let nidx: int = paw.add_name_const(kept[i].lexeme_str())
+            paw.emit_cidx(nidx, line, col)
+        loop i in 0..kept.length():
+            paw.add_local(kept[i].lexeme_str(), false)
+
+    # ---- variants / ternary ----
+
+    trick emit_constructor(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        let vt: int = node.ctor_variant
+        # ctor_variant carries the token kind (parser stores paw.previous.kind).
+        sniff vt == tk("TK_NOTHING"):
+            paw.emit2(op("OP_MAYBE_NEW"), 1, line, col)
+            fetch
+        sniff vt == tk("TK_OK"):
+            paw.emit_node(node.ctor_payload)
+            paw.emit2(op("OP_RESULT_NEW"), 0, line, col)
+            fetch
+        sniff vt == tk("TK_ERR"):
+            paw.emit_node(node.ctor_payload)
+            paw.emit2(op("OP_RESULT_NEW"), 1, line, col)
+            fetch
+        # something(payload)
+        sniff vt == tk("TK_SOMETHING"):
+            paw.emit_node(node.ctor_payload)
+            paw.emit2(op("OP_MAYBE_NEW"), 0, line, col)
+            fetch
+        paw.had_error = true
+        bark("error: unknown variant constructor")
+
+    trick emit_snag(node: Node):
+        paw.emit_node(node.snag_operand)
+        paw.emit(op("OP_SNAG"), node.line, node.col)
+
+    trick emit_or_else(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.emit_node(node.or_else_maybe)
+        let skip: int = paw.emit_jump(op("OP_OR_ELSE"), line, col)
+        paw.emit_node(node.or_else_default)
+        paw.patch_jump(skip)
+
+    trick emit_ternary(node: Node):
+        let line: int = node.line
+        let col: int = node.col
+        paw.emit_node(node.ternary_cond)
+        let else_jump: int = paw.emit_jump(op("OP_JUMP_IF_FALSE"), line, col)
+        paw.emit(op("OP_POP"), line, col)
+        paw.emit_node(node.ternary_then)
+        let end_jump: int = paw.emit_jump(op("OP_JUMP"), line, col)
+        paw.patch_jump(else_jump)
+        paw.emit(op("OP_POP"), line, col)
+        paw.emit_node(node.ternary_else)
+        paw.patch_jump(end_jump)
+
+    # ---- dispatch ----
+
+    trick emit_node(node: Node):
+        sniff node.is_blank() or paw.had_error:
+            fetch
+        sniff node.kind == nk("NODE_LITERAL"):
+            paw.emit_literal(node)
+        sniff node.kind == nk("NODE_IDENTIFIER"):
+            paw.emit_identifier(node)
+        sniff node.kind == nk("NODE_UNARY"):
+            paw.emit_unary(node)
+        sniff node.kind == nk("NODE_BINARY"):
+            paw.emit_binary(node)
+        sniff node.kind == nk("NODE_GROUPING"):
+            paw.emit_grouping(node)
+        sniff node.kind == nk("NODE_CALL"):
+            paw.emit_call(node)
+        sniff node.kind == nk("NODE_FSTRING"):
+            paw.emit_fstring(node)
+        sniff node.kind == nk("NODE_INDEX"):
+            paw.emit_index(node)
+        sniff node.kind == nk("NODE_ARRAY_LITERAL"):
+            paw.emit_array_literal(node)
+        sniff node.kind == nk("NODE_DICT_LITERAL"):
+            paw.emit_dict_literal(node)
+        sniff node.kind == nk("NODE_SET_LITERAL"):
+            paw.emit_set_literal(node)
+        sniff node.kind == nk("NODE_TUPLE_LITERAL"):
+            paw.emit_tuple_literal(node)
+        sniff node.kind == nk("NODE_TUPLE_DESTRUCTURE"):
+            paw.emit_tuple_destructure(node)
+        sniff node.kind == nk("NODE_CONSTRUCTOR_EXPR"):
+            paw.emit_constructor(node)
+        sniff node.kind == nk("NODE_SNAG_EXPR"):
+            paw.emit_snag(node)
+        sniff node.kind == nk("NODE_OR_ELSE"):
+            paw.emit_or_else(node)
+        sniff node.kind == nk("NODE_TERNARY"):
+            paw.emit_ternary(node)
+        sniff node.kind == nk("NODE_EXPRESSION_STMT"):
+            paw.emit_expr_stmt(node)
+        sniff node.kind == nk("NODE_LET_DECL") or node.kind == nk("NODE_MUT_DECL"):
+            paw.emit_var_decl(node)
+        sniff node.kind == nk("NODE_ASSIGN"):
+            paw.emit_assign(node)
+        sniff node.kind == nk("NODE_BLOCK"):
+            paw.emit_block(node)
+        sniff node.kind == nk("NODE_IF"):
+            paw.emit_if(node)
+        sniff node.kind == nk("NODE_DIG"):
+            paw.emit_dig(node)
+        sniff node.kind == nk("NODE_LOOP_RANGE"):
+            paw.emit_loop_range(node)
+        sniff node.kind == nk("NODE_LOOP_WHILE"):
+            paw.emit_loop_while(node)
+        sniff node.kind == nk("NODE_LOOP_EACH"):
+            paw.emit_loop_each(node)
+        sniff node.kind == nk("NODE_BREAK"):
+            paw.emit_break(node)
+        sniff node.kind == nk("NODE_CONTINUE"):
+            paw.emit_continue(node)
+        sniff node.kind == nk("NODE_RETURN"):
+            paw.emit_fetch(node)
+        sniff node.kind == nk("NODE_FN_DEF"):
+            paw.emit_fn_def(node)
+        sniff node.kind == nk("NODE_BREED_DEF"):
+            paw.emit_breed_def(node)
+        sniff node.kind == nk("NODE_ENUM_DEF"):
+            paw.pre_register_enum(node)
+        sniff node.kind == nk("NODE_MEMBER"):
+            paw.emit_get_property(node)
+        sniff node.kind == nk("NODE_RETRIEVE"):
+            paw.emit_retrieve(node)
+
+# ---- entry point (port of compile()) ----
+
+# ---- compile-time registries ----
+#
+# Registries ride an explicit Ctx object: breed instances are shared across
+# module imports even though module-level globals are not, so all mutable
+# compile-time state must live on instances.
+
+fn compile_program(ctx: Ctx, program: Node): PFunction:
+    let root: Emitter = new_blank_breed(Emitter)
+    root.blank = true
+    let top: Emitter = Emitter.init(ctx, root)
+    # Pre-register enums so references may appear before their definition site.
+    loop i in 0..program.program_stmts.length():
+        let stmt: Node = program.program_stmts[i]
+        sniff not stmt.is_blank() and stmt.kind == nk("NODE_ENUM_DEF"):
+            top.pre_register_enum(stmt)
+    loop i in 0..program.program_stmts.length():
+        top.emit_node(program.program_stmts[i])
+    mut line: int = program.line
+    mut col: int = program.col
+    sniff program.program_stmts.length() > 0:
+        let last: Node = program.program_stmts[program.program_stmts.length() - 1]
+        line = last.line
+        col = last.col
+    top.emit(op("OP_FALSE"), line, col)
+    top.emit(op("OP_RETURN"), line, col)
+    fetch top.fno

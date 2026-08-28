@@ -3,19 +3,22 @@
 
 #include <stddef.h>
 
-typedef struct {
-    char* base;
-    char* current;
-    char* end;
+typedef struct ArenaBlock ArenaBlock;
+
+typedef struct Arena {
+    ArenaBlock* head;
+    ArenaBlock* tail;
+    size_t block_size; /* size for blocks allocated after the first */
 } Arena;
 
-/* Create an arena with the given capacity in bytes.
- * Default recommended: 1 MB (1024 * 1024). */
+/* Create an arena with the given capacity in bytes (first block size; the
+ * arena grows by chaining more blocks when full, so allocations never fail
+ * due to capacity). */
 Arena arena_create(size_t capacity);
 
 /* Bump-allocate memory from the arena with alignment.
- * Returns NULL if the arena does not have enough space.
- * Memory is zero-initialized. */
+ * Returns NULL only on out-of-memory.
+ * Memory is zero-initialized. Pointers never move once handed out. */
 void* arena_alloc(Arena* a, size_t size, size_t align);
 
 /* Reset the arena to the beginning (keeps backing memory). */

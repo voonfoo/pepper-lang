@@ -1,0 +1,258 @@
+# Type-dump parity driver: parses a file with the self-hosted parser, checks
+# it with the self-hosted checker, then prints one line per AST node in
+# preorder -- "<indent><KindName> <TypeName>" -- byte-matching stage-0's
+# `pepper --dump-types <file>`.
+#
+# Usage: pepper run selfhost/checker/dump_types.poodle <file.poodle>
+
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve NODE_LITERAL, NODE_IDENTIFIER, NODE_UNARY, NODE_BINARY, NODE_CALL from "./../parser/ast.poodle"
+retrieve NODE_INDEX, NODE_MEMBER, NODE_GROUPING, NODE_FSTRING from "./../parser/ast.poodle"
+retrieve NODE_ARRAY_LITERAL, NODE_DICT_LITERAL, NODE_SET_LITERAL, NODE_TUPLE_LITERAL from "./../parser/ast.poodle"
+retrieve NODE_TUPLE_DESTRUCTURE, NODE_CONSTRUCTOR_EXPR, NODE_SNAG_EXPR, NODE_OR_ELSE, NODE_TERNARY from "./../parser/ast.poodle"
+retrieve NODE_EXPRESSION_STMT, NODE_LET_DECL, NODE_MUT_DECL, NODE_ASSIGN, NODE_BLOCK from "./../parser/ast.poodle"
+retrieve NODE_IF, NODE_DIG, NODE_LOOP_RANGE, NODE_LOOP_WHILE, NODE_LOOP_EACH from "./../parser/ast.poodle"
+retrieve NODE_BREAK, NODE_CONTINUE, NODE_RETURN, NODE_FN_DEF, NODE_BREED_DEF from "./../parser/ast.poodle"
+retrieve NODE_ENUM_DEF, NODE_PARAM, NODE_TYPE_ANNOTATION, NODE_PROGRAM, NODE_RETRIEVE from "./../parser/ast.poodle"
+retrieve Checker from "./checker.poodle"
+retrieve path_dirname from "./checker.poodle"
+retrieve type_name, PT from "./types.poodle"
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+retrieve read_file, write from "io"
+retrieve args, exit from "os"
+
+fn kind_name(k: int): str:
+    sniff k == NODE_PROGRAM:
+        fetch "Program"
+    sniff k == NODE_LITERAL:
+        fetch "Literal"
+    sniff k == NODE_IDENTIFIER:
+        fetch "Identifier"
+    sniff k == NODE_UNARY:
+        fetch "Unary"
+    sniff k == NODE_BINARY:
+        fetch "Binary"
+    sniff k == NODE_CALL:
+        fetch "Call"
+    sniff k == NODE_INDEX:
+        fetch "Index"
+    sniff k == NODE_MEMBER:
+        fetch "Member"
+    sniff k == NODE_GROUPING:
+        fetch "Grouping"
+    sniff k == NODE_CONSTRUCTOR_EXPR:
+        fetch "ConstructorExpr"
+    sniff k == NODE_SNAG_EXPR:
+        fetch "SnagExpr"
+    sniff k == NODE_OR_ELSE:
+        fetch "OrElse"
+    sniff k == NODE_TERNARY:
+        fetch "Ternary"
+    sniff k == NODE_EXPRESSION_STMT:
+        fetch "ExpressionStmt"
+    sniff k == NODE_LET_DECL:
+        fetch "LetDecl"
+    sniff k == NODE_MUT_DECL:
+        fetch "MutDecl"
+    sniff k == NODE_ASSIGN:
+        fetch "Assign"
+    sniff k == NODE_BLOCK:
+        fetch "Block"
+    sniff k == NODE_IF:
+        fetch "If"
+    sniff k == NODE_DIG:
+        fetch "Dig"
+    sniff k == NODE_LOOP_RANGE:
+        fetch "LoopRange"
+    sniff k == NODE_LOOP_WHILE:
+        fetch "LoopWhile"
+    sniff k == NODE_LOOP_EACH:
+        fetch "LoopEach"
+    sniff k == NODE_BREAK:
+        fetch "Break"
+    sniff k == NODE_CONTINUE:
+        fetch "Continue"
+    sniff k == NODE_RETURN:
+        fetch "Return"
+    sniff k == NODE_FN_DEF:
+        fetch "FnDef"
+    sniff k == NODE_BREED_DEF:
+        fetch "BreedDef"
+    sniff k == NODE_ENUM_DEF:
+        fetch "EnumDef"
+    sniff k == NODE_PARAM:
+        fetch "Param"
+    sniff k == NODE_TYPE_ANNOTATION:
+        fetch "TypeAnnotation"
+    sniff k == NODE_ARRAY_LITERAL:
+        fetch "ArrayLiteral"
+    sniff k == NODE_DICT_LITERAL:
+        fetch "DictLiteral"
+    sniff k == NODE_SET_LITERAL:
+        fetch "SetLiteral"
+    sniff k == NODE_TUPLE_LITERAL:
+        fetch "TupleLiteral"
+    sniff k == NODE_TUPLE_DESTRUCTURE:
+        fetch "TupleDestructure"
+    sniff k == NODE_FSTRING:
+        fetch "FString"
+    sniff k == NODE_RETRIEVE:
+        fetch "Retrieve"
+    fetch "Unknown"
+
+breed Dumper:
+    out: StrBuilder
+
+    static trick init(): Dumper:
+        let d: Dumper = new_blank_breed(Dumper)
+        d.out = StrBuilder.init()
+        fetch d
+
+    trick emit(node: Node, depth: int):
+        mut tn: str = "<none>"
+        sniff node.typed:
+            tn = type_name(node.checked_pt)
+        mut pad: str = ""
+        loop i in 0..depth:
+            pad = pad + "  "
+        paw.out.push(pad + kind_name(node.kind) + " " + tn + "\n")
+
+    trick child(node: Node, depth: int):
+        sniff not node.is_blank():
+            paw.walk(node, depth)
+
+    trick walk(node: Node, depth: int):
+        paw.emit(node, depth)
+        let d: int = depth + 1
+        sniff node.kind == NODE_PROGRAM:
+            loop i in 0..node.program_stmts.length():
+                paw.child(node.program_stmts[i], d)
+        sniff node.kind == NODE_UNARY:
+            paw.child(node.unary_operand, d)
+        sniff node.kind == NODE_BINARY:
+            paw.child(node.binary_left, d)
+            paw.child(node.binary_right, d)
+        sniff node.kind == NODE_CALL:
+            paw.child(node.call_callee, d)
+            loop i in 0..node.call_args.length():
+                paw.child(node.call_args[i], d)
+        sniff node.kind == NODE_INDEX:
+            paw.child(node.index_object, d)
+            paw.child(node.index_index, d)
+        sniff node.kind == NODE_MEMBER:
+            paw.child(node.member_object, d)
+        sniff node.kind == NODE_GROUPING:
+            paw.child(node.group_expr, d)
+        sniff node.kind == NODE_CONSTRUCTOR_EXPR:
+            paw.child(node.ctor_payload, d)
+        sniff node.kind == NODE_SNAG_EXPR:
+            paw.child(node.snag_operand, d)
+        sniff node.kind == NODE_OR_ELSE:
+            paw.child(node.or_else_maybe, d)
+            paw.child(node.or_else_default, d)
+        sniff node.kind == NODE_TERNARY:
+            paw.child(node.ternary_cond, d)
+            paw.child(node.ternary_then, d)
+            paw.child(node.ternary_else, d)
+        sniff node.kind == NODE_LET_DECL or node.kind == NODE_MUT_DECL:
+            paw.child(node.var_type_ann, d)
+            paw.child(node.var_initializer, d)
+        sniff node.kind == NODE_ASSIGN:
+            paw.child(node.assign_target, d)
+            paw.child(node.assign_value, d)
+        sniff node.kind == NODE_BLOCK:
+            loop i in 0..node.block_stmts.length():
+                paw.child(node.block_stmts[i], d)
+        sniff node.kind == NODE_IF:
+            paw.child(node.if_condition, d)
+            paw.child(node.if_then, d)
+            loop i in 0..node.if_esniff_conds.length():
+                paw.child(node.if_esniff_conds[i], d)
+                paw.child(node.if_esniff_blocks[i], d)
+            paw.child(node.if_else, d)
+        sniff node.kind == NODE_DIG:
+            paw.child(node.dig_subject, d)
+            loop i in 0..node.bone_bodies.length():
+                loop v in 0..node.bone_values[i].length():
+                    paw.child(node.bone_values[i][v], d)
+                paw.child(node.bone_guards[i], d)
+                paw.child(node.bone_bodies[i], d)
+            paw.child(node.dig_else_body, d)
+        sniff node.kind == NODE_LOOP_RANGE:
+            paw.child(node.loop_range_start, d)
+            paw.child(node.loop_range_end, d)
+            paw.child(node.loop_range_step, d)
+            paw.child(node.loop_range_body, d)
+        sniff node.kind == NODE_LOOP_WHILE:
+            paw.child(node.loop_while_cond, d)
+            paw.child(node.loop_while_body, d)
+        sniff node.kind == NODE_LOOP_EACH:
+            paw.child(node.loop_each_iterable, d)
+            paw.child(node.loop_each_body, d)
+        sniff node.kind == NODE_RETURN:
+            paw.child(node.return_value, d)
+        sniff node.kind == NODE_FN_DEF:
+            loop i in 0..node.fn_params.length():
+                paw.child(node.fn_params[i], d)
+            paw.child(node.fn_return_type, d)
+            paw.child(node.fn_body, d)
+        sniff node.kind == NODE_BREED_DEF:
+            loop i in 0..node.breed_members.length():
+                paw.child(node.breed_members[i], d)
+        sniff node.kind == NODE_PARAM:
+            paw.child(node.param_type_ann, d)
+        sniff node.kind == NODE_TYPE_ANNOTATION:
+            paw.child(node.type_inner, d)
+            loop i in 0..node.type_fn_params.length():
+                paw.child(node.type_fn_params[i], d)
+            paw.child(node.type_fn_return, d)
+        sniff node.kind == NODE_ARRAY_LITERAL or node.kind == NODE_TUPLE_LITERAL:
+            loop i in 0..node.array_elements.length():
+                paw.child(node.array_elements[i], d)
+        sniff node.kind == NODE_SET_LITERAL:
+            loop i in 0..node.set_elements.length():
+                paw.child(node.set_elements[i], d)
+        sniff node.kind == NODE_DICT_LITERAL:
+            loop i in 0..node.dict_keys.length():
+                paw.child(node.dict_keys[i], d)
+                paw.child(node.dict_values[i], d)
+        sniff node.kind == NODE_TUPLE_DESTRUCTURE:
+            paw.child(node.tuple_initializer, d)
+        sniff node.kind == NODE_EXPRESSION_STMT:
+            paw.child(node.expr_stmt_expr, d)
+        sniff node.kind == NODE_FSTRING:
+            loop i in 0..node.fstring_parts.length():
+                paw.child(node.fstring_parts[i], d)
+
+fn main():
+    let av: [str] = args()
+    sniff av.length() < 1:
+        bark("dump_types.poodle: expected a file path argument")
+        exit(2)
+    let src: str = read_file(av[0])
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        bark("parse error")
+        exit(2)
+    let c: Checker = Checker.init()
+    c.module_dir = path_dirname(av[0])
+    c.chk(prog, PT.blank())
+    sniff c.had_error:
+        let errs: [(str, int, int)] = c.errors
+        mut i: int = 0
+        loop while i < errs.length():
+            let e: (str, int, int) = errs[i]
+            let (m, l, cc): (str, int, int) = e
+            bark(f"error: {m} at line {l}, column {cc}")
+            i = i + 1
+        exit(2)
+    let d: Dumper = Dumper.init()
+    d.walk(prog, 0)
+    write(1, d.out.to_str())
+main()
+

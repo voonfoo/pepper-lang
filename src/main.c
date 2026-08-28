@@ -6,6 +6,7 @@
 #include "diagnostic/diagnostic.h"
 #include "common/arena.h"
 #include "common/file_utils.h"
+#include "common/strings.h"
 #include "vm/object.h"
 #include "stdlib/stdlib.h"
 #include "repl/repl.h"
@@ -26,8 +27,56 @@ static void print_usage(void) {
         "Usage: pepper [file.poodle] [--disassemble] [--debug]\n"
         "       pepper run <file> [--disassemble] [--debug]\n"
         "       pepper check <file>   (type-check only, no execution)\n"
+        "       pepper --dump-tokens <file>   (token stream, parity format)\n"
+        "       pepper --dump-ast <file>      (S-expression AST)\n"       "       pepper --dump-types <file>    (type-annotated AST)\n"
         "       pepper                (interactive REPL)\n"
         "       pepper --version | --help\n");
+}
+
+/* Dump the token stream of a file to stdout (parity harness). Returns 0 on
+ * success, 2 if the file cannot be read or contains lexer errors. */
+static int dump_tokens_file(const char* file_path) {
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
+        return 2;
+    }
+    intern_table_init();
+    int errors = dump_tokens(source);
+    free(source);
+    intern_table_free();
+    return errors == 0 ? 0 : 2;
+}
+
+/* Dump the parsed AST of a file to stdout as an S-expression. Returns 0 on
+ * success, 2 on read or parse errors. */
+/* Type-check a file, then print one line per AST node with its computed
+ * type (preorder). Deterministic: identical input -> byte-identical dump.
+ * Returns 0 for clean input, 2 for parse/type errors. */
+
+static int dump_ast_file(const char* file_path) {
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
+        return 2;
+    }
+    intern_table_init();
+    Arena arena = arena_create(1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+    char* text = ast_to_string(pr.program);
+    printf("%s", text);
+    free(text);
+    arena_destroy(&arena);
+    free(source);
+    intern_table_free();
+    return 0;
 }
 
 /* Check if a file path has the Pepper extension (.poodle). */
@@ -35,6 +84,30 @@ static bool has_pepper_extension(const char* path) {
     const char* dot = strrchr(path, '.');
     if (dot == NULL) return false;
     return strcmp(dot, ".poodle") == 0;
+}
+
+/* Point the checker's module resolution at the directory of file_path so
+ * local `retrieve ... from "mod.poodle"` resolves like the runtime does.
+ * The compiler gets the same base so it can scan imported modules' enums. */
+static void set_checker_module_base(const char* file_path) {
+    char* dir = NULL;
+    const char* last_sep = NULL;
+    for (const char* p = file_path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') last_sep = p;
+    }
+    if (last_sep != NULL) {
+        size_t len = (size_t)(last_sep - file_path);
+        if (len > 0) {
+            dir = malloc(len + 1);
+            if (dir != NULL) {
+                memcpy(dir, file_path, len);
+                dir[len] = '\0';
+            }
+        }
+    }
+    checker_set_module_dir(dir);
+    compiler_set_module_dir(dir);
+    free(dir);
 }
 
 /* Run a Pepper source file through the full pipeline. */
@@ -68,6 +141,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
     }
 
     /* Step 4: Type check */
+    set_checker_module_base(file_path);
     CheckResult cr = check(pr.program, source, &arena);
     if (cr.had_error) {
         print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
@@ -123,8 +197,7 @@ static int run_file(const char* file_path, bool flag_disassemble, bool flag_debu
 
 /* Parse and type-check a file without executing it. Returns 0 if the program
  * is well-formed, 2 if there are parse or type errors. */
-static int check_file(const char* file_path) {
-    char* source = read_file(file_path);
+static int check_file(const char* file_path) {    char* source = read_file(file_path);
     if (source == NULL) {
         fprintf(stderr, "Could not open file '%s'\n", file_path);
         return 2;
@@ -142,6 +215,7 @@ static int check_file(const char* file_path) {
         return 2;
     }
 
+    set_checker_module_base(file_path);
     CheckResult cr = check(pr.program, source, &arena);
     if (cr.had_error) {
         print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
@@ -153,6 +227,85 @@ static int check_file(const char* file_path) {
 
     printf("No problems found in '%s'.\n", file_path);
     arena_destroy(&arena);
+    free(source);
+    intern_table_free();
+    return 0;
+}
+
+static int dump_types_file(const char* file_path) {
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
+        return 2;
+    }
+    intern_table_init();
+    Arena arena = arena_create(4 * 1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    set_checker_module_base(file_path);
+    checker_type_trace_enable(true);
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+    dump_types_ast(pr.program);
+    arena_destroy(&arena);
+    free(source);
+    intern_table_free();
+    return 0;
+}
+
+/* Compile a file and print the recursive chunk disassembly to stdout.
+ * Deterministic; used by the Phase 3 bytecode-parity harness. */
+static int dump_chunks_file(const char* file_path) {
+    char* source = read_file(file_path);
+    if (source == NULL) {
+        fprintf(stderr, "Could not open file '%s'\n", file_path);
+        return 2;
+    }
+    intern_table_init();
+    Arena arena = arena_create(4 * 1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error) {
+        print_errors(pr.errors, pr.error_count, sizeof(ParseError), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    set_checker_module_base(file_path);
+    CheckResult cr = check(pr.program, source, &arena);
+    if (cr.had_error) {
+        print_errors(cr.errors, cr.error_count, sizeof(TypeErrorInfo), source, file_path);
+        arena_destroy(&arena);
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    CompileResult comp = compile(pr.program, source, false);
+    arena_destroy(&arena);
+    if (comp.had_error) {
+        free(source);
+        intern_table_free();
+        return 2;
+    }
+
+    disassemble_set_output(stdout);
+    disassemble_chunk(&comp.function->chunk, file_path);
+    disassemble_set_output(NULL);
     free(source);
     intern_table_free();
     return 0;
@@ -179,6 +332,38 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         return check_file(argv[2]);
+    }
+
+    if (strcmp(argv[1], "--dump-tokens") == 0) {
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        return dump_tokens_file(argv[2]);
+    }
+
+    if (strcmp(argv[1], "--dump-ast") == 0) {
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        return dump_ast_file(argv[2]);
+    }
+
+    if (strcmp(argv[1], "--dump-types") == 0) {
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        return dump_types_file(argv[2]);
+    }
+
+    if (strcmp(argv[1], "--dump-chunks") == 0) {
+        if (argc < 3) {
+            print_usage();
+            return 2;
+        }
+        return dump_chunks_file(argv[2]);
     }
 
     const char* file_path = NULL;
@@ -225,3 +410,4 @@ int main(int argc, char* argv[]) {
 
     return run_file(file_path, flag_disassemble, flag_debug);
 }
+

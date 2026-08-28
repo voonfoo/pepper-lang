@@ -9,6 +9,19 @@ Version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Self-hosting Phase 0 gates
+
+- `assert(cond)` built-in aborts with a full diagnostic (source location,
+  caret span) when the condition is false or not a bool; compiles to a
+  dedicated `OP_ASSERT` so failures report like ordinary runtime errors.
+- `str` module gains code-point helpers for tooling and lexers:
+  `chr(cp)`, `ord_at(s, i)`, `is_alpha(cp)`, `is_digit(cp)`,
+  `is_ident_start(cp)`, `is_ident_char(cp)` (ASCII semantics, documented).
+- New `bytes` type: fixed-length mutable byte buffer with LE integer/float
+  accessors (`get_u16/u32/u64/i64/f64`, matching setters), `from_array`,
+  `to_array`, `slice`, `concat`, equality, and hashing — the serialization
+  substrate for self-hosted bytecode I/O.
+
 ### Release highlights
 
 - Typed enums and static breed tricks add concise type-level APIs.

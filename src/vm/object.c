@@ -195,6 +195,8 @@ ObjTuple* new_tuple(Value* elements, int count) {
 /* Maximum element count for a single matrix (16M doubles = 128 MB). Guards
  * against rows*cols overflowing and under-allocating the backing store. */
 #define MATRIX_MAX_ELEMS (16 * 1024 * 1024)
+/* Byte buffers are capped at 256 MB, matching STR_MAX_LEN in str_mod.c. */
+#define BYTES_MAX_LEN (256 * 1024 * 1024)
 
 ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
     /* Validate dimensions in 64-bit before allocating: rows*cols in plain int
@@ -217,6 +219,49 @@ ObjMatrix* new_matrix(int rows, int cols, double fill_value) {
     }
 
     return matrix;
+}
+
+ObjBytes* new_bytes_zero(int length) {
+    if (length < 0 || length > BYTES_MAX_LEN) return NULL;
+
+    ObjBytes* bytes = ALLOC(ObjBytes, 1);
+    if (bytes == NULL) return NULL;
+
+    INIT_OBJ(bytes, OBJ_BYTES);
+
+    bytes->length = length;
+    bytes->data = NULL;
+    if (length > 0) {
+        bytes->data = ALLOC(uint8_t, (size_t)length);
+        if (bytes->data == NULL) {
+            FREE(bytes);
+            return NULL;
+        }
+        memset(bytes->data, 0, (size_t)length);
+    }
+
+    return bytes;
+}
+
+ObjBytes* new_bytes_from_data(uint8_t* data, int length) {
+    if (data == NULL && length > 0) return NULL;
+    if (length < 0 || length > BYTES_MAX_LEN) {
+        free(data);
+        return NULL;
+    }
+
+    ObjBytes* bytes = ALLOC(ObjBytes, 1);
+    if (bytes == NULL) {
+        free(data);
+        return NULL;
+    }
+
+    INIT_OBJ(bytes, OBJ_BYTES);
+
+    bytes->length = length;
+    bytes->data = data;
+
+    return bytes;
 }
 
 void intern_table_init(void) {
@@ -496,6 +541,12 @@ void obj_free(Obj* obj) {
             ObjMatrix* matrix = (ObjMatrix*)obj;
             FREE(matrix->data);
             FREE(matrix);
+            break;
+        }
+        case OBJ_BYTES: {
+            ObjBytes* bytes = (ObjBytes*)obj;
+            FREE(bytes->data);
+            FREE(bytes);
             break;
         }
         case OBJ_CLASS: {

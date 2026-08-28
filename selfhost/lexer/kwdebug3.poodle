@@ -1,0 +1,7 @@
+retrieve Lexer, lex_all from "./lexer.poodle"
+retrieve tk_name from "./token.poodle"
+
+let lex: Lexer = Lexer.init(bytes.from_str("a:\n    b:\n        c\n    d\ne\n"))
+let toks = lex_all(lex)
+loop i in 0..toks.length():
+    bark(f"{i}: {tk_name(toks[i].kind)}")

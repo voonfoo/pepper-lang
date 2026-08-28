@@ -212,6 +212,13 @@ static Value native_file_write(VM* vm, int arg_count, Value* args) {
     }
     int handle = (int)AS_INT(args[0]);
     init_handles();
+    /* Handle 1 is stdout unless a file actually occupies that slot. */
+    if (handle == 1 && file_handles[1] == NULL) {
+        ObjString* content = AS_STRING(args[1]);
+        fwrite(content->chars, 1, (size_t)content->length, stdout);
+        fflush(stdout);
+        return BOOL_VAL(true);
+    }
     if (handle < 0 || handle >= MAX_FILE_HANDLES || file_handles[handle] == NULL) {
         native_error("write", "invalid file handle.");
         return BOOL_VAL(false);
@@ -262,6 +269,22 @@ static Value native_file_read_line(VM* vm, int arg_count, Value* args) {
     return OBJ_VAL(copy_string(buffer, len));
 }
 
+/* file_readable(path) -> bool : true when the path names an openable file.
+ * Existence probe for module loaders (no error spam on miss). */
+static Value native_file_readable(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0])) {
+        native_error("file_readable", "expected a string path.");
+        return BOOL_VAL(false);
+    }
+    FILE* f = fopen(AS_STRING(args[0])->chars, "rb");
+    if (f == NULL) {
+        return BOOL_VAL(false);
+    }
+    fclose(f);
+    return BOOL_VAL(true);
+}
+
 /* --- IO module entries --- */
 
 static NativeEntry io_entries[] = {
@@ -274,6 +297,7 @@ static NativeEntry io_entries[] = {
     { "read_line",  native_file_read_line,  1, false, {0} },
     { "read_file_result",  native_read_file_result,  1, false, {0} },
     { "write_file_result", native_write_file_result, 2, false, {0} },
+    { "file_readable",     native_file_readable,     1, false, {0} },
 };
 
 void register_io_module(void) {

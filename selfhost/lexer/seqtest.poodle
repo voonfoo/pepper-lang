@@ -1,0 +1,5 @@
+retrieve Lexer, lex_all from "./lexer.poodle"
+retrieve Token from "./token.poodle"
+
+let t = Token(kind: 0, lexeme: bytes(0), line: 1, col: 1)
+bark(t.kind_name())

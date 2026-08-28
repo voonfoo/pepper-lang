@@ -75,6 +75,19 @@ static Value native_input(VM* vm, int arg_count, Value* args) {
     return OBJ_VAL(copy_string(buffer, len));
 }
 
+/* Create a breed instance with NO fields set (empty field table).
+ * Used by self-hosted code to build placeholder instances of recursive
+ * breeds, whose constructors otherwise cannot terminate. */
+static Value native_new_blank_breed(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_CLASS(args[0])) {
+        native_error("new_blank_breed", "expected a breed class.");
+        return args[0];
+    }
+    return OBJ_VAL(new_instance(AS_CLASS(args[0])));
+}
+
 void register_builtin_natives(VM* vm) {
     define_native(vm, "input", native_input, 1);
+    define_native(vm, "new_blank_breed", native_new_blank_breed, 1);
 }

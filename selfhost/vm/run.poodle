@@ -1,0 +1,48 @@
+# Execution driver: parse + check + compile + run a file on the self-hosted
+# VM. Usage: pepper run selfhost/vm/run.poodle <file.poodle>
+
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve Checker from "./../checker/checker.poodle"
+retrieve path_dirname from "./../checker/checker.poodle"
+retrieve PT from "./../checker/types.poodle"
+retrieve Ctx, compile_program from "./../codegen/codegen.poodle"
+retrieve vm_alloc from "./vmtypes.poodle"
+retrieve vm_run_script from "./vmhelp.poodle"
+retrieve read_file from "io"
+retrieve args, exit from "os"
+
+fn main():
+    let av: [str] = args()
+    sniff av.length() < 1:
+        bark("run.poodle: expected a file path argument")
+        exit(2)
+    let src: str = read_file(av[0])
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        bark("parse error")
+        exit(2)
+    let c: Checker = Checker.init()
+    c.module_dir = path_dirname(av[0])
+    c.chk(prog, PT.blank())
+    sniff c.had_error:
+        bark("type error")
+        exit(2)
+    let ctx: Ctx = Ctx.init()
+    ctx.module_dir = path_dirname(av[0])
+    let pf = compile_program(ctx, prog)
+    sniff pf.name.length() < 0:
+        exit(3)
+    let m = vm_alloc(ctx)
+    m.module_dir = path_dirname(av[0])
+    let pa2: [str] = []
+    loop i in 1..av.length():
+        pa2.push(av[i])
+    m.prog_args = pa2
+    let code: int = vm_run_script(m, pf)
+    exit(code)
+main()

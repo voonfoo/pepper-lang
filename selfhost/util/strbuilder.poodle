@@ -1,0 +1,39 @@
+# StrBuilder: amortized-O(1) string assembly via a chunked [str] backing.
+#
+# Roadmap G2: repeated `+` concatenation risks O(n^2) behavior in the
+# compiler's hot paths (error formatting, f-strings, disassembler). Keeping
+# chunks in an array and joining once at the end makes total cost linear.
+# `length` tracks the total character count so callers can size buffers
+# without re-scanning the chunks.
+
+breed StrBuilder:
+    chunks: [str]
+    length: int
+
+    # Factory: fresh empty builder. (A plain `trick` needs an instance to
+    # call, so the zero-arg constructor is a static trick.)
+    static trick init(): StrBuilder:
+        fetch StrBuilder(chunks: [], length: 0)
+
+    # Append a whole string.
+    trick push(s: str):
+        paw.chunks.push(s)
+        paw.length = paw.length + s.length()
+
+    # Append an int formatted as decimal.
+    trick push_int(i: int):
+        paw.push(f"{i}")
+
+    # Append a float formatted as decimal.
+    trick push_f64(d: float):
+        paw.push(f"{d}")
+
+    # Append a single character (one code point).
+    # Assumption: c is exactly one character; no validation here — callers
+    # (lexer/parser) classify characters before pushing.
+    trick push_char(c: str):
+        paw.push(c)
+
+    # Flatten all chunks into one string.
+    trick to_str(): str:
+        fetch paw.chunks.join("")

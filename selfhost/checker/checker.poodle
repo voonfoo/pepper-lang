@@ -1,0 +1,2042 @@
+# Self-hosted type checker: port of src/checker/checker.c (subset, growing).
+#
+# Behavior parity targets:
+#   - computed types identical to stage-0 (--dump-types parity)
+#   - the same node-visit graph, so unvisited nodes report "<none>" in dumps
+#     exactly where stage-0's check_node never runs
+#
+# Not yet ported (tracked for Phase 2 continuation): local-module checking,
+# dig arm full validation, Matrix/bytes static constructors, REPL state,
+# name suggestions in error text.
+
+retrieve Token from "./../lexer/token.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve NODE_LITERAL, NODE_IDENTIFIER, NODE_UNARY, NODE_BINARY, NODE_CALL from "./../parser/ast.poodle"
+retrieve NODE_INDEX, NODE_MEMBER, NODE_GROUPING, NODE_FSTRING from "./../parser/ast.poodle"
+retrieve NODE_ARRAY_LITERAL, NODE_DICT_LITERAL, NODE_SET_LITERAL, NODE_TUPLE_LITERAL from "./../parser/ast.poodle"
+retrieve NODE_TUPLE_DESTRUCTURE, NODE_CONSTRUCTOR_EXPR, NODE_SNAG_EXPR, NODE_OR_ELSE, NODE_TERNARY from "./../parser/ast.poodle"
+retrieve NODE_EXPRESSION_STMT, NODE_LET_DECL, NODE_MUT_DECL, NODE_ASSIGN, NODE_BLOCK from "./../parser/ast.poodle"
+retrieve NODE_IF, NODE_DIG, NODE_LOOP_RANGE, NODE_LOOP_WHILE, NODE_LOOP_EACH from "./../parser/ast.poodle"
+retrieve NODE_BREAK, NODE_CONTINUE, NODE_RETURN, NODE_FN_DEF, NODE_BREED_DEF from "./../parser/ast.poodle"
+retrieve NODE_ENUM_DEF, NODE_PARAM, NODE_TYPE_ANNOTATION, NODE_PROGRAM, NODE_RETRIEVE from "./../parser/ast.poodle"
+retrieve PT, TYPE_INT, TYPE_FLOAT, TYPE_BOOL, TYPE_STR, TYPE_VOID, TYPE_ERROR from "./types.poodle"
+retrieve TYPE_ARRAY, TYPE_DICT, TYPE_SET, TYPE_TUPLE, TYPE_MATRIX, TYPE_BYTES from "./types.poodle"
+retrieve TYPE_BREED, TYPE_ENUM, TYPE_FUNCTION, TYPE_RESULT, TYPE_MAYBE from "./types.poodle"
+retrieve pt_int, pt_float, pt_bool, pt_str, pt_void, pt_error from "./types.poodle"
+retrieve pt_array, pt_dict, pt_set, pt_tuple, pt_breed, pt_enum, pt_fn from "./types.poodle"
+retrieve pt_result, pt_maybe, pt_matrix, pt_bytes, PT, types_equal, types_assignable from "./types.poodle"
+retrieve type_name, kind_name from "./types.poodle"
+retrieve TK_INT, TK_FLOAT, TK_STRING, TK_RAWSTRING, TK_MULTISTRING, TK_TRUE, TK_FALSE from "./../lexer/token.poodle"
+retrieve TK_INTT, TK_FLOATT, TK_STRT, TK_BOOLT, TK_MATRIXT, TK_DICTT, TK_SETT from "./../lexer/token.poodle"
+retrieve TK_PLUS, TK_MINUS, TK_STAR, TK_SLASH, TK_PERCENT, TK_POW from "./../lexer/token.poodle"
+retrieve TK_AMP, TK_PIPE, TK_CARET, TK_SHL, TK_SHR from "./../lexer/token.poodle"
+retrieve TK_EQEQ, TK_BANGEQ, TK_LESS, TK_LESSEQ, TK_GREATER, TK_GREATEREQ from "./../lexer/token.poodle"
+retrieve TK_AND, TK_OR, TK_DOTDOT, TK_NOT, TK_TILDE from "./../lexer/token.poodle"
+retrieve TK_IDENT, TK_LPAREN, TK_LBRACKET, TK_FN, TK_PAW, TK_SUPER from "./../lexer/token.poodle"
+retrieve TK_NOTHING, TK_OK, TK_ERR, TK_SOMETHING from "./../lexer/token.poodle"
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve read_file, file_readable from "io"
+retrieve to_int from "str"
+
+# ---- Local-module checking state (mirrors C checked_modules/loading_stack) ----
+
+mut g_checked_modules: dict[str, Checker] = {}
+mut g_loading_stack: [str] = []
+
+fn strip_dot_slash(p: str): str:
+    sniff p.length() >= 2 and p.slice(0, 1) == "." and (p.slice(1, 2) == "/" or p.slice(1, 2) == "\\"):
+        fetch p.slice(2, p.length())
+    fetch p
+
+fn join_import(base: str, p: str): str:
+    # Resolve a module path relative to the importing file's directory.
+    let stripped: str = strip_dot_slash(p)
+    sniff base.length() == 0:
+        fetch stripped
+    mut sep: str = "/"
+    sniff base.slice(base.length() - 1, base.length()) == "/" or base.slice(base.length() - 1, base.length()) == "\\":
+        sep = ""
+    fetch base + sep + stripped
+
+fn path_dirname(p: str): str:
+    mut last: int = 0 - 1
+    mut i: int = 0
+    loop while i < p.length():
+        sniff p.slice(i, i + 1) == "/" or p.slice(i, i + 1) == "\\":
+            last = i
+        i = i + 1
+    sniff last < 0:
+        fetch ""
+    fetch p.slice(0, last)
+
+fn ends_with_poodle(p: str): bool:
+    let n: int = p.length()
+    sniff n < 7:
+        fetch false
+    fetch p.slice(n - 7, n) == ".poodle"
+
+fn stack_contains(stack: [str], path: str): bool:
+    loop i in 0..stack.length():
+        sniff stack[i] == path:
+            fetch true
+    fetch false
+
+# ---- Symbol / signature model ----
+
+breed Sym:
+    ty: PT
+    mutable: bool
+
+    trick is_blank(): bool:
+        fetch paw.ty.is_blank()
+
+breed FnSig:
+    name: str
+    params: [PT]
+    required: int          # min args (params without defaults)
+    ret: PT
+    accepts_any: bool
+    numeric: bool
+    is_static: bool
+
+breed BreedInfo:
+    name: str
+    field_types: [PT]
+    field_names: [str]
+    parent_name: str       # "" if none
+
+breed EnumInfo:
+    name: str
+    member_names: [str]
+    member_values: [int]
+
+fn new_sym(ty: PT, mutable: bool): Sym:
+    let s: Sym = new_blank_breed(Sym)
+    s.ty = ty
+    s.mutable = mutable
+    fetch s
+
+fn new_sig(name: str, params: [PT], required: int, ret: PT): FnSig:
+    let s: FnSig = new_blank_breed(FnSig)
+    s.name = name
+    s.params = params
+    s.required = required
+    s.ret = ret
+    s.accepts_any = false
+    s.numeric = false
+    s.is_static = false
+    fetch s
+
+fn node_name(node: Node): str:
+    fetch node.ident_name.lexeme_str()
+
+# ---- Stdlib signature tables (mirror C math_sigs/str_sigs/io_sigs/os_sigs) ----
+
+fn add_sig(table: dict[str, FnSig], name: str, ret: PT, params: [PT]):
+    table[name] = new_sig(name, params, params.length(), ret)
+
+fn sig0(table: dict[str, FnSig], name: str, ret: PT):
+    let ps: [PT] = []
+    add_sig(table, name, ret, ps)
+
+fn sig1(table: dict[str, FnSig], name: str, ret: PT, a: PT):
+    let ps: [PT] = [a]
+    add_sig(table, name, ret, ps)
+
+fn sig2(table: dict[str, FnSig], name: str, ret: PT, a: PT, b: PT):
+    let ps: [PT] = [a, b]
+    add_sig(table, name, ret, ps)
+
+fn sig3(table: dict[str, FnSig], name: str, ret: PT, a: PT, b: PT, c: PT):
+    let ps: [PT] = [a, b, c]
+    add_sig(table, name, ret, ps)
+
+fn build_math_sigs(): dict[str, FnSig]:
+    let t: dict[str, FnSig] = {}
+    sig1(t, "abs", pt_int(), pt_float())
+    sig2(t, "min", pt_int(), pt_float(), pt_float())
+    sig2(t, "max", pt_int(), pt_float(), pt_float())
+    sig2(t, "pow", pt_float(), pt_float(), pt_float())
+    sig1(t, "sqrt", pt_float(), pt_float())
+    sig1(t, "floor", pt_int(), pt_float())
+    sig1(t, "ceil", pt_int(), pt_float())
+    sig1(t, "sin", pt_float(), pt_float())
+    sig1(t, "cos", pt_float(), pt_float())
+    sig1(t, "tan", pt_float(), pt_float())
+    sig3(t, "clamp", pt_int(), pt_float(), pt_float(), pt_float())
+    sig0(t, "random", pt_float())
+    sig1(t, "round", pt_int(), pt_float())
+    sig1(t, "sign", pt_int(), pt_float())
+    sig1(t, "exp", pt_float(), pt_float())
+    sig1(t, "log", pt_float(), pt_float())
+    sig1(t, "log2", pt_float(), pt_float())
+    sig1(t, "log10", pt_float(), pt_float())
+    sig1(t, "asin", pt_float(), pt_float())
+    sig1(t, "acos", pt_float(), pt_float())
+    sig1(t, "atan", pt_float(), pt_float())
+    sig2(t, "atan2", pt_float(), pt_float(), pt_float())
+    sig2(t, "gcd", pt_int(), pt_int(), pt_int())
+    sig2(t, "lcm", pt_int(), pt_int(), pt_int())
+    sig1(t, "factorial", pt_int(), pt_int())
+    sig2(t, "hypot", pt_float(), pt_float(), pt_float())
+    fetch t
+
+fn build_str_sigs(): dict[str, FnSig]:
+    let t: dict[str, FnSig] = {}
+    sig1(t, "trim", pt_str(), pt_str())
+    sig1(t, "upper", pt_str(), pt_str())
+    sig1(t, "lower", pt_str(), pt_str())
+    sig2(t, "contains", pt_bool(), pt_str(), pt_str())
+    sig2(t, "starts_with", pt_bool(), pt_str(), pt_str())
+    sig2(t, "ends_with", pt_bool(), pt_str(), pt_str())
+    sig3(t, "replace", pt_str(), pt_str(), pt_str(), pt_str())
+    sig2(t, "repeat", pt_str(), pt_str(), pt_int())
+    sig1(t, "to_int", pt_int(), pt_str())
+    sig1(t, "to_float", pt_float(), pt_str())
+    sig1(t, "try_int", pt_result(pt_int()), pt_str())
+    sig1(t, "try_float", pt_result(pt_float()), pt_str())
+    sig1(t, "is_numeric", pt_bool(), pt_str())
+    sig3(t, "pad_left", pt_str(), pt_str(), pt_int(), pt_str())
+    sig3(t, "pad_right", pt_str(), pt_str(), pt_int(), pt_str())
+    sig1(t, "chr", pt_str(), pt_int())
+    sig2(t, "ord_at", pt_int(), pt_str(), pt_int())
+    sig1(t, "is_alpha", pt_bool(), pt_str())
+    sig1(t, "is_digit", pt_bool(), pt_str())
+    sig1(t, "is_ident_start", pt_bool(), pt_str())
+    sig1(t, "is_ident_char", pt_bool(), pt_str())
+    fetch t
+
+fn build_io_sigs(): dict[str, FnSig]:
+    let t: dict[str, FnSig] = {}
+    sig1(t, "read_file", pt_str(), pt_str())
+    sig2(t, "write_file", pt_bool(), pt_str(), pt_str())
+    sig1(t, "file_readable", pt_bool(), pt_str())
+    sig2(t, "open", pt_int(), pt_str(), pt_str())
+    sig1(t, "read", pt_str(), pt_int())
+    sig2(t, "write", pt_bool(), pt_int(), pt_str())
+    sig1(t, "close", pt_bool(), pt_int())
+    sig1(t, "read_line", pt_str(), pt_int())
+    fetch t
+
+fn build_os_sigs(): dict[str, FnSig]:
+    # os.args is intentionally omitted, mirroring stage-0 (poison-typed there).
+    let t: dict[str, FnSig] = {}
+    sig1(t, "getenv", pt_str(), pt_str())
+    sig1(t, "exit", pt_void(), pt_int())
+    sig0(t, "clock", pt_float())
+    fetch t
+
+fn init_stdlib_tables(): dict[str, dict[str, FnSig]]:
+    let t: dict[str, dict[str, FnSig]] = {}
+    t["math"] = build_math_sigs()
+    t["str"] = build_str_sigs()
+    t["io"] = build_io_sigs()
+    t["os"] = build_os_sigs()
+    fetch t
+
+fn init_stdlib_consts(): dict[str, PT]:
+    let t: dict[str, PT] = {}
+    t["PI"] = pt_float()
+    t["E"] = pt_float()
+    fetch t
+
+# ---- The checker ----
+
+breed Checker:
+    scopes: [dict[str, Sym]]
+    funcs: dict[str, FnSig]
+    breeds_t: dict[str, BreedInfo]
+    enums_t: dict[str, EnumInfo]
+    errors: [(str, int, int)]
+    had_error: bool
+    loop_depth: int
+    loop_labels: [str]
+    cur_ret: PT
+    in_function: bool
+    in_method: bool
+    in_static: bool
+    current_breed: str
+    in_override: bool
+    override_parent: str
+    module_dir: str        # base dir for resolving local imports
+
+    static trick init(): Checker:
+        let c: Checker = new_blank_breed(Checker)
+        let global: dict[str, Sym] = {}
+        let empty_funcs: dict[str, FnSig] = {}
+        let empty_breeds: dict[str, BreedInfo] = {}
+        let empty_enums: dict[str, EnumInfo] = {}
+        let empty_errs: [(str, int, int)] = []
+        let empty_labels: [str] = []
+        c.scopes = [global]
+        c.funcs = empty_funcs
+        c.breeds_t = empty_breeds
+        c.enums_t = empty_enums
+        c.errors = empty_errs
+        c.had_error = false
+        c.loop_depth = 0
+        c.loop_labels = empty_labels
+        c.cur_ret = pt_void()
+        c.in_function = false
+        c.in_method = false
+        c.in_static = false
+        c.current_breed = ""
+        c.in_override = false
+        c.override_parent = ""
+        c.module_dir = ""
+        # Builtins, mirroring register_builtin_* in stage-0.
+        let bark_sig: FnSig = new_sig("bark", [pt_error()], 1, pt_void())
+        bark_sig.accepts_any = true
+        c.funcs["bark"] = bark_sig
+        c.funcs["input"] = new_sig("input", [pt_str()], 1, pt_str())
+        c.funcs["assert"] = new_sig("assert", [pt_bool()], 1, pt_void())
+        let nb_sig: FnSig = new_sig("new_blank_breed", [pt_error()], 1, pt_void())
+        nb_sig.accepts_any = true
+        c.funcs["new_blank_breed"] = nb_sig
+        fetch c
+
+    # ---- infrastructure ----
+
+    trick type_err(node: Node, msg: str):
+        paw.had_error = true
+        paw.errors.push((msg, node.line, node.col))
+
+    trick push_scope():
+        let fresh: dict[str, Sym] = {}
+        paw.scopes.push(fresh)
+
+    trick pop_scope():
+        sniff paw.scopes.length() > 1:
+            paw.scopes.pop()
+
+    trick define(name: str, sym: Sym): bool:
+        sniff paw.scopes.length() == 0:
+            fetch false
+        let top: dict[str, Sym] = paw.scopes[paw.scopes.length() - 1]
+        sniff top.has(name):
+            fetch false
+        top[name] = sym
+        fetch true
+
+    trick lookup(name: str): Sym:
+        mut i: int = paw.scopes.length() - 1
+        loop while i >= 0:
+            sniff paw.scopes[i].has(name):
+                fetch paw.scopes[i][name]
+            i = i - 1
+        # Absent symbols come back as a poison Sym whose type is blank (-1).
+        let missing_t: PT = PT.blank()
+        fetch new_sym(missing_t, false)
+
+    trick find_breed(name: str): BreedInfo:
+        sniff paw.breeds_t.has(name):
+            fetch paw.breeds_t[name]
+        fetch new_blank_breed(BreedInfo)
+
+    trick find_enum(name: str): EnumInfo:
+        sniff paw.enums_t.has(name):
+            fetch paw.enums_t[name]
+        fetch new_blank_breed(EnumInfo)
+
+    trick lookup_fn(name: str): FnSig:
+        sniff paw.funcs.has(name):
+            fetch paw.funcs[name]
+        # Not-found sentinel: an unnamed signature.
+        let none_params: [PT] = []
+        fetch new_sig("", none_params, 0, pt_void())
+
+    # ---- type resolution (port of resolve_type) ----
+
+    trick resolve_type(ann: Node): PT:
+        sniff ann.is_blank():
+            fetch pt_void()
+        let name_tok: str = ann.type_name.lexeme_str()
+        let name_kind: int = ann.type_name.kind
+        # result[T] / maybe[T]
+        sniff name_kind == TK_IDENT and not ann.type_inner.is_blank() and (name_tok == "result" or name_tok == "maybe"):
+            let inner: PT = paw.resolve_type(ann.type_inner)
+            sniff inner.kind == TYPE_ERROR:
+                fetch pt_error()
+            sniff name_tok == "result":
+                fetch pt_result(inner)
+            fetch pt_maybe(inner)
+        # Tuple (T1, T2, ...)
+        sniff name_kind == TK_LPAREN:
+            let elems: [PT] = []
+            loop i in 0..ann.type_fn_params.length():
+                elems.push(paw.resolve_type(ann.type_fn_params[i]))
+            fetch pt_tuple(elems)
+        # Array [T]
+        sniff name_kind == TK_LBRACKET:
+            sniff ann.type_inner.is_blank():
+                paw.type_err(ann, "missing element type in array type annotation")
+                fetch pt_error()
+            let inner2: PT = paw.resolve_type(ann.type_inner)
+            sniff inner2.kind == TYPE_ERROR:
+                fetch pt_error()
+            fetch pt_array(inner2)
+        # Function fn(T1, T2): R
+        sniff name_kind == TK_FN:
+            let params: [PT] = []
+            loop i in 0..ann.type_fn_params.length():
+                params.push(paw.resolve_type(ann.type_fn_params[i]))
+            mut ret: PT = PT.blank()
+            sniff not ann.type_fn_return.is_blank():
+                ret = paw.resolve_type(ann.type_fn_return)
+                sniff ret.kind == TYPE_ERROR:
+                    fetch pt_error()
+            fetch pt_fn(params, ret)
+        # dict[K, V]
+        sniff name_kind == TK_DICTT:
+            sniff ann.type_inner.is_blank() or ann.type_fn_params.length() == 0:
+                paw.type_err(ann, "dict type requires key and value types: dict[K, V]")
+                fetch pt_error()
+            let kt: PT = paw.resolve_type(ann.type_inner)
+            sniff kt.kind == TYPE_ERROR:
+                fetch pt_error()
+            sniff not paw.hashable(kt):
+                paw.type_err(ann, "dict key type must be hashable")
+                fetch pt_error()
+            let vt: PT = paw.resolve_type(ann.type_fn_params[0])
+            sniff vt.kind == TYPE_ERROR:
+                fetch pt_error()
+            fetch pt_dict(kt, vt)
+        # set[T]
+        sniff name_kind == TK_SETT:
+            sniff ann.type_inner.is_blank():
+                paw.type_err(ann, "set type requires element type: set[T]")
+                fetch pt_error()
+            let et: PT = paw.resolve_type(ann.type_inner)
+            sniff et.kind == TYPE_ERROR:
+                fetch pt_error()
+            sniff not paw.hashable(et):
+                paw.type_err(ann, "set element type must be hashable")
+                fetch pt_error()
+            fetch pt_set(et)
+        # Primitive keywords
+        sniff name_kind == TK_INTT:
+            fetch pt_int()
+        sniff name_kind == TK_FLOATT:
+            fetch pt_float()
+        sniff name_kind == TK_STRT:
+            fetch pt_str()
+        sniff name_kind == TK_BOOLT:
+            fetch pt_bool()
+        sniff name_kind == TK_MATRIXT:
+            fetch pt_matrix()
+        # Names: bytes / breeds / enums / unknown
+        sniff name_kind == TK_IDENT:
+            sniff name_tok == "bytes":
+                fetch pt_bytes()
+            sniff paw.breeds_t.has(name_tok):
+                fetch pt_breed(name_tok)
+            sniff paw.enums_t.has(name_tok):
+                fetch pt_enum(name_tok)
+        paw.type_err(ann, "unknown type '" + name_tok + "'")
+        fetch pt_error()
+
+    trick hashable(t: PT): bool:
+        sniff t.kind == TYPE_INT or t.kind == TYPE_FLOAT or t.kind == TYPE_STR or t.kind == TYPE_BOOL or t.kind == TYPE_ENUM:
+            fetch true
+        sniff t.kind == TYPE_TUPLE:
+            loop i in 0..t.tuple_elems.length():
+                sniff not paw.hashable(t.tuple_elems[i]):
+                    fetch false
+            fetch true
+        fetch false
+
+    # ---- dispatch (mirrors C check_node wrapper + switch) ----
+
+    trick chk(node: Node, expected: PT): PT:
+        sniff node.is_blank():
+            fetch pt_error()
+        let t: PT = paw.dispatch(node, expected)
+        node.typed = true
+        node.checked_pt = t
+        fetch t
+
+    trick dispatch(node: Node, expected: PT): PT:
+        sniff node.kind == NODE_PROGRAM:
+            fetch paw.check_program(node)
+        sniff node.kind == NODE_LITERAL:
+            fetch paw.check_literal(node)
+        sniff node.kind == NODE_IDENTIFIER:
+            fetch paw.check_identifier(node)
+        sniff node.kind == NODE_UNARY:
+            fetch paw.check_unary(node)
+        sniff node.kind == NODE_BINARY:
+            fetch paw.check_binary(node)
+        sniff node.kind == NODE_GROUPING:
+            fetch paw.check_grouping(node)
+        sniff node.kind == NODE_EXPRESSION_STMT:
+            fetch paw.check_expression_stmt(node)
+        sniff node.kind == NODE_LET_DECL or node.kind == NODE_MUT_DECL:
+            fetch paw.check_var_decl(node)
+        sniff node.kind == NODE_ASSIGN:
+            fetch paw.check_assign(node)
+        sniff node.kind == NODE_CALL:
+            fetch paw.check_call(node)
+        sniff node.kind == NODE_FN_DEF:
+            fetch paw.check_fn_def(node)
+        sniff node.kind == NODE_IF:
+            fetch paw.check_if(node)
+        sniff node.kind == NODE_DIG:
+            fetch paw.check_dig_full(node)
+        sniff node.kind == NODE_LOOP_RANGE:
+            fetch paw.check_loop_range(node)
+        sniff node.kind == NODE_LOOP_WHILE:
+            fetch paw.check_loop_while(node)
+        sniff node.kind == NODE_LOOP_EACH:
+            fetch paw.check_loop_each(node)
+        sniff node.kind == NODE_RETURN:
+            fetch paw.check_return(node)
+        sniff node.kind == NODE_FSTRING:
+            fetch paw.check_fstring(node)
+        sniff node.kind == NODE_BREED_DEF:
+            fetch paw.check_breed_def(node)
+        sniff node.kind == NODE_ENUM_DEF:
+            fetch paw.check_enum_def(node)
+        sniff node.kind == NODE_RETRIEVE:
+            fetch paw.check_retrieve(node)
+        sniff node.kind == NODE_BREAK or node.kind == NODE_CONTINUE:
+            fetch paw.check_break_continue(node)
+        sniff node.kind == NODE_INDEX:
+            fetch paw.check_index_expr(node)
+        sniff node.kind == NODE_MEMBER:
+            fetch paw.check_member(node)
+        sniff node.kind == NODE_ARRAY_LITERAL:
+            fetch paw.check_array_literal(node, expected)
+        sniff node.kind == NODE_DICT_LITERAL:
+            fetch paw.check_dict_literal(node, expected)
+        sniff node.kind == NODE_SET_LITERAL:
+            fetch paw.check_set_literal(node, expected)
+        sniff node.kind == NODE_TUPLE_LITERAL:
+            fetch paw.check_tuple_literal(node)
+        sniff node.kind == NODE_TUPLE_DESTRUCTURE:
+            fetch paw.check_tuple_destructure(node)
+        sniff node.kind == NODE_CONSTRUCTOR_EXPR:
+            fetch paw.check_constructor(node, expected)
+        sniff node.kind == NODE_SNAG_EXPR:
+            fetch paw.check_snag(node)
+        sniff node.kind == NODE_OR_ELSE:
+            fetch paw.check_or_else(node)
+        sniff node.kind == NODE_TERNARY:
+            fetch paw.check_ternary(node, expected)
+        sniff node.kind == NODE_PARAM or node.kind == NODE_TYPE_ANNOTATION:
+            fetch pt_void()
+        fetch pt_error()
+
+    # ---- expressions ----
+
+    trick check_literal(node: Node): PT:
+        let k: int = node.literal_value.kind
+        sniff k == TK_INT:
+            fetch pt_int()
+        sniff k == TK_FLOAT:
+            fetch pt_float()
+        sniff k == TK_STRING or k == TK_RAWSTRING or k == TK_MULTISTRING:
+            fetch pt_str()
+        sniff k == TK_TRUE or k == TK_FALSE:
+            fetch pt_bool()
+        fetch pt_error()
+
+    trick check_identifier(node: Node): PT:
+        let name: str = node_name(node)
+        sniff node.ident_name.kind == TK_PAW or name == "paw":
+            sniff not paw.in_method:
+                paw.type_err(node, "'paw' can only be used inside breed methods")
+                fetch pt_error()
+            sniff paw.in_static:
+                paw.type_err(node, "'paw' is not available inside a static trick")
+                fetch pt_error()
+            fetch pt_breed(paw.current_breed)
+        sniff node.ident_name.kind == TK_SUPER or name == "super":
+            sniff not paw.in_method:
+                paw.type_err(node, "'super' can only be used inside a breed trick.")
+                fetch pt_error()
+            sniff not paw.in_override:
+                paw.type_err(node, "'super' can only be used inside an overriding trick.")
+                fetch pt_error()
+            fetch pt_breed(paw.override_parent)
+        let sym: Sym = paw.lookup(name)
+        sniff sym.is_blank():
+            sniff paw.breeds_t.has(name):
+                fetch pt_breed(name)
+            sniff paw.enums_t.has(name):
+                paw.type_err(node, "enum '" + name + "' cannot be used as a value; access a member like " + name + ".MEMBER")
+                fetch pt_error()
+            paw.type_err(node, "undefined variable '" + name + "'")
+            fetch pt_error()
+        fetch sym.ty
+
+    trick check_unary(node: Node): PT:
+        let operand: PT = paw.chk(node.unary_operand, PT.blank())
+        sniff operand.kind == TYPE_ERROR:
+            fetch pt_error()
+        let op: int = node.unary_op
+        sniff op == TK_MINUS:
+            sniff operand.kind == TYPE_INT:
+                fetch pt_int()
+            sniff operand.kind == TYPE_FLOAT:
+                fetch pt_float()
+            paw.type_err(node, "unary '-' requires int or float operand, got " + kind_name(operand.kind))
+            fetch pt_error()
+        sniff op == TK_NOT:
+            sniff operand.kind == TYPE_BOOL:
+                fetch pt_bool()
+            paw.type_err(node, "'not' requires bool operand, got " + kind_name(operand.kind))
+            fetch pt_error()
+        sniff op == TK_TILDE:
+            sniff operand.kind == TYPE_INT:
+                fetch pt_int()
+            paw.type_err(node, "bitwise '~' requires an int operand, got " + kind_name(operand.kind))
+            fetch pt_error()
+        paw.type_err(node, "unknown unary operator")
+        fetch pt_error()
+
+    trick check_binary(node: Node): PT:
+        let lt: PT = paw.chk(node.binary_left, PT.blank())
+        let rt: PT = paw.chk(node.binary_right, PT.blank())
+        sniff lt.kind == TYPE_ERROR or rt.kind == TYPE_ERROR:
+            fetch pt_error()
+        let op: int = node.binary_op
+        # Arithmetic + **
+        sniff op == TK_PLUS or op == TK_MINUS or op == TK_STAR or op == TK_SLASH or op == TK_PERCENT or op == TK_POW:
+            sniff op == TK_POW:
+                sniff lt.kind == TYPE_INT and rt.kind == TYPE_INT:
+                    fetch pt_int()
+                sniff (lt.kind == TYPE_FLOAT and (rt.kind == TYPE_FLOAT or rt.kind == TYPE_INT)) or (lt.kind == TYPE_INT and rt.kind == TYPE_FLOAT) or (lt.kind == TYPE_FLOAT and rt.kind == TYPE_FLOAT):
+                    fetch pt_float()
+                paw.type_err(node, "type error: operator '**' requires numeric operands, got " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+                fetch pt_error()
+            sniff lt.kind == TYPE_INT and rt.kind == TYPE_INT:
+                fetch pt_int()
+            sniff lt.kind == TYPE_FLOAT and rt.kind == TYPE_FLOAT:
+                fetch pt_float()
+            sniff op == TK_PLUS and lt.kind == TYPE_STR and rt.kind == TYPE_STR:
+                fetch pt_str()
+            sniff lt.kind == TYPE_MATRIX and rt.kind == TYPE_MATRIX:
+                sniff op == TK_SLASH or op == TK_PERCENT:
+                    paw.type_err(node, "type error: operator not supported for matrix.")
+                    fetch pt_error()
+                fetch pt_matrix()
+            sniff (lt.kind == TYPE_MATRIX and (rt.kind == TYPE_FLOAT or rt.kind == TYPE_INT)) or ((lt.kind == TYPE_FLOAT or lt.kind == TYPE_INT) and rt.kind == TYPE_MATRIX):
+                sniff op == TK_SLASH or op == TK_PERCENT:
+                    paw.type_err(node, "type error: operator not supported for matrix scalar operations.")
+                    fetch pt_error()
+                fetch pt_matrix()
+            paw.type_err(node, "type error: operator not supported for " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+            fetch pt_error()
+        # Bitwise
+        sniff op == TK_AMP or op == TK_PIPE or op == TK_CARET or op == TK_SHL or op == TK_SHR:
+            sniff lt.kind == TYPE_INT and rt.kind == TYPE_INT:
+                fetch pt_int()
+            paw.type_err(node, "type error: bitwise operator requires int operands, got " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+            fetch pt_error()
+        # Equality
+        sniff op == TK_EQEQ or op == TK_BANGEQ:
+            sniff lt.kind == TYPE_ENUM:
+                sniff types_equal(lt, rt):
+                    fetch pt_bool()
+                paw.type_err(node, "type error: cannot compare " + type_name(lt) + " with " + type_name(rt))
+                fetch pt_error()
+            sniff lt.kind == rt.kind and (lt.kind == TYPE_INT or lt.kind == TYPE_FLOAT or lt.kind == TYPE_STR or lt.kind == TYPE_BOOL):
+                fetch pt_bool()
+            sniff (lt.kind == TYPE_DICT or lt.kind == TYPE_SET or lt.kind == TYPE_TUPLE or lt.kind == TYPE_MATRIX or lt.kind == TYPE_BYTES) and types_equal(lt, rt):
+                fetch pt_bool()
+            paw.type_err(node, "type error: operator not supported for " + type_name(lt) + " and " + type_name(rt))
+            fetch pt_error()
+        # Ordering
+        sniff op == TK_LESS or op == TK_LESSEQ or op == TK_GREATER or op == TK_GREATEREQ:
+            sniff lt.kind == TYPE_ENUM:
+                sniff types_equal(lt, rt):
+                    fetch pt_bool()
+                paw.type_err(node, "type error: cannot order " + type_name(lt) + " with " + type_name(rt))
+                fetch pt_error()
+            sniff lt.kind == rt.kind and (lt.kind == TYPE_INT or lt.kind == TYPE_FLOAT or lt.kind == TYPE_STR):
+                fetch pt_bool()
+            paw.type_err(node, "type error: operator not supported for " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+            fetch pt_error()
+        # Logical
+        sniff op == TK_AND or op == TK_OR:
+            sniff lt.kind == TYPE_BOOL and rt.kind == TYPE_BOOL:
+                fetch pt_bool()
+            paw.type_err(node, "type error: operator requires bool operands, got " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+            fetch pt_error()
+        # Range
+        sniff op == TK_DOTDOT:
+            sniff lt.kind == TYPE_INT and rt.kind == TYPE_INT:
+                fetch pt_int()
+            paw.type_err(node, "type error: range operator '..' requires int operands, got " + kind_name(lt.kind) + " and " + kind_name(rt.kind))
+            fetch pt_error()
+        paw.type_err(node, "unknown binary operator")
+        fetch pt_error()
+
+    trick check_grouping(node: Node): PT:
+        fetch paw.chk(node.group_expr, PT.blank())
+
+    trick check_index_expr(node: Node): PT:
+        let obj: PT = paw.chk(node.index_object, PT.blank())
+        let idx: PT = paw.chk(node.index_index, PT.blank())
+        sniff obj.kind == TYPE_ERROR or idx.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff obj.kind == TYPE_STR:
+            sniff idx.kind != TYPE_INT:
+                paw.type_err(node, "string index must be int")
+                fetch pt_error()
+            fetch pt_str()
+        sniff obj.kind == TYPE_ARRAY:
+            sniff idx.kind != TYPE_INT:
+                paw.type_err(node, "array index must be int")
+                fetch pt_error()
+            sniff obj.elem.is_blank():
+                fetch pt_error()
+            fetch obj.elem
+        sniff obj.kind == TYPE_DICT:
+            sniff not obj.key_t.is_blank() and not types_equal(idx, obj.key_t):
+                paw.type_err(node, "dict key must be " + type_name(obj.key_t) + ", got " + type_name(idx))
+                fetch pt_error()
+            sniff obj.val_t.is_blank():
+                fetch pt_error()
+            fetch obj.val_t
+        sniff obj.kind == TYPE_TUPLE:
+            sniff idx.kind != TYPE_INT:
+                paw.type_err(node, "tuple index must be int")
+                fetch pt_error()
+            sniff node.index_index.kind != NODE_LITERAL or node.index_index.literal_value.kind != TK_INT:
+                paw.type_err(node, "tuple index must be a constant integer.")
+                fetch pt_error()
+            let vi: int = to_int(node.index_index.literal_value.lexeme_str())
+            sniff vi < 0 or vi >= obj.tuple_elems.length():
+                paw.type_err(node, "tuple index out of bounds")
+                fetch pt_error()
+            fetch obj.tuple_elems[vi]
+        paw.type_err(node, "type '" + type_name(obj) + "' is not indexable.")
+        fetch pt_error()
+
+    trick check_member(node: Node): PT:
+        # EnumName.member when the object identifier is not a variable.
+        let obj_node: Node = node.member_object
+        sniff obj_node.kind == NODE_IDENTIFIER and not obj_node.is_blank():
+            let oname: str = node_name(obj_node)
+            sniff paw.lookup(oname).is_blank() and paw.enums_t.has(oname):
+                let mname: str = node.member_name.lexeme_str()
+                let ei: EnumInfo = paw.find_enum(oname)
+                loop i in 0..ei.member_names.length():
+                    sniff ei.member_names[i] == mname:
+                        fetch pt_enum(oname)
+                paw.type_err(node, "enum '" + oname + "' has no member '" + mname + "'")
+                fetch pt_error()
+        let obj: PT = paw.chk(node.member_object, PT.blank())
+        sniff obj.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff obj.kind == TYPE_BREED:
+            let fname: str = node.member_name.lexeme_str()
+            sniff paw.breeds_t.has(obj.name):
+                let bi: BreedInfo = paw.find_breed(obj.name)
+                loop i in 0..bi.field_names.length():
+                    sniff bi.field_names[i] == fname:
+                        fetch bi.field_types[i]
+                paw.type_err(node, "breed '" + obj.name + "' has no field '" + fname + "'")
+                fetch pt_error()
+        paw.type_err(node, "type '" + type_name(obj) + "' has no fields.")
+        fetch pt_error()
+
+    trick check_call(node: Node): PT:
+        let callee: Node = node.call_callee
+        sniff callee.is_blank():
+            paw.type_err(node, "expression is not callable")
+            fetch pt_error()
+        # Method call: receiver.method(args)
+        sniff callee.kind == NODE_MEMBER:
+            let robj: Node = callee.member_object
+            # Breed namespace static trick: Breed.trick(...)
+            sniff robj.kind == NODE_IDENTIFIER:
+                let oname: str = node_name(robj)
+                sniff paw.lookup(oname).is_blank() and (oname == "Matrix" or oname == "bytes"):
+                    fetch paw.check_static_ctor(node, oname)
+                sniff paw.lookup(oname).is_blank() and paw.breeds_t.has(oname):
+                    fetch paw.check_breed_trick_call(node, oname)
+            let recv: PT = paw.chk(robj, PT.blank())
+            sniff recv.kind == TYPE_ERROR:
+                fetch pt_error()
+            # Instance breed methods: receiver.trick(args)
+            sniff recv.kind == TYPE_BREED:
+                fetch paw.check_breed_trick_call(node, recv.name)
+            fetch paw.check_method_call(node, recv)
+        # Plain function call
+        sniff callee.kind != NODE_IDENTIFIER:
+            paw.type_err(node, "expression is not callable")
+            fetch pt_error()
+        let fname: str = node_name(callee)
+        # Built-in constructors: Matrix(...) / bytes(size)
+        sniff fname == "Matrix":
+            fetch paw.check_static_ctor(node, "Matrix")
+        sniff fname == "bytes":
+            fetch paw.check_static_ctor(node, "bytes")
+        # Breed construction
+        sniff paw.breeds_t.has(fname):
+            fetch paw.check_breed_ctor(node, fname)
+        # Function registry lookup
+        let sig: FnSig = paw.lookup_fn(fname)
+        sniff sig.name == "":
+            let sym: Sym = paw.lookup(fname)
+            sniff sym.is_blank():
+                paw.type_err(node, "undefined function '" + fname + "'")
+                fetch pt_error()
+            sniff sym.ty.kind == TYPE_ERROR:
+                loop i in 0..node.call_args.length():
+                    paw.chk(node.call_args[i], PT.blank())
+                fetch pt_error()
+            sniff sym.ty.kind == TYPE_FUNCTION:
+                loop i in 0..node.call_args.length():
+                    let exp0: PT = PT.blank()
+                    mut exp: PT = exp0
+                    sniff i < sym.ty.param_ts.length():
+                        exp = sym.ty.param_ts[i]
+                    let at: PT = paw.chk(node.call_args[i], exp)
+                    sniff at.kind == TYPE_VOID:
+                        paw.type_err(node, "cannot pass void expression as argument")
+                sniff sym.ty.ret_t.is_blank():
+                    fetch pt_void()
+                fetch sym.ty.ret_t
+            paw.type_err(node, "expression is not callable")
+            fetch pt_error()
+        # Arity (with defaults range)
+        let argc: int = node.call_args.length()
+        sniff argc < sig.required or argc > sig.params.length():
+            paw.type_err(node, "'" + fname + "' called with wrong number of arguments")
+            fetch pt_error()
+        # accepts_any (bark / new_blank_breed)
+        sniff sig.accepts_any:
+            mut ret: PT = sig.ret
+            loop i in 0..argc:
+                let at2: PT = paw.chk(node.call_args[i], PT.blank())
+                sniff at2.kind == TYPE_VOID:
+                    paw.type_err(node, "cannot pass void expression as argument to '" + fname + "'")
+                sniff fname == "new_blank_breed":
+                    ret = at2
+            fetch ret
+        # numeric math builtins
+        sniff sig.numeric:
+            mut any_float: bool = false
+            loop i in 0..argc:
+                let at3: PT = paw.chk(node.call_args[i], PT.blank())
+                sniff at3.kind == TYPE_ERROR:
+                    stay
+                sniff at3.kind == TYPE_FLOAT:
+                    any_float = true
+                else:
+                    sniff at3.kind != TYPE_INT:
+                        paw.type_err(node, "argument expects a number")
+            sniff fname == "abs" or fname == "min" or fname == "max" or fname == "clamp":
+                sniff any_float:
+                    fetch pt_float()
+                fetch pt_int()
+            fetch sig.ret
+        # Regular call
+        loop i in 0..argc:
+            let ea0: PT = PT.blank()
+            mut expected_arg: PT = ea0
+            sniff i < sig.params.length():
+                expected_arg = sig.params[i]
+            let at4: PT = paw.chk(node.call_args[i], expected_arg)
+            sniff at4.kind == TYPE_ERROR:
+                stay
+            sniff at4.kind == TYPE_VOID:
+                paw.type_err(node, "cannot pass void expression as argument to '" + fname + "'")
+                stay
+            sniff not expected_arg.is_blank() and not types_assignable(expected_arg, at4):
+                paw.type_err(node, "argument type mismatch for '" + fname + "'")
+        fetch sig.ret
+
+    trick check_method_call(node: Node, recv: PT): PT:
+        let mname: str = node.call_callee.member_name.lexeme_str()
+        # ---- matrix methods ----
+        sniff recv.kind == TYPE_MATRIX:
+            fetch paw.matrix_method(node, recv)
+        # ---- str methods ----
+        sniff recv.kind == TYPE_STR:
+            sniff mname == "length":
+                fetch pt_int()
+            sniff mname == "contains":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_bool()
+            sniff mname == "split":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_array(pt_str())
+            sniff mname == "slice":
+                paw.chk(node.call_args[0], PT.blank())
+                paw.chk(node.call_args[1], PT.blank())
+                fetch pt_str()
+            sniff mname == "find":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_int()
+            sniff mname == "chars":
+                fetch pt_array(pt_str())
+            sniff mname == "char_at":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_str()
+            sniff mname == "trim" or mname == "upper" or mname == "lower":
+                fetch pt_str()
+            sniff mname == "starts_with" or mname == "ends_with":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_bool()
+            sniff mname == "replace":
+                paw.chk(node.call_args[0], PT.blank())
+                paw.chk(node.call_args[1], PT.blank())
+                fetch pt_str()
+            sniff mname == "to_int":
+                fetch pt_int()
+            sniff mname == "to_float":
+                fetch pt_float()
+            sniff mname == "is_numeric":
+                fetch pt_bool()
+            sniff mname == "pad_left" or mname == "pad_right":
+                paw.chk(node.call_args[0], PT.blank())
+                paw.chk(node.call_args[1], PT.blank())
+                fetch pt_str()
+            paw.type_err(node, "type 'str' has no method '" + mname + "'")
+            fetch pt_error()
+
+        # ---- array methods (port of C array section) ----
+        sniff recv.kind == TYPE_ARRAY:
+            sniff mname == "length":
+                fetch pt_int()
+            sniff mname == "push":
+                let at: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff at.kind != TYPE_ERROR and not recv.elem.is_blank() and not types_equal(at, recv.elem):
+                    paw.type_err(node, "push() argument type mismatch")
+                    fetch pt_error()
+                fetch recv
+            sniff mname == "pop":
+                sniff recv.elem.is_blank():
+                    fetch pt_error()
+                fetch recv.elem
+            sniff mname == "sort" or mname == "sort_desc" or mname == "reverse" or mname == "clear":
+                fetch recv
+            sniff mname == "insert":
+                let it: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff it.kind != TYPE_INT and it.kind != TYPE_ERROR:
+                    paw.type_err(node, "insert() index must be int")
+                    fetch pt_error()
+                paw.chk(node.call_args[1], PT.blank())
+                fetch recv
+            sniff mname == "remove_at":
+                let rt: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff rt.kind != TYPE_INT and rt.kind != TYPE_ERROR:
+                    paw.type_err(node, "remove_at() index must be int")
+                    fetch pt_error()
+                sniff recv.elem.is_blank():
+                    fetch pt_error()
+                fetch recv.elem
+            sniff mname == "extend":
+                let et: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff et.kind != TYPE_ERROR and et.kind != TYPE_ARRAY:
+                    paw.type_err(node, "extend() argument must be an array")
+                    fetch pt_error()
+                fetch recv
+            sniff mname == "sum":
+                sniff recv.elem.is_blank():
+                    fetch pt_error()
+                sniff recv.elem.kind == TYPE_INT:
+                    fetch pt_int()
+                sniff recv.elem.kind == TYPE_FLOAT:
+                    fetch pt_float()
+                sniff recv.elem.kind != TYPE_ERROR:
+                    paw.type_err(node, "sum() needs an array of int or float.")
+                    fetch pt_error()
+                fetch pt_error()
+            sniff mname == "index_of":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_int()
+            sniff mname == "count":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_int()
+            sniff mname == "unique":
+                fetch recv
+            sniff mname == "enumerate":
+                let tup: [PT] = [pt_int(), recv.elem]
+                fetch pt_array(pt_tuple(tup))
+            sniff mname == "min" or mname == "max":
+                sniff recv.elem.is_blank():
+                    fetch pt_error()
+                sniff recv.elem.kind == TYPE_INT or recv.elem.kind == TYPE_FLOAT or recv.elem.kind == TYPE_STR:
+                    fetch recv.elem
+                sniff recv.elem.kind != TYPE_ERROR:
+                    paw.type_err(node, "min()/max() type mismatch")
+                    fetch pt_error()
+                fetch pt_error()
+            sniff mname == "join":
+                let jt: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff jt.kind != TYPE_ERROR and jt.kind != TYPE_STR:
+                    paw.type_err(node, "join() argument must be str")
+                    fetch pt_error()
+                fetch pt_str()
+            sniff mname == "elements":
+                fetch recv
+            paw.type_err(node, "array has no method '" + mname + "'")
+            fetch pt_error()
+
+        # ---- dict methods (port of C dict section) ----
+        sniff recv.kind == TYPE_DICT:
+            sniff mname == "has":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_bool()
+            sniff mname == "get":
+                paw.chk(node.call_args[0], PT.blank())
+                let dt: PT = paw.chk(node.call_args[1], PT.blank())
+                sniff dt.kind == TYPE_ERROR:
+                    fetch pt_error()
+                fetch dt
+            sniff mname == "find":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_maybe(recv.val_t)
+            sniff mname == "remove":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_void()
+            sniff mname == "length":
+                fetch pt_int()
+            sniff mname == "keys":
+                fetch pt_array(recv.key_t)
+            sniff mname == "values":
+                fetch pt_array(recv.val_t)
+            sniff mname == "items":
+                let pair: [PT] = [recv.key_t, recv.val_t]
+                fetch pt_array(pt_tuple(pair))
+            sniff mname == "merge":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch recv
+            paw.type_err(node, "dict has no method '" + mname + "'")
+            fetch pt_error()
+
+        # ---- matrix methods ----
+        sniff recv.kind == TYPE_MATRIX:
+            fetch paw.matrix_method(node, recv)
+
+        # ---- set methods (port of C set section) ----
+        sniff recv.kind == TYPE_SET:
+            sniff mname == "add":
+                let a3: PT = paw.chk(node.call_args[0], PT.blank())
+                sniff a3.kind != TYPE_ERROR and not recv.elem.is_blank() and not types_equal(a3, recv.elem):
+                    paw.type_err(node, "add() argument type mismatch")
+                    fetch pt_error()
+                fetch pt_void()
+            sniff mname == "has":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_bool()
+            sniff mname == "remove":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_void()
+            sniff mname == "length":
+                fetch pt_int()
+            sniff mname == "union" or mname == "intersect" or mname == "diff":
+                paw.chk(node.call_args[0], PT.blank())
+                fetch recv
+            paw.type_err(node, "set has no method '" + mname + "'")
+            fetch pt_error()
+
+        paw.type_err(node, "type '" + type_name(recv) + "' has no methods.")
+        fetch pt_error()
+
+    trick check_breed_ctor(node: Node, bname: str): PT:
+        let bi: BreedInfo = paw.find_breed(bname)
+        let argc: int = node.call_args.length()
+        mut has_named: bool = false
+        loop i in 0..node.call_arg_names.length():
+            sniff node.call_arg_names[i].lexeme_str().length() > 0:
+                has_named = true
+        sniff has_named:
+            loop i in 0..argc:
+                let aname_tok: str = node.call_arg_names[i].lexeme_str()
+                sniff aname_tok.length() == 0:
+                    paw.type_err(node, "breed construction requires named arguments")
+                    fetch pt_error()
+                mut fidx: int = 0 - 1
+                loop f in 0..bi.field_names.length():
+                    sniff bi.field_names[f] == aname_tok:
+                        fidx = f
+                sniff fidx == 0 - 1:
+                    paw.type_err(node, "breed '" + bname + "' has no field '" + aname_tok + "'")
+                    fetch pt_error()
+                let at: PT = paw.chk(node.call_args[i], bi.field_types[fidx])
+                sniff at.kind != TYPE_ERROR and not types_assignable(bi.field_types[fidx], at):
+                    paw.type_err(node, "field type mismatch in breed construction")
+            fetch pt_breed(bname)
+        sniff argc != bi.field_names.length():
+            paw.type_err(node, f"'{bname}' expects {bi.field_names.length()} field(s), got {argc}")
+            fetch pt_error()
+        loop i in 0..argc:
+            let at2: PT = paw.chk(node.call_args[i], bi.field_types[i])
+            sniff at2.kind != TYPE_ERROR and not types_assignable(bi.field_types[i], at2):
+                paw.type_err(node, "field type mismatch in breed construction")
+        fetch pt_breed(bname)
+
+    trick check_breed_trick_call(node: Node, bname: str): PT:
+        # Static tricks are registered in funcs as "Breed.method".
+        let mname: str = node.call_callee.member_name.lexeme_str()
+        let key: str = bname + "." + mname
+        sniff not paw.funcs.has(key):
+            paw.type_err(node, "breed '" + bname + "' has no static method '" + mname + "'")
+            fetch pt_error()
+        let sig: FnSig = paw.funcs[key]
+        node.call_resolved_owner = bname
+        let argc: int = node.call_args.length()
+        sniff argc < sig.required or argc > sig.params.length():
+            paw.type_err(node, "static method called with wrong number of arguments")
+            fetch pt_error()
+        loop i in 0..argc:
+            let e0: PT = PT.blank()
+            mut exp: PT = e0
+            sniff i < sig.params.length():
+                exp = sig.params[i]
+            paw.chk(node.call_args[i], exp)
+        fetch sig.ret
+
+    # ---- collection literals ----
+
+    trick check_matrix_literal(node: Node): PT:
+        let row_count: int = node.array_elements.length()
+        sniff row_count == 0:
+            paw.type_err(node, "empty matrix literal is not allowed -- use Matrix(rows, cols).")
+            fetch pt_error()
+        mut col_count: int = 0 - 1
+        loop r in 0..row_count:
+            let row: Node = node.array_elements[r]
+            sniff row.kind != NODE_ARRAY_LITERAL:
+                paw.type_err(row, "matrix literal rows must be arrays.")
+                fetch pt_error()
+            let this_cols: int = row.array_elements.length()
+            sniff this_cols == 0:
+                paw.type_err(row, "matrix literal row is empty.")
+                fetch pt_error()
+            sniff col_count == 0 - 1:
+                col_count = this_cols
+            esniff this_cols != col_count:
+                paw.type_err(row, "matrix literal rows must all be the same length.")
+                fetch pt_error()
+            loop ci in 0..this_cols:
+                let elem_type: PT = paw.chk(row.array_elements[ci], PT.blank())
+                sniff elem_type.kind == TYPE_ERROR:
+                    fetch pt_error()
+                sniff elem_type.kind != TYPE_INT and elem_type.kind != TYPE_FLOAT:
+                    paw.type_err(row, "matrix literal elements must be numeric.")
+                    fetch pt_error()
+        fetch pt_matrix()
+
+    trick check_array_literal(node: Node, expected: PT): PT:
+        # Matrix literal: let m: matrix = [[1, 2], [3, 4]]
+        sniff not expected.is_blank() and expected.kind == TYPE_MATRIX:
+            fetch paw.check_matrix_literal(node)
+        let elems: [PT] = []
+        mut common: PT = PT.blank()
+        let expect_elem: PT = paw.hint_elem(expected, TYPE_ARRAY)
+        loop i in 0..node.array_elements.length():
+            let et: PT = paw.chk(node.array_elements[i], expect_elem)
+            elems.push(et)
+            sniff et.kind == TYPE_ERROR:
+                stay
+            sniff common.is_blank():
+                common = et
+            esniff not types_equal(common, et):
+                common = pt_error()
+        sniff node.array_elements.length() == 0 and not expect_elem.is_blank():
+            node.array_elem_hint = paw.hint_token(expect_elem)
+            fetch pt_array(expect_elem)
+        sniff elems.length() > 0:
+            # Stamp OP_ARRAY_NEW's element-type operand from the first
+            # element (mirrors stage-0).
+            node.array_elem_hint = paw.hint_token(elems[0])
+        fetch pt_array(common)
+
+    trick hint_token(t: PT): int:
+        sniff t.kind == TYPE_INT:
+            fetch TK_INTT
+        sniff t.kind == TYPE_FLOAT:
+            fetch TK_FLOATT
+        sniff t.kind == TYPE_BOOL:
+            fetch TK_BOOLT
+        sniff t.kind == TYPE_STR:
+            fetch TK_STRT
+        fetch 0
+
+    trick hint_elem(expected: PT, kind_wanted: int): PT:
+        sniff expected.is_blank():
+            fetch PT.blank()
+        sniff expected.kind == kind_wanted:
+            sniff kind_wanted == TYPE_ARRAY:
+                fetch expected.elem
+            sniff kind_wanted == TYPE_SET or kind_wanted == TYPE_MAYBE:
+                fetch expected.elem
+            sniff kind_wanted == TYPE_RESULT:
+                fetch expected.ok_t
+        fetch PT.blank()
+
+    trick check_dict_literal(node: Node, expected: PT): PT:
+        mut kt: PT = PT.blank()
+        mut vt: PT = PT.blank()
+        sniff not expected.is_blank() and expected.kind == TYPE_DICT:
+            kt = expected.key_t
+            vt = expected.val_t
+        mut bad: bool = false
+        loop i in 0..node.dict_keys.length():
+            let k: PT = paw.chk(node.dict_keys[i], kt)
+            let v: PT = paw.chk(node.dict_values[i], vt)
+            sniff k.kind == TYPE_ERROR or v.kind == TYPE_ERROR:
+                bad = true
+                stay
+            sniff kt.is_blank():
+                kt = k
+                vt = v
+            esniff not types_equal(kt, k) or not types_equal(vt, v):
+                bad = true
+        sniff bad:
+            fetch pt_error()
+        fetch pt_dict(kt, vt)
+
+    trick check_set_literal(node: Node, expected: PT): PT:
+        mut elem: PT = PT.blank()
+        let expect_elem: PT = paw.hint_elem(expected, TYPE_SET)
+        loop i in 0..node.set_elements.length():
+            let et: PT = paw.chk(node.set_elements[i], expect_elem)
+            sniff et.kind == TYPE_ERROR:
+                stay
+            sniff elem.is_blank():
+                elem = et
+            esniff not types_equal(elem, et):
+                paw.type_err(node, "set literal elements must share one type")
+                fetch pt_error()
+        sniff node.set_elements.length() == 0 and not expect_elem.is_blank():
+            fetch pt_set(expect_elem)
+        fetch pt_set(elem)
+
+    trick check_tuple_literal(node: Node): PT:
+        let elems: [PT] = []
+        loop i in 0..node.tuple_elements.length():
+            elems.push(paw.chk(node.tuple_elements[i], PT.blank()))
+        fetch pt_tuple(elems)
+
+    trick check_fstring(node: Node): PT:
+        loop i in 0..node.fstring_parts.length():
+            sniff not node.fstring_parts[i].is_blank():
+                paw.chk(node.fstring_parts[i], PT.blank())
+        fetch pt_str()
+
+    trick check_ternary(node: Node, expected: PT): PT:
+        let cond: PT = paw.chk(node.ternary_cond, PT.blank())
+        sniff cond.kind != TYPE_BOOL and cond.kind != TYPE_ERROR:
+            paw.type_err(node, "condition of a conditional expression must be bool")
+            fetch pt_error()
+        let tt: PT = paw.chk(node.ternary_then, expected)
+        let et: PT = paw.chk(node.ternary_else, expected)
+        sniff tt.kind == TYPE_ERROR or et.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff not types_equal(tt, et):
+            paw.type_err(node, "both branches of a conditional expression must have the same type")
+            fetch pt_error()
+        fetch tt
+
+    trick check_or_else(node: Node): PT:
+        let lhs: PT = paw.chk(node.or_else_maybe, PT.blank())
+        sniff lhs.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff lhs.kind != TYPE_MAYBE:
+            paw.type_err(node, "'or else' left side must be maybe[T]")
+            fetch pt_error()
+        let elem: PT = lhs.elem
+        let rhs: PT = paw.chk(node.or_else_default, elem)
+        sniff rhs.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff not types_assignable(elem, rhs):
+            paw.type_err(node, "'or else' default type mismatch")
+            fetch pt_error()
+        fetch elem
+
+    trick check_snag(node: Node): PT:
+        let operand: PT = paw.chk(node.snag_operand, PT.blank())
+        sniff operand.kind == TYPE_ERROR:
+            fetch pt_error()
+        sniff operand.kind != TYPE_RESULT:
+            paw.type_err(node, "snag can only be applied to result[T]")
+            fetch pt_error()
+        sniff paw.cur_ret.kind != TYPE_RESULT:
+            paw.type_err(node, "snag can only be used inside a result[T]-returning function.")
+            fetch pt_error()
+        sniff operand.ok_t.is_blank():
+            fetch pt_error()
+        fetch operand.ok_t
+
+    trick check_constructor(node: Node, expected: PT): PT:
+        let vt: int = node.ctor_variant
+        sniff vt == TK_NOTHING:
+            sniff not expected.is_blank() and expected.kind == TYPE_MAYBE:
+                fetch expected
+            paw.type_err(node, "nothing requires a surrounding maybe[T] context.")
+            fetch pt_error()
+        sniff vt == TK_OK or vt == TK_SOMETHING:
+            mut inner_hint: PT = PT.blank()
+            sniff not expected.is_blank():
+                sniff vt == TK_OK and expected.kind == TYPE_RESULT:
+                    inner_hint = expected.ok_t
+                sniff vt == TK_SOMETHING and expected.kind == TYPE_MAYBE:
+                    inner_hint = expected.elem
+            let payload: PT = paw.chk(node.ctor_payload, inner_hint)
+            sniff payload.kind == TYPE_ERROR:
+                fetch pt_error()
+            sniff payload.kind == TYPE_VOID:
+                paw.type_err(node, "constructor needs a value, not void.")
+                fetch pt_error()
+            sniff not inner_hint.is_blank():
+                sniff not types_assignable(inner_hint, payload):
+                    paw.type_err(node, "constructor payload type mismatch")
+                    fetch pt_error()
+                fetch expected
+            sniff vt == TK_OK:
+                fetch pt_result(payload)
+            fetch pt_maybe(payload)
+        # err(msg)
+        let msg: PT = paw.chk(node.ctor_payload, PT.blank())
+        sniff msg.kind != TYPE_ERROR and msg.kind != TYPE_STR:
+            paw.type_err(node, "err(...) requires a str message")
+            fetch pt_error()
+        sniff not expected.is_blank() and expected.kind == TYPE_RESULT:
+            fetch expected
+        paw.type_err(node, "err(...) requires a surrounding result[T] context.")
+        fetch pt_error()
+
+    # ---- statements ----
+
+    trick check_var_decl(node: Node): PT:
+        let name: str = node.var_name.lexeme_str()
+        sniff node.var_initializer.is_blank():
+            paw.type_err(node, "variable '" + name + "' must have an initializer")
+            fetch pt_error()
+        mut var_type: PT = PT.blank()
+        sniff not node.var_type_ann.is_blank():
+            var_type = paw.resolve_type(node.var_type_ann)
+            let init_t: PT = paw.chk(node.var_initializer, var_type)
+            sniff var_type.kind != TYPE_ERROR and init_t.kind != TYPE_ERROR and not types_assignable(var_type, init_t):
+                paw.type_err(node, "type error: expected " + type_name(var_type) + ", got " + type_name(init_t))
+        else:
+            let init_t2: PT = paw.chk(node.var_initializer, PT.blank())
+            sniff init_t2.kind == TYPE_ARRAY and init_t2.elem.is_blank():
+                paw.type_err(node, "cannot infer type of empty array; add a type annotation")
+                fetch pt_error()
+            var_type = init_t2
+        sniff var_type.kind == TYPE_VOID:
+            paw.type_err(node, "cannot use void expression as value")
+            fetch pt_error()
+        # Redeclaration in current scope
+        sniff not paw.define(name, new_sym(var_type, node.var_mutable)):
+            paw.type_err(node, "variable '" + name + "' already declared in this scope")
+            fetch pt_error()
+        fetch pt_void()
+
+    trick check_assign(node: Node): PT:
+        # Index assignment: arr[i] = val
+        sniff node.assign_target.kind == NODE_INDEX and not node.assign_target.is_blank():
+            let obj: PT = paw.chk(node.assign_target.index_object, PT.blank())
+            let idx: PT = paw.chk(node.assign_target.index_index, PT.blank())
+            let val: PT = paw.chk(node.assign_value, PT.blank())
+            sniff obj.kind == TYPE_ERROR or idx.kind == TYPE_ERROR or val.kind == TYPE_ERROR:
+                fetch pt_void()
+            sniff obj.kind == TYPE_TUPLE:
+                paw.type_err(node, "Tuples are immutable -- can't assign to tuple elements.")
+                fetch pt_error()
+            sniff obj.kind == TYPE_ARRAY:
+                sniff idx.kind != TYPE_INT:
+                    paw.type_err(node, "array index must be int")
+                    fetch pt_error()
+                sniff not obj.elem.is_blank() and not types_equal(val, obj.elem):
+                    paw.type_err(node, "type error: index assign type mismatch")
+                fetch pt_void()
+            sniff obj.kind == TYPE_DICT:
+                sniff not obj.key_t.is_blank() and not types_equal(idx, obj.key_t):
+                    paw.type_err(node, "dict key type mismatch")
+                    fetch pt_error()
+                sniff not obj.val_t.is_blank() and not types_equal(val, obj.val_t):
+                    paw.type_err(node, "type error: dict value type mismatch")
+                fetch pt_void()
+            paw.type_err(node, "only arrays and dicts support index assignment.")
+            fetch pt_error()
+        # Member assignment: obj.field = val
+        sniff node.assign_target.kind == NODE_MEMBER and not node.assign_target.is_blank():
+            let obj2: PT = paw.chk(node.assign_target.member_object, PT.blank())
+            let val2: PT = paw.chk(node.assign_value, PT.blank())
+            sniff obj2.kind == TYPE_ERROR or val2.kind == TYPE_ERROR:
+                fetch pt_void()
+            sniff obj2.kind == TYPE_BREED:
+                let fname: str = node.assign_target.member_name.lexeme_str()
+                sniff paw.breeds_t.has(obj2.name):
+                    let bi: BreedInfo = paw.find_breed(obj2.name)
+                    loop i in 0..bi.field_names.length():
+                        sniff bi.field_names[i] == fname:
+                            sniff not types_assignable(bi.field_types[i], val2):
+                                paw.type_err(node, "type error: field assign type mismatch")
+                            fetch pt_void()
+                    paw.type_err(node, "breed has no such field")
+                    fetch pt_error()
+            paw.type_err(node, "type does not support field assignment")
+            fetch pt_error()
+        # Plain identifier target
+        sniff node.assign_target.kind != NODE_IDENTIFIER or node.assign_target.is_blank():
+            paw.type_err(node, "invalid assignment target")
+            fetch pt_error()
+        let name: str = node_name(node.assign_target)
+        let sym: Sym = paw.lookup(name)
+        sniff sym.is_blank():
+            paw.type_err(node, "undefined variable '" + name + "'")
+            fetch pt_error()
+        sniff not sym.mutable:
+            paw.type_err(node, "cannot assign to immutable variable '" + name + "'")
+            fetch pt_error()
+        let vt: PT = paw.chk(node.assign_value, PT.blank())
+        sniff vt.kind != TYPE_ERROR and sym.ty.kind != TYPE_ERROR and not types_assignable(sym.ty, vt):
+            paw.type_err(node, "type error: expected " + type_name(sym.ty) + ", got " + type_name(vt))
+        fetch pt_void()
+
+    trick check_block_stmts(node: Node):
+        loop i in 0..node.block_stmts.length():
+            paw.chk(node.block_stmts[i], PT.blank())
+
+    trick check_if(node: Node): PT:
+        let cond: PT = paw.chk(node.if_condition, PT.blank())
+        sniff cond.kind != TYPE_BOOL and cond.kind != TYPE_ERROR:
+            paw.type_err(node, "condition must be a bool expression")
+        sniff not node.if_then.is_blank():
+            paw.push_scope()
+            paw.check_block_stmts(node.if_then)
+            paw.pop_scope()
+        loop i in 0..node.if_esniff_conds.length():
+            let ec: PT = paw.chk(node.if_esniff_conds[i], PT.blank())
+            sniff ec.kind != TYPE_BOOL and ec.kind != TYPE_ERROR:
+                paw.type_err(node, "condition must be a bool expression")
+            sniff not node.if_esniff_blocks[i].is_blank():
+                paw.push_scope()
+                paw.check_block_stmts(node.if_esniff_blocks[i])
+                paw.pop_scope()
+        sniff not node.if_else.is_blank():
+            paw.push_scope()
+            paw.check_block_stmts(node.if_else)
+            paw.pop_scope()
+        fetch pt_void()
+
+    trick check_loop_range(node: Node): PT:
+        let st: PT = paw.chk(node.loop_range_start, PT.blank())
+        let et: PT = paw.chk(node.loop_range_end, PT.blank())
+        sniff st.kind != TYPE_INT and st.kind != TYPE_ERROR:
+            paw.type_err(node, "loop range start must be int")
+        sniff et.kind != TYPE_INT and et.kind != TYPE_ERROR:
+            paw.type_err(node, "loop range end must be int")
+        sniff not node.loop_range_step.is_blank():
+            let step: PT = paw.chk(node.loop_range_step, PT.blank())
+            sniff step.kind != TYPE_INT and step.kind != TYPE_ERROR:
+                paw.type_err(node, "loop step must be int")
+            else:
+                sniff step.kind == TYPE_INT and node.loop_range_step.kind == NODE_LITERAL and node.loop_range_step.literal_value.lexeme_str() == "0":
+                    paw.type_err(node, "loop step must not be zero")
+        paw.push_scope()
+        sniff node.jump_label.lexeme_str().length() > 0:
+            paw.loop_labels.push(node.jump_label.lexeme_str())
+        paw.define(node.loop_range_var.lexeme_str(), new_sym(pt_int(), false))
+        paw.loop_depth += 1
+        sniff not node.loop_range_body.is_blank():
+            paw.check_block_stmts(node.loop_range_body)
+        paw.loop_depth -= 1
+        sniff node.jump_label.lexeme_str().length() > 0:
+            sniff paw.loop_labels.length() > 0:
+                paw.loop_labels.pop()
+        paw.pop_scope()
+        fetch pt_void()
+
+    trick check_loop_while(node: Node): PT:
+        let cond: PT = paw.chk(node.loop_while_cond, PT.blank())
+        sniff cond.kind != TYPE_BOOL and cond.kind != TYPE_ERROR:
+            paw.type_err(node, "condition must be a bool expression")
+        sniff node.jump_label.lexeme_str().length() > 0:
+            paw.loop_labels.push(node.jump_label.lexeme_str())
+        paw.loop_depth += 1
+        sniff not node.loop_while_body.is_blank():
+            paw.push_scope()
+            paw.check_block_stmts(node.loop_while_body)
+            paw.pop_scope()
+        paw.loop_depth -= 1
+        sniff node.jump_label.lexeme_str().length() > 0:
+            sniff paw.loop_labels.length() > 0:
+                paw.loop_labels.pop()
+        fetch pt_void()
+
+    trick check_loop_each(node: Node): PT:
+        let iter: PT = paw.chk(node.loop_each_iterable, PT.blank())
+        sniff iter.kind == TYPE_ERROR:
+            fetch pt_error()
+        paw.push_scope()
+        sniff node.loop_each_destructured:
+            sniff iter.kind != TYPE_DICT:
+                paw.type_err(node, "destructured for-each requires a dict")
+                paw.pop_scope()
+                fetch pt_error()
+            paw.define(node.loop_each_var.lexeme_str(), new_sym(iter.key_t, false))
+            paw.define(node.loop_each_var2.lexeme_str(), new_sym(iter.val_t, false))
+        else:
+            mut elem: PT = PT.blank()
+            sniff iter.kind == TYPE_ARRAY:
+                elem = iter.elem
+            esniff iter.kind == TYPE_SET:
+                elem = iter.elem
+            else:
+                paw.type_err(node, "for-each requires an array or set")
+                paw.pop_scope()
+                fetch pt_error()
+            paw.define(node.loop_each_var.lexeme_str(), new_sym(elem, false))
+        sniff not node.loop_each_body.is_blank():
+            paw.loop_depth += 1
+            paw.check_block_stmts(node.loop_each_body)
+            paw.loop_depth -= 1
+        paw.pop_scope()
+        fetch pt_void()
+
+    trick check_return(node: Node): PT:
+        sniff not paw.in_function:
+            paw.type_err(node, "cannot use 'fetch' outside of a function")
+            fetch pt_void()
+        sniff node.return_value.is_blank():
+            sniff paw.cur_ret.kind != TYPE_VOID and paw.cur_ret.kind != TYPE_ERROR:
+                paw.type_err(node, "function expects a return value, but 'fetch' has none")
+            fetch pt_void()
+        let vt: PT = paw.chk(node.return_value, paw.cur_ret)
+        sniff paw.cur_ret.kind == TYPE_VOID:
+            paw.type_err(node, "'fetch' with a value in a void function")
+        else:
+            sniff vt.kind != TYPE_ERROR and paw.cur_ret.kind != TYPE_ERROR and not types_assignable(paw.cur_ret, vt):
+                paw.type_err(node, "type error: expected " + type_name(paw.cur_ret) + ", got " + type_name(vt))
+        fetch pt_void()
+
+    trick check_break_continue(node: Node): PT:
+        sniff node.jump_label.lexeme_str().length() > 0:
+            mut found: bool = false
+            loop i in 0..paw.loop_labels.length():
+                sniff paw.loop_labels[i] == node.jump_label.lexeme_str():
+                    found = true
+            sniff not found:
+                paw.type_err(node, "no enclosing loop labeled '" + node.jump_label.lexeme_str() + "'")
+        else:
+            sniff paw.loop_depth == 0:
+                paw.type_err(node, "sit/stay can only be used inside a loop")
+        fetch pt_void()
+
+    trick check_expression_stmt(node: Node): PT:
+        fetch paw.chk(node.expr_stmt_expr, PT.blank())
+
+    # ---- local-module imports (port of import_local_module) ----
+
+    trick is_stdlib_module(mod: str): bool:
+        let tables: dict[str, dict[str, FnSig]] = init_stdlib_tables()
+        fetch tables.has(mod)
+
+    trick import_from(mod: Checker, node: Node, mod_path: str): bool:
+        loop i in 0..node.retrieve_names.length():
+            let n: str = node.retrieve_names[i].lexeme_str()
+            sniff not paw.import_one(mod, node, mod_path, n):
+                paw.type_err(node, "Module \"" + mod_path + "\" has no member '" + n + "' -- check your spelling.")
+        fetch true
+
+    trick import_one(mod: Checker, node: Node, mod_path: str, n: str): bool:
+        # Breed (idempotent), plus every method key "Breed." prefixed.
+        sniff mod.breeds_t.has(n):
+            sniff not paw.breeds_t.has(n):
+                paw.breeds_t[n] = mod.breeds_t[n]
+            let prefix: str = n + "."
+            loop key in mod.funcs.keys():
+                sniff key.slice(0, prefix.length()) == prefix:
+                    paw.funcs[key] = mod.funcs[key]
+                    paw.import_sig_type_refs_from(mod, mod.funcs[key])
+            fetch true
+        # Enum.
+        sniff mod.enums_t.has(n):
+            paw.enums_t[n] = mod.enums_t[n]
+            fetch true
+        # Function.
+        sniff mod.funcs.has(n):
+            paw.funcs[n] = mod.funcs[n]
+            paw.import_sig_type_refs_from(mod, mod.funcs[n])
+            paw.define(n, new_sym(pt_fn(mod.funcs[n].params, mod.funcs[n].ret), false))
+            fetch true
+        # Module-level variable.
+        sniff mod.scopes[0].has(n):
+            let msym: Sym = mod.scopes[0][n]
+            paw.define(n, new_sym(msym.ty, msym.mutable))
+            fetch true
+        fetch false
+
+    trick import_sig_type_refs_from(mod: Checker, sig: FnSig):
+        loop p in 0..sig.params.length():
+            paw.import_type_refs_with(mod, sig.params[p])
+        paw.import_type_refs_with(mod, sig.ret)
+
+    trick import_type_refs_with(mod: Checker, t: PT):
+        sniff t.is_blank():
+            fetch
+        sniff t.kind == TYPE_BREED and t.name.length() > 0:
+            sniff not paw.breeds_t.has(t.name) and mod.breeds_t.has(t.name):
+                paw.breeds_t[t.name] = mod.breeds_t[t.name]
+                let prefix2: str = t.name + "."
+                loop key2 in mod.funcs.keys():
+                    sniff key2.slice(0, prefix2.length()) == prefix2:
+                        paw.funcs[key2] = mod.funcs[key2]
+        sniff t.kind == TYPE_ENUM and t.name.length() > 0:
+            sniff not paw.enums_t.has(t.name) and mod.enums_t.has(t.name):
+                paw.enums_t[t.name] = mod.enums_t[t.name]
+        sniff t.kind == TYPE_ARRAY or t.kind == TYPE_SET or t.kind == TYPE_MAYBE:
+            paw.import_type_refs_with(mod, t.elem)
+        sniff t.kind == TYPE_DICT:
+            paw.import_type_refs_with(mod, t.key_t)
+            paw.import_type_refs_with(mod, t.val_t)
+        sniff t.kind == TYPE_RESULT:
+            paw.import_type_refs_with(mod, t.ok_t)
+        sniff t.kind == TYPE_TUPLE:
+            loop i in 0..t.tuple_elems.length():
+                paw.import_type_refs_with(mod, t.tuple_elems[i])
+        sniff t.kind == TYPE_FUNCTION:
+            loop i in 0..t.param_ts.length():
+                paw.import_type_refs_with(mod, t.param_ts[i])
+            paw.import_type_refs_with(mod, t.ret_t)
+
+    trick import_local_module(node: Node): bool:
+        # Pass-0 pre-pass: load + check a local module and pull the requested
+        # names into this checker BEFORE signatures register (so fn/breed
+        # annotations may reference imported types).
+        let raw_path: str = node.retrieve_path.lexeme_str()
+        let mod_path: str = raw_path.slice(1, raw_path.length() - 1)
+        sniff paw.is_stdlib_module(mod_path):
+            fetch true
+        mut resolved: str = join_import(paw.module_dir, mod_path)
+        # Mirror the VM's extension fallback for extension-less imports.
+        sniff not file_readable(resolved) and not ends_with_poodle(resolved):
+            resolved = resolved + ".poodle"
+        sniff stack_contains(g_loading_stack, resolved):
+            paw.type_err(node, "circular module import: " + resolved)
+            fetch false
+        mut child: Checker = new_blank_breed(Checker)
+        sniff g_checked_modules.has(resolved):
+            child = g_checked_modules[resolved]
+            fetch paw.import_from(child, node, mod_path)
+        let source: str = read_file(resolved)
+        let lex: Lexer = Lexer.init(bytes.from_str(source))
+        let p: Parser = Parser.init(lex)
+        p.advance()
+        let prog: Node = p.parse_program()
+        sniff p.had_error:
+            paw.type_err(node, "parse error in module \"" + mod_path + "\"")
+            fetch false
+        child = Checker.init()
+        child.module_dir = path_dirname(resolved)
+        g_loading_stack.push(resolved)
+        child.check_program(prog)
+        g_loading_stack.pop()
+        sniff child.had_error:
+            loop e in 0..child.errors.length():
+                let msg: str = child.errors[e][0]
+                bark("  [nested check] " + msg)
+            paw.type_err(node, "type error in module \"" + mod_path + "\"")
+            fetch false
+        g_checked_modules[resolved] = child
+        fetch paw.import_from(child, node, mod_path)
+
+    trick check_retrieve(node: Node): PT:
+        # Only stdlib modules are supported by the self-hosted checker so far.
+        let raw_path: str = node.retrieve_path.lexeme_str()
+        let mod: str = raw_path.slice(1, raw_path.length() - 1)
+        let tables: dict[str, dict[str, FnSig]] = init_stdlib_tables()
+        sniff tables.has(mod):
+            let consts: dict[str, PT] = init_stdlib_consts()
+            loop i in 0..node.retrieve_names.length():
+                let n: str = node.retrieve_names[i].lexeme_str()
+                sniff consts.has(n):
+                    paw.define(n, new_sym(consts[n], false))
+                    stay
+                sniff tables[mod].has(n):
+                    let sig: FnSig = tables[mod][n]
+                    paw.funcs[n] = sig
+                    let fpt: PT = pt_fn(sig.params, sig.ret)
+                    paw.define(n, new_sym(fpt, false))
+                    stay
+                # Unknown member: poison symbol (mirrors stage-0 default).
+                paw.define(n, new_sym(pt_error(), false))
+            fetch pt_void()
+        # Local modules were already loaded and imported by the pass-0
+        # pre-pass; nothing further to do here.
+        fetch pt_void()
+
+    # ---- declarations ----
+
+    trick register_function_signature(fn_def: Node):
+        let name: str = fn_def.fn_name.lexeme_str()
+        let ret: PT = paw.resolve_type(fn_def.fn_return_type)
+        let params: [PT] = []
+        loop i in 0..fn_def.fn_params.length():
+            params.push(paw.resolve_type(fn_def.fn_params[i].param_type_ann))
+        let required: int = fn_def.fn_params.length() - fn_def.fn_default_count
+        let sig: FnSig = new_sig(name, params, required, ret)
+        paw.funcs[name] = sig
+
+    trick all_paths_return(node: Node): bool:
+        # Mirrors C all_paths_return: statement-level recursion, block = last
+        # statement only.
+        sniff node.is_blank():
+            fetch false
+        sniff node.kind == NODE_RETURN:
+            fetch true
+        sniff node.kind == NODE_BLOCK:
+            sniff node.block_stmts.length() == 0:
+                fetch false
+            fetch paw.all_paths_return(node.block_stmts[node.block_stmts.length() - 1])
+        sniff node.kind == NODE_IF:
+            sniff node.if_else.is_blank():
+                fetch false
+            sniff not paw.all_paths_return(node.if_then):
+                fetch false
+            loop j in 0..node.if_esniff_blocks.length():
+                sniff not paw.all_paths_return(node.if_esniff_blocks[j]):
+                    fetch false
+            fetch paw.all_paths_return(node.if_else)
+        # A dig returns on all paths iff every bone arm and the (mandatory)
+        # else arm return.
+        sniff node.kind == NODE_DIG:
+            sniff node.dig_else_body.is_blank():
+                fetch false
+            loop i in 0..node.bone_bodies.length():
+                sniff not paw.all_paths_return(node.bone_bodies[i]):
+                    fetch false
+            fetch paw.all_paths_return(node.dig_else_body)
+        sniff node.kind == NODE_EXPRESSION_STMT:
+            fetch paw.all_paths_return(node.expr_stmt_expr)
+        fetch false
+
+    trick check_fn_def(node: Node): PT:
+        let saved_ret: PT = paw.cur_ret
+        let saved_in_fn: bool = paw.in_function
+        let ret: PT = paw.resolve_type(node.fn_return_type)
+        paw.in_function = true
+        paw.cur_ret = ret
+        paw.push_scope()
+        loop i in 0..node.fn_params.length():
+            let p: Node = node.fn_params[i]
+            let pname: str = p.param_name.lexeme_str()
+            let ptype: PT = paw.resolve_type(p.param_type_ann)
+            paw.define(pname, new_sym(ptype, false))
+        # Validate default value types
+        loop i in 0..node.fn_defaults.length():
+            sniff not node.fn_defaults[i].is_blank():
+                let ptype2: PT = paw.resolve_type(node.fn_params[i].param_type_ann)
+                let dtype: PT = paw.chk(node.fn_defaults[i], ptype2)
+                sniff dtype.kind != TYPE_ERROR and not types_equal(dtype, ptype2):
+                    paw.type_err(node, "default value type mismatch")
+        # Pre-register nested fns
+        sniff not node.fn_body.is_blank():
+            loop i in 0..node.fn_body.block_stmts.length():
+                let stmt: Node = node.fn_body.block_stmts[i]
+                sniff stmt.kind == NODE_FN_DEF:
+                    paw.register_function_signature(stmt)
+        # Check body
+        sniff not node.fn_body.is_blank():
+            paw.check_block_stmts(node.fn_body)
+        # all-paths-return for non-void functions
+        sniff ret.kind != TYPE_VOID and ret.kind != TYPE_ERROR:
+            sniff node.fn_body.is_blank() or not paw.all_paths_return(node.fn_body):
+                paw.type_err(node, "function must return a value on all code paths")
+        paw.pop_scope()
+        paw.cur_ret = saved_ret
+        paw.in_function = saved_in_fn
+        # Anonymous lambda: expression yielding fn type
+        sniff node.fn_name.lexeme_str().length() == 0:
+            let lparams: [PT] = []
+            loop i in 0..node.fn_params.length():
+                lparams.push(paw.resolve_type(node.fn_params[i].param_type_ann))
+            fetch pt_fn(lparams, ret)
+        fetch pt_void()
+
+    trick register_enum(node: Node):
+        let ei: EnumInfo = new_blank_breed(EnumInfo)
+        ei.name = node.enum_name.lexeme_str()
+        let enames: [str] = []
+        let evals: [int] = []
+        ei.member_names = enames
+        ei.member_values = evals
+        loop i in 0..node.enum_members.length():
+            ei.member_names.push(node.enum_members[i].lexeme_str())
+        loop i in 0..node.enum_values.length():
+            ei.member_values.push(node.enum_values[i])
+        paw.enums_t[ei.name] = ei
+
+    trick check_enum_def(node: Node): PT:
+        paw.register_enum(node)
+        fetch pt_void()
+
+    trick pre_register_breed(node: Node):
+        let bname: str = node.breed_name.lexeme_str()
+        let bi: BreedInfo = new_blank_breed(BreedInfo)
+        bi.name = bname
+        let bfts: [PT] = []
+        let bfns: [str] = []
+        bi.field_types = bfts
+        bi.field_names = bfns
+        bi.parent_name = ""
+        sniff node.breed_has_parent:
+            bi.parent_name = node.breed_parent.lexeme_str()
+        paw.breeds_t[bname] = bi
+        loop i in 0..node.breed_members.length():
+            let member: Node = node.breed_members[i]
+            sniff member.kind == NODE_PARAM and not member.is_blank():
+                bi.field_names.push(member.param_name.lexeme_str())
+                bi.field_types.push(paw.resolve_type(member.param_type_ann))
+
+    trick check_breed_def(node: Node): PT:
+        let bname: str = node.breed_name.lexeme_str()
+        sniff not paw.breeds_t.has(bname):
+            paw.pre_register_breed(node)
+        let bi: BreedInfo = paw.find_breed(bname)
+        # Parent fields first (copy-down), then own fields (idempotent).
+        sniff bi.parent_name.length() > 0 and paw.breeds_t.has(bi.parent_name) and bi.field_names.length() == 0:
+            let parent: BreedInfo = paw.find_breed(bi.parent_name)
+            loop i in 0..parent.field_names.length():
+                bi.field_names.push(parent.field_names[i])
+                bi.field_types.push(parent.field_types[i])
+        # Methods: register as "Breed.method" signatures.
+        loop i in 0..node.breed_members.length():
+            let member2: Node = node.breed_members[i]
+            sniff member2.kind == NODE_FN_DEF and not member2.is_blank():
+                let mname: str = member2.fn_name.lexeme_str()
+                let key: str = bname + "." + mname
+                let ret: PT = paw.resolve_type(member2.fn_return_type)
+                let params: [PT] = []
+                loop p in 0..member2.fn_params.length():
+                    params.push(paw.resolve_type(member2.fn_params[p].param_type_ann))
+                paw.funcs[key] = new_sig(key, params, params.length(), ret)
+        # Stage-0 walks method BODIES directly (block stmts), so the member
+        # FnDef nodes themselves stay untyped (<none>) -- mirror that exactly.
+        let saved_breed2: str = paw.current_breed
+        let saved_in_method2: bool = paw.in_method
+        let saved_in_static2: bool = paw.in_static
+        let saved_ret2: PT = paw.cur_ret
+        let saved_in_fn2: bool = paw.in_function
+        paw.current_breed = bname
+        loop i in 0..node.breed_members.length():
+            let member3: Node = node.breed_members[i]
+            sniff member3.kind == NODE_FN_DEF and not member3.is_blank():
+                paw.in_method = true
+                sniff member3.fn_static:
+                    paw.in_static = true
+                else:
+                    paw.in_static = false
+                let mret: PT = paw.resolve_type(member3.fn_return_type)
+                paw.cur_ret = mret
+                paw.in_function = true
+                paw.push_scope()
+                loop p in 0..member3.fn_params.length():
+                    let pp: Node = member3.fn_params[p]
+                    paw.define(pp.param_name.lexeme_str(), new_sym(paw.resolve_type(pp.param_type_ann), false))
+                sniff not member3.fn_body.is_blank():
+                    paw.check_block_stmts(member3.fn_body)
+                paw.pop_scope()
+                paw.cur_ret = saved_ret2
+                paw.in_function = saved_in_fn2
+        paw.current_breed = saved_breed2
+        paw.in_method = saved_in_method2
+        paw.in_static = saved_in_static2
+        fetch pt_void()
+
+    trick check_dig(node: Node): PT:
+        let subject: PT = paw.chk(node.dig_subject, PT.blank())
+        sniff subject.kind == TYPE_ERROR:
+            fetch pt_void()
+        loop i in 0..node.bone_bodies.length():
+            sniff not node.bone_bodies[i].is_blank():
+                paw.push_scope()
+                paw.check_block_stmts(node.bone_bodies[i])
+                paw.pop_scope()
+        sniff not node.dig_else_body.is_blank():
+            paw.push_scope()
+            paw.check_block_stmts(node.dig_else_body)
+            paw.pop_scope()
+        fetch pt_void()
+
+    trick check_tuple_destructure(node: Node): PT:
+        let init_t: PT = paw.chk(node.tuple_initializer, PT.blank())
+        sniff init_t.kind != TYPE_ERROR and init_t.kind != TYPE_TUPLE:
+            paw.type_err(node, "tuple destructuring requires a tuple")
+            fetch pt_error()
+        loop i in 0..node.tuple_names.length():
+            let n: str = node.tuple_names[i].lexeme_str()
+            mut et: PT = pt_error()
+            sniff init_t.kind == TYPE_TUPLE and i < init_t.tuple_elems.length():
+                et = init_t.tuple_elems[i]
+            paw.define(n, new_sym(et, node.var_mutable))
+        fetch pt_void()
+
+    # ---- program driver ----
+
+    trick check_program(prog: Node): PT:
+        # Pass 0: import pre-scan so fn/breed signatures may annotate
+        # imported types (mirrors C's pass-0 import_local_module loop).
+        loop i in 0..prog.program_stmts.length():
+            let stmt0: Node = prog.program_stmts[i]
+            sniff stmt0.kind == NODE_RETRIEVE and not stmt0.is_blank():
+                paw.import_local_module(stmt0)
+        # Pass 1: pre-register fn/breed/enum signatures.
+        loop i in 0..prog.program_stmts.length():
+            let stmt: Node = prog.program_stmts[i]
+            sniff stmt.kind == NODE_FN_DEF:
+                paw.register_function_signature(stmt)
+            sniff stmt.kind == NODE_BREED_DEF:
+                paw.pre_register_breed(stmt)
+            sniff stmt.kind == NODE_ENUM_DEF:
+                paw.register_enum(stmt)
+        # Pass 2: check everything.
+        loop i in 0..prog.program_stmts.length():
+            sniff not prog.program_stmts[i].is_blank():
+                paw.chk(prog.program_stmts[i], PT.blank())
+        fetch pt_void()
+
+
+
+    trick matrix_method(node: Node, recv: PT): PT:
+        let mname: str = node.call_callee.member_name.lexeme_str()
+        sniff mname == "rows" or mname == "cols":
+            fetch pt_int()
+        sniff mname == "get":
+            loop i in 0..node.call_args.length():
+                paw.chk(node.call_args[i], PT.blank())
+            fetch pt_float()
+        sniff mname == "set":
+            loop i in 0..node.call_args.length():
+                paw.chk(node.call_args[i], PT.blank())
+            fetch pt_void()
+        sniff mname == "transpose" or mname == "elements":
+            fetch recv
+        paw.type_err(node, "matrix has no method '" + mname + "'")
+        fetch pt_error()
+
+    trick check_static_ctor(node: Node, cname: str): PT:
+        # Method name only exists when called as Class.method(...); the plain
+        # Matrix(rows, cols) / bytes(size) forms have an identifier callee.
+        mut mname: str = ""
+        sniff node.call_callee.kind == NODE_MEMBER:
+            mname = node.call_callee.member_name.lexeme_str()
+        let argc: int = node.call_args.length()
+        sniff cname == "Matrix":
+            sniff mname == "":
+                # Plain constructor: Matrix(rows, cols [, fill]) -> matrix
+                sniff argc < 2 or argc > 3:
+                    paw.type_err(node, "Matrix() takes 2 or 3 arguments.")
+                    fetch pt_error()
+                loop i in 0..argc:
+                    paw.chk(node.call_args[i], PT.blank())
+                fetch pt_matrix()
+            sniff mname == "identity":
+                sniff argc != 1:
+                    paw.type_err(node, "Matrix.identity() takes exactly 1 argument (n).")
+                    fetch pt_error()
+                paw.chk(node.call_args[0], PT.blank())
+                fetch pt_matrix()
+            sniff mname == "zeros":
+                sniff argc != 2:
+                    paw.type_err(node, "Matrix.zeros() takes exactly 2 arguments (rows, cols).")
+                    fetch pt_error()
+                paw.chk(node.call_args[0], PT.blank())
+                paw.chk(node.call_args[1], PT.blank())
+                fetch pt_matrix()
+            paw.type_err(node, "Matrix has no static method '" + mname + "'")
+            fetch pt_error()
+        # bytes
+        sniff mname == "from_array":
+            paw.chk(node.call_args[0], PT.blank())
+            fetch pt_bytes()
+        sniff mname == "from_str":
+            paw.chk(node.call_args[0], PT.blank())
+            fetch pt_bytes()
+        sniff mname == "":
+            # Plain bytes(size)
+            sniff argc != 1:
+                paw.type_err(node, "bytes() takes exactly 1 argument (size).")
+                fetch pt_error()
+            paw.chk(node.call_args[0], PT.blank())
+            fetch pt_bytes()
+        paw.type_err(node, "bytes has no static method '" + mname + "'")
+        fetch pt_error()
+
+    trick type_from_token(tok: Token): PT:
+        let k: int = tok.kind
+        let nm: str = tok.lexeme_str()
+        sniff k == TK_INTT:
+            fetch pt_int()
+        sniff k == TK_FLOATT:
+            fetch pt_float()
+        sniff k == TK_STRT:
+            fetch pt_str()
+        sniff k == TK_BOOLT:
+            fetch pt_bool()
+        sniff k == TK_IDENT and nm == "bytes":
+            fetch pt_bytes()
+        sniff k == TK_IDENT and paw.breeds_t.has(nm):
+            fetch pt_breed(nm)
+        sniff k == TK_IDENT and paw.enums_t.has(nm):
+            fetch pt_enum(nm)
+        fetch pt_error()
+
+    trick elem_of(t: PT): PT:
+        sniff t.kind == TYPE_ARRAY or t.kind == TYPE_SET or t.kind == TYPE_MAYBE:
+            sniff not t.elem.is_blank():
+                fetch t.elem
+        sniff t.kind == TYPE_RESULT:
+            sniff not t.ok_t.is_blank():
+                fetch t.ok_t
+        fetch pt_error()
+
+    trick check_dig_full(node: Node): PT:
+        let subject: PT = paw.chk(node.dig_subject, PT.blank())
+        sniff subject.kind == TYPE_ERROR:
+            fetch pt_void()
+        loop i in 0..node.bone_bodies.length():
+            let kind: int = node.bone_kinds[i]
+            paw.push_scope()
+            # Bind the arm variable when the pattern binds one.
+            let bname: str = node.bone_binding_names[i].lexeme_str()
+            sniff bname.length() > 0:
+                sniff kind == 1:
+                    # bone is T as x: x has the named type
+                    paw.define(bname, new_sym(paw.type_from_token(node.bone_type_names[i]), false))
+                esniff kind == 2:
+                    # binding pattern: x has the subject element type
+                    paw.define(bname, new_sym(paw.elem_of(subject), false))
+                else:
+                    # ok(msg)/something(v): payload type; err(message): str.
+                    sniff kind == 5:
+                        let estr: PT = pt_str()
+                        paw.define(bname, new_sym(estr, false))
+                    else:
+                        sniff subject.kind == TYPE_RESULT:
+                            paw.define(bname, new_sym(subject.ok_t, false))
+                        else:
+                            sniff subject.kind == TYPE_MAYBE:
+                                paw.define(bname, new_sym(subject.elem, false))
+                            else:
+                                paw.define(bname, new_sym(pt_error(), false))
+            sniff not node.bone_guards[i].is_blank():
+                let gt: PT = paw.chk(node.bone_guards[i], PT.blank())
+                sniff gt.kind != TYPE_BOOL and gt.kind != TYPE_ERROR:
+                    paw.type_err(node, "bone guard must be bool")
+            loop v in 0..node.bone_values[i].length():
+                paw.chk(node.bone_values[i][v], PT.blank())
+            sniff not node.bone_bodies[i].is_blank():
+                paw.check_block_stmts(node.bone_bodies[i])
+            paw.pop_scope()
+        sniff not node.dig_else_body.is_blank():
+            paw.push_scope()
+            paw.check_block_stmts(node.dig_else_body)
+            paw.pop_scope()
+        fetch pt_void()
+
+
+

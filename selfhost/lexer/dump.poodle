@@ -1,0 +1,62 @@
+# Parity dump driver: prints a token stream in the exact format of the C
+# lexer's --dump-tokens, so selfhost output can be diffed byte-for-byte.
+#
+# Usage: pepper run selfhost/lexer/dump.poodle <file.poodle>
+# Output per line: KIND<TAB>line:col<TAB>escaped-lexeme, then an EOF line.
+
+retrieve Lexer, lex_all from "./lexer.poodle"
+retrieve Token, tk_name, TK_PAW, TK_TRICK from "./token.poodle"
+retrieve read_file from "io"
+retrieve args, exit from "os"
+
+# Escape one byte as \xNN with uppercase hex digits.
+fn hex2(c: int): str:
+    let digits: str = "0123456789ABCDEF"
+    let hi: int = c / 16
+    let lo: int = c % 16
+    fetch f"\\x{digits.char_at(hi)}{digits.char_at(lo)}"
+
+# Escape a lexeme the way the C dump does, as raw BYTES (non-ASCII bytes pass
+# through unchanged; build with bytes so byte parity is exact).
+fn escape_lexeme(lex: bytes): bytes:
+    mut out: bytes = bytes(0)
+    loop i in 0..lex.length():
+        let c: int = lex.get(i)
+        sniff c == 92:
+            out = out.concat(bytes.from_str("\\\\"))
+        esniff c == 10:
+            out = out.concat(bytes.from_str("\\n"))
+        esniff c == 9:
+            out = out.concat(bytes.from_str("\\t"))
+        esniff c == 13:
+            out = out.concat(bytes.from_str("\\r"))
+        else:
+            sniff c < 32 or c == 127:
+                out = out.concat(bytes.from_str(hex2(c)))
+            else:
+                out = out.concat(bytes.from_array([c]))
+    fetch out
+
+# The C name table has NULL entries for the paw/trick kinds; printf prints
+# "(null)" for them, and byte parity requires the same here.
+fn dump_kind_name(kind: int): str:
+    sniff kind == TK_PAW or kind == TK_TRICK:
+        fetch "(null)"
+    fetch tk_name(kind)
+
+fn main():
+    let av: [str] = args()
+    sniff av.length() < 1:
+        bark("dump.poodle: expected a file path argument")
+        exit(2)
+    let src: str = read_file(av[0])
+    let lex = Lexer.init(bytes.from_str(src))
+    let toks = lex_all(lex)
+    loop i in 0..toks.length():
+        let t = toks[i]
+        mut line: bytes = bytes.from_str(dump_kind_name(t.kind))
+        line = line.concat(bytes.from_str(f"\t{t.line}:{t.col}\t"))
+        line = line.concat(escape_lexeme(t.lexeme))
+        bark(line.to_str())
+
+main()

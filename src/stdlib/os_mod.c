@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(_WIN32) && !defined(_UCRT)
+#include <windows.h>
+#endif
 
 /* --- OS module native functions --- */
 
@@ -51,11 +54,22 @@ static Value native_os_exit(VM* vm, int arg_count, Value* args) {
  * suitable for timing/benchmarking by differencing two readings. */
 static Value native_clock(VM* vm, int arg_count, Value* args) {
     (void)vm; (void)arg_count; (void)args;
+#if defined(_WIN32) && !defined(_UCRT)
+    /* MSVCRT-based MinGW headers do not declare timespec_get. */
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    /* 100 ns ticks since 1601-01-01 -> seconds since Unix epoch. */
+    return FLOAT_VAL((double)(u.QuadPart - 116444736000000000ULL) / 10000000.0);
+#else
     struct timespec ts;
     if (timespec_get(&ts, TIME_UTC) == 0) {
         return FLOAT_VAL(0.0);
     }
     return FLOAT_VAL((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+#endif
 }
 
 /* --- OS module entries --- */

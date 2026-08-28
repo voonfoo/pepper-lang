@@ -1,0 +1,882 @@
+# Self-hosted lexer: byte-exact port of src/lexer/lexer.c.
+#
+# Operates on the raw UTF-8 BYTES of the source (via the bytes type) so that
+# line/column bookkeeping matches the C implementation byte-for-byte, which is
+# what --dump-tokens parity requires. The source must be valid UTF-8 (the C
+# lexer scans arbitrary bytes; Pepper strings normalize invalid sequences).
+
+retrieve Token, TK_LPAREN, TK_RPAREN, TK_LBRACKET, TK_RBRACKET, TK_LBRACE, TK_RBRACE from "./token.poodle"
+retrieve TK_COMMA, TK_DOT, TK_COLON, TK_PLUS, TK_MINUS, TK_STAR, TK_POW from "./token.poodle"
+retrieve TK_POWEQ, TK_SLASH, TK_PERCENT, TK_AMP, TK_PIPE, TK_CARET, TK_TILDE from "./token.poodle"
+retrieve TK_SHL, TK_SHR, TK_PARROW, TK_PLUSEQ, TK_MINUSEQ, TK_STAREQ from "./token.poodle"
+retrieve TK_SLASHEQ, TK_PERCENTEQ, TK_AMPEQ, TK_PIPEEQ, TK_CARETEQ from "./token.poodle"
+retrieve TK_SHLEQ, TK_SHREQ, TK_EQ, TK_EQEQ, TK_BANG, TK_BANGEQ from "./token.poodle"
+retrieve TK_LESS, TK_LESSEQ, TK_GREATER, TK_GREATEREQ, TK_FATARROW from "./token.poodle"
+retrieve TK_DOTDOT, TK_IDENT, TK_STRING, TK_RAWSTRING, TK_MULTISTRING from "./token.poodle"
+retrieve TK_INT, TK_FLOAT, TK_FSTRING, TK_BARK, TK_RETRIEVE, TK_FROM from "./token.poodle"
+retrieve TK_FETCH, TK_SIT, TK_STAY, TK_LOOP, TK_SNIFF, TK_ESNIFF, TK_ELSE from "./token.poodle"
+retrieve TK_TRUE, TK_FALSE, TK_BREED, TK_ENUM, TK_PAW, TK_TRICK from "./token.poodle"
+retrieve TK_EXTENDS, TK_OVERRIDE, TK_SUPER, TK_DIG, TK_BONE from "./token.poodle"
+retrieve TK_OK, TK_ERR, TK_SOMETHING, TK_NOTHING, TK_SNAG from "./token.poodle"
+retrieve TK_FN, TK_LET, TK_MUT, TK_AND, TK_OR, TK_NOT, TK_IN from "./token.poodle"
+retrieve TK_INTT, TK_FLOATT, TK_STRT, TK_BOOLT, TK_DICTT, TK_SETT, TK_MATRIXT from "./token.poodle"
+retrieve TK_INDENT, TK_DEDENT, TK_NEWLINE, TK_EOF, TK_ERROR from "./token.poodle"
+
+let MAX_INDENT_LEVELS: int = 100
+
+# Byte constants for the ASCII characters the scanner dispatches on.
+let B_NUL: int = -1
+let B_NL: int = 10
+let B_CR: int = 13
+let B_QUOTE: int = 34
+let B_LPAREN: int = 40
+let B_RPAREN: int = 41
+let B_STAR: int = 42
+let B_PLUS: int = 43
+let B_COMMA: int = 44
+let B_MINUS: int = 45
+let B_DOT: int = 46
+let B_SLASH: int = 47
+let B_COLON: int = 58
+let B_LT: int = 60
+let B_EQ: int = 61
+let B_GT: int = 62
+let B_PERCENT: int = 37
+let B_AMP: int = 38
+let B_PIPE: int = 124
+let B_CARET: int = 94
+let B_TILDE: int = 126
+let B_BANG: int = 33
+let B_LBRACKET: int = 91
+let B_RBRACKET: int = 93
+let B_LBRACE: int = 123
+let B_RBRACE: int = 125
+let B_HASH: int = 35
+
+# ---- ASCII classification (mirrors lexer.c is_alpha/is_digit/...) ----
+
+fn is_alpha_b(c: int): bool:
+    fetch (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+
+fn is_digit_b(c: int): bool:
+    fetch c >= 48 and c <= 57
+
+fn is_hex_digit_b(c: int): bool:
+    fetch is_digit_b(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+
+fn is_binary_digit_b(c: int): bool:
+    fetch c == 48 or c == 49
+
+# ---- Scanner state ----
+
+breed Lexer:
+    src: bytes
+    pos: int
+    start: int
+    line_start: int
+    line: int
+    col: int
+    indent_stack: [int]
+    indent_depth: int
+    pending_dedents: int
+    at_line_start: bool
+    paren_depth: int
+    comment_newline_pending: bool
+    pending_line_indent: int
+    eof_newline_emitted: bool
+    last_type: int
+
+    static trick init(source: bytes): Lexer:
+        fetch Lexer(
+            src: source,
+            pos: 0,
+            start: 0,
+            line_start: 0,
+            line: 1,
+            col: 1,
+            indent_stack: [0],
+            indent_depth: 0,
+            pending_dedents: 0,
+            at_line_start: true,
+            paren_depth: 0,
+            comment_newline_pending: false,
+            pending_line_indent: -1,
+eof_newline_emitted: false,
+            last_type: TK_EOF
+        )
+
+    # ---- scanner primitives ----
+
+    trick is_at_end(): bool:
+        fetch paw.pos >= paw.src.length()
+
+    # Advance one byte; returns it. B_NUL sentinel at end (unreachable).
+    trick advance(): int:
+        sniff paw.pos < paw.src.length():
+            let b: int = paw.src.get(paw.pos)
+            paw.pos = paw.pos + 1
+            paw.col = paw.col + 1
+            fetch b
+        fetch B_NUL
+
+    # Peek the current byte; B_NUL at end (C reads '\0' past end).
+    trick peek(): int:
+        sniff paw.pos < paw.src.length():
+            fetch paw.src.get(paw.pos)
+        fetch B_NUL
+
+    trick peek_next(): int:
+        sniff paw.pos + 1 < paw.src.length():
+            fetch paw.src.get(paw.pos + 1)
+        fetch B_NUL
+
+    trick match_e(expected: int): bool:
+        sniff not paw.is_at_end() and paw.peek() == expected:
+            paw.advance()
+            fetch true
+        fetch false
+
+    trick make_token(kind: int): Token:
+        let lex: bytes = paw.src.slice(paw.start, paw.pos)
+        let tcol: int = (paw.start - paw.line_start) + 1
+        fetch Token(kind: kind, lexeme: lex, line: paw.line, col: tcol)
+
+    trick error_token(msg: str): Token:
+        mut ecol: int = 1
+        sniff paw.col > 1:
+            ecol = paw.col - 1
+        fetch Token(kind: TK_ERROR, lexeme: bytes.from_str(msg), line: paw.line, col: ecol)
+
+    trick error_token_at(msg: str, line: int, column: int): Token:
+        fetch Token(kind: TK_ERROR, lexeme: bytes.from_str(msg), line: line, col: column)
+
+    trick make_indent_token(kind: int): Token:
+        fetch Token(kind: kind, lexeme: bytes(0), line: paw.line, col: 1)
+
+    # ---- whitespace and comments ----
+
+    # Skip a nestable block comment #| ... |#; '#' already consumed.
+    # Returns (closed, had_newline).
+    trick skip_block_comment(): (bool, bool):
+        paw.advance()
+        sniff not paw.match_e(B_PIPE):
+            fetch (true, false)
+        mut depth: int = 1
+        mut hnl: bool = false
+        loop while depth > 0 and not paw.is_at_end():
+            let c: int = paw.advance()
+            sniff c == B_NL:
+                hnl = true
+                paw.line = paw.line + 1
+                paw.col = 1
+                paw.line_start = paw.pos
+                stay
+            sniff c != B_PIPE and c != B_HASH:
+                stay
+            sniff paw.is_at_end():
+                sit
+            let n: int = paw.peek()
+            sniff c == B_HASH and n == B_PIPE:
+                paw.advance()
+                depth = depth + 1
+            esniff c == B_PIPE and n == B_HASH:
+                paw.advance()
+                depth = depth - 1
+        fetch (depth == 0, hnl)
+
+# Count leading spaces on the current line up to pos. Returns
+    # (indent, had_tab).
+    trick current_line_indent(): (int, bool):
+        mut indent: int = 0
+        mut had_tab: bool = false
+        mut p: int = paw.line_start
+        loop while p < paw.pos:
+            let b: int = paw.src.get(p)
+            sniff b == 32:
+                indent = indent + 1
+            esniff b == 9:
+                had_tab = true
+                indent = indent + 1
+            else:
+                sit
+            p = p + 1
+        fetch (indent, had_tab)
+
+    # Skip spaces, tabs, and comments (not newlines). False on unterminated
+    # block comment.
+    trick skip_whitespace(): bool:
+        loop while true:
+            let c: int = paw.peek()
+            sniff c == 32 or c == 9:
+                paw.advance()
+            esniff c == B_HASH:
+                sniff paw.peek_next() == B_PIPE:
+                    let bc: (bool, bool) = paw.skip_block_comment()
+                    sniff not bc[0]:
+                        fetch false
+                    sniff bc[1] and paw.paren_depth == 0:
+                        let ci: (int, bool) = paw.current_line_indent()
+                        paw.pending_line_indent = ci[0]
+                        paw.comment_newline_pending = true
+                        fetch true
+                else:
+                    loop while not paw.is_at_end() and paw.peek() != B_NL:
+                        paw.advance()
+            else:
+                fetch true
+        fetch true  # unreachable: the loop above always returns
+
+    # ---- keywords ----
+
+    trick identifier_type(): int:
+        let word_len: int = paw.pos - paw.start
+        sniff word_len == 0:
+            fetch TK_IDENT
+        let c0: int = paw.src.get(paw.start)
+        let word: str = paw.src.slice(paw.start, paw.pos).to_str()
+
+        sniff c0 == 97:
+            sniff word == "and":
+                fetch TK_AND
+        esniff c0 == 100:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 105:
+                    sniff word_len > 2:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 99:
+                            sniff word == "dict":
+                                fetch TK_DICTT
+                        esniff c2 == 103:
+                            sniff word == "dig":
+                                fetch TK_DIG
+        esniff c0 == 98:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 97:
+                    sniff word == "bark":
+                        fetch TK_BARK
+                esniff c1 == 111:
+                    sniff word_len > 2:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 111:
+                            sniff word == "bool":
+                                fetch TK_BOOLT
+                        esniff c2 == 110:
+                            sniff word == "bone":
+                                fetch TK_BONE
+                esniff c1 == 114:
+                    sniff word == "breed":
+                        fetch TK_BREED
+        esniff c0 == 101:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 108:
+                    sniff word == "else":
+                        fetch TK_ELSE
+                esniff c1 == 110:
+                    sniff word_len == 4:
+                        sniff word == "enum":
+                            fetch TK_ENUM
+                esniff c1 == 114:
+                    sniff word_len == 3:
+                        sniff word == "err":
+                            fetch TK_ERR
+                esniff c1 == 115:
+                    sniff word == "esniff":
+                        fetch TK_ESNIFF
+                esniff c1 == 120:
+                    sniff word == "extends":
+                        fetch TK_EXTENDS
+        esniff c0 == 102:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 97:
+                    sniff word == "false":
+                        fetch TK_FALSE
+                esniff c1 == 101:
+                    sniff word == "fetch":
+                        fetch TK_FETCH
+                esniff c1 == 108:
+                    sniff word == "float":
+                        fetch TK_FLOATT
+                esniff c1 == 110:
+                    sniff word == "fn":
+                        fetch TK_FN
+                esniff c1 == 114:
+                    sniff word == "from":
+                        fetch TK_FROM
+        esniff c0 == 105:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 110:
+                    sniff word_len == 2:
+                        fetch TK_IN
+                    sniff word_len == 3:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 116:
+                            fetch TK_INTT
+                    fetch TK_IDENT
+        esniff c0 == 108:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 101:
+                    sniff word == "let":
+                        fetch TK_LET
+                esniff c1 == 111:
+                    sniff word == "loop":
+                        fetch TK_LOOP
+        esniff c0 == 109:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 117:
+                    sniff word == "mut":
+                        fetch TK_MUT
+                esniff c1 == 97:
+                    sniff word == "matrix":
+                        fetch TK_MATRIXT
+        esniff c0 == 110:
+            sniff word_len == 3:
+                sniff word == "not":
+                    fetch TK_NOT
+            sniff word_len == 7:
+                sniff word == "nothing":
+                    fetch TK_NOTHING
+            fetch TK_IDENT
+        esniff c0 == 111:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 107:
+                    sniff word == "ok":
+                        fetch TK_OK
+                esniff c1 == 114:
+                    sniff word == "or":
+                        fetch TK_OR
+                esniff c1 == 118:
+                    sniff word == "override":
+                        fetch TK_OVERRIDE
+        esniff c0 == 112:
+            sniff word == "paw":
+                fetch TK_PAW
+        esniff c0 == 114:
+            sniff word == "retrieve":
+                fetch TK_RETRIEVE
+        esniff c0 == 115:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 101:
+                    sniff word == "set":
+                        fetch TK_SETT
+                esniff c1 == 105:
+                    sniff word == "sit":
+                        fetch TK_SIT
+                esniff c1 == 110:
+                    sniff word_len > 2:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 105:
+                            sniff word == "sniff":
+                                fetch TK_SNIFF
+                        esniff c2 == 97:
+                            sniff word == "snag":
+                                fetch TK_SNAG
+                esniff c1 == 111:
+                    sniff word == "something":
+                        fetch TK_SOMETHING
+                esniff c1 == 117:
+                    sniff word == "super":
+                        fetch TK_SUPER
+                esniff c1 == 116:
+                    sniff word_len > 2:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 97:
+                            sniff word == "stay":
+                                fetch TK_STAY
+                        esniff c2 == 114:
+                            sniff word == "str":
+                                fetch TK_STRT
+        esniff c0 == 116:
+            sniff word_len > 1:
+                let c1: int = paw.src.get(paw.start + 1)
+                sniff c1 == 114:
+                    sniff word_len > 2:
+                        let c2: int = paw.src.get(paw.start + 2)
+                        sniff c2 == 105:
+                            sniff word == "trick":
+                                fetch TK_TRICK
+                        esniff c2 == 117:
+                            sniff word == "true":
+                                fetch TK_TRUE
+        fetch TK_IDENT
+
+    # ---- scanners ----
+
+    trick scan_identifier(): Token:
+        loop while is_alpha_b(paw.peek()) or is_digit_b(paw.peek()):
+            paw.advance()
+        fetch paw.make_token(paw.identifier_type())
+
+    trick scan_number(): Token:
+        mut is_float: bool = false
+        sniff paw.src.get(paw.start) == 48 and paw.pos - paw.start == 1:
+            let next: int = paw.peek()
+            sniff next == 120 or next == 88:
+                paw.advance()
+                sniff not is_hex_digit_b(paw.peek()):
+                    fetch paw.error_token("expected hex digit after '0x'")
+                loop while is_hex_digit_b(paw.peek()):
+                    paw.advance()
+                fetch paw.make_token(TK_INT)
+            sniff next == 98 or next == 66:
+                paw.advance()
+                sniff not is_binary_digit_b(paw.peek()):
+                    fetch paw.error_token("expected binary digit after '0b'")
+                loop while is_binary_digit_b(paw.peek()):
+                    paw.advance()
+                fetch paw.make_token(TK_INT)
+        loop while is_digit_b(paw.peek()):
+            paw.advance()
+        sniff paw.peek() == B_DOT and is_digit_b(paw.peek_next()):
+            is_float = true
+            paw.advance()
+            loop while is_digit_b(paw.peek()):
+                paw.advance()
+        sniff paw.peek() == 101 or paw.peek() == 69:
+            let after: int = paw.peek_next()
+            sniff is_digit_b(after) or after == 43 or after == 45:
+                is_float = true
+                paw.advance()
+                sniff paw.peek() == 43 or paw.peek() == 45:
+                    paw.advance()
+                sniff not is_digit_b(paw.peek()):
+                    fetch paw.error_token("expected digit in float exponent")
+                loop while is_digit_b(paw.peek()):
+                    paw.advance()
+        sniff is_float:
+            fetch paw.make_token(TK_FLOAT)
+        fetch paw.make_token(TK_INT)
+
+    # Validate one escape sequence; backslash already consumed.
+    trick validate_escape(): bool:
+        sniff paw.is_at_end():
+            fetch false
+        let c: int = paw.advance()
+        sniff c == 110 or c == 116 or c == 92 or c == B_QUOTE or c == 48 or c == 114:
+            fetch true
+        sniff c == 117:
+            loop i in 0..4:
+                sniff paw.is_at_end() or not is_hex_digit_b(paw.peek()):
+                    fetch false
+                paw.advance()
+            fetch true
+        sniff c == 85:
+            loop i in 0..8:
+                sniff paw.is_at_end() or not is_hex_digit_b(paw.peek()):
+                    fetch false
+                paw.advance()
+            fetch true
+        fetch false
+
+    trick scan_string(): Token:
+        sniff paw.peek() == B_QUOTE and paw.peek_next() == B_QUOTE:
+            paw.advance()
+            paw.advance()
+            let start_line: int = paw.line
+            let start_line_start: int = paw.line_start
+            loop while not paw.is_at_end():
+                sniff paw.peek() == B_NL:
+                    paw.line = paw.line + 1
+                    paw.col = 0
+                    paw.line_start = paw.pos + 1
+                    paw.advance()
+                    stay
+                sniff paw.peek() == B_QUOTE and paw.peek_next() == B_QUOTE:
+                    sniff paw.pos + 2 < paw.src.length():
+                        sniff paw.src.get(paw.pos + 2) == B_QUOTE:
+                            paw.advance()
+                            paw.advance()
+                            paw.advance()
+                            let lex: bytes = paw.src.slice(paw.start, paw.pos)
+                            fetch Token(kind: TK_MULTISTRING, lexeme: lex, line: start_line, col: (paw.start - start_line_start) + 1)
+                paw.advance()
+            fetch paw.error_token("unterminated multi-line string")
+        loop while not paw.is_at_end() and paw.peek() != B_QUOTE:
+            sniff paw.peek() == B_NL:
+                fetch paw.error_token("unterminated string")
+            sniff paw.peek() == 92:
+                paw.advance()
+                sniff not paw.validate_escape():
+                    fetch paw.error_token("invalid escape sequence")
+                stay
+            paw.advance()
+        sniff paw.is_at_end():
+            fetch paw.error_token("unterminated string")
+        paw.advance()
+        fetch paw.make_token(TK_STRING)
+
+    trick scan_raw_string(): Token:
+        loop while not paw.is_at_end() and paw.peek() != B_QUOTE:
+            sniff paw.peek() == B_NL:
+                fetch paw.error_token("unterminated raw string")
+            paw.advance()
+        sniff paw.is_at_end():
+            fetch paw.error_token("unterminated raw string")
+        paw.advance()
+        fetch paw.make_token(TK_RAWSTRING)
+
+    trick scan_fstring(): Token:
+        loop while not paw.is_at_end() and paw.peek() != B_QUOTE:
+            sniff paw.peek() == B_NL:
+                fetch paw.error_token("unterminated f-string")
+            sniff paw.peek() == 92:
+                paw.advance()
+                sniff not paw.is_at_end():
+                    paw.advance()
+                stay
+            sniff paw.peek() == 123:
+                paw.advance()
+                sniff not paw.is_at_end() and paw.peek() == 123:
+                    paw.advance()
+                    stay
+                mut depth: int = 1
+                loop while not paw.is_at_end() and depth > 0:
+                    let c: int = paw.peek()
+                    sniff c == 123:
+                        depth = depth + 1
+                        paw.advance()
+                    esniff c == 125:
+                        depth = depth - 1
+                        paw.advance()
+                    esniff c == B_QUOTE:
+                        paw.advance()
+                        loop while not paw.is_at_end() and paw.peek() != B_QUOTE:
+                            sniff paw.peek() == 92:
+                                paw.advance()
+                                sniff not paw.is_at_end():
+                                    paw.advance()
+                                stay
+                            sniff paw.peek() == B_NL:
+                                sit
+                            paw.advance()
+                        sniff not paw.is_at_end() and paw.peek() == B_QUOTE:
+                            paw.advance()
+                    esniff c == 39:
+                        paw.advance()
+                        loop while not paw.is_at_end() and paw.peek() != 39:
+                            sniff paw.peek() == 92:
+                                paw.advance()
+                                sniff not paw.is_at_end():
+                                    paw.advance()
+                                stay
+                            sniff paw.peek() == B_NL:
+                                sit
+                            paw.advance()
+                        sniff not paw.is_at_end() and paw.peek() == 39:
+                            paw.advance()
+                    else:
+                        paw.advance()
+                stay
+            paw.advance()
+        sniff paw.is_at_end():
+            fetch paw.error_token("unterminated f-string")
+        paw.advance()
+        fetch paw.make_token(TK_FSTRING)
+
+    # ---- flat token scan (no indentation) ----
+
+    trick scan_token(): Token:
+        loop while true:
+            sniff not paw.skip_whitespace():
+                paw.last_type = TK_ERROR
+                fetch paw.error_token_at("unterminated block comment (missing '|#')", paw.line, 1)
+            sniff paw.comment_newline_pending:
+                paw.comment_newline_pending = false
+                paw.start = paw.pos
+                fetch paw.make_indent_token(TK_NEWLINE)
+            paw.start = paw.pos
+            sniff paw.is_at_end():
+                sniff not paw.eof_newline_emitted and paw.pos > 0 and paw.last_type != TK_EOF and paw.last_type != TK_NEWLINE and paw.last_type != TK_DEDENT:
+                    paw.eof_newline_emitted = true
+                    fetch paw.make_token(TK_NEWLINE)
+                fetch paw.make_token(TK_EOF)
+            let c: int = paw.advance()
+            sniff c == B_NL:
+                paw.line = paw.line + 1
+                paw.col = 1
+                paw.line_start = paw.pos
+                sniff paw.paren_depth > 0:
+                    stay
+                fetch paw.make_token(TK_NEWLINE)
+            sniff c == B_CR:
+                sniff paw.peek() == B_NL:
+                    paw.advance()
+                paw.line = paw.line + 1
+                paw.col = 1
+                paw.line_start = paw.pos
+                sniff paw.paren_depth > 0:
+                    stay
+                fetch paw.make_token(TK_NEWLINE)
+            sniff is_alpha_b(c):
+                sniff c == 114 and paw.peek() == B_QUOTE:
+                    paw.advance()
+                    fetch paw.scan_raw_string()
+                sniff c == 102 and paw.peek() == B_QUOTE:
+                    paw.advance()
+                    fetch paw.scan_fstring()
+                fetch paw.scan_identifier()
+            sniff is_digit_b(c):
+                fetch paw.scan_number()
+            sniff c == B_LPAREN:
+                paw.paren_depth = paw.paren_depth + 1
+                fetch paw.make_token(TK_LPAREN)
+            sniff c == B_RPAREN:
+                sniff paw.paren_depth > 0:
+                    paw.paren_depth = paw.paren_depth - 1
+                fetch paw.make_token(TK_RPAREN)
+            sniff c == B_LBRACKET:
+                paw.paren_depth = paw.paren_depth + 1
+                fetch paw.make_token(TK_LBRACKET)
+            sniff c == B_RBRACKET:
+                sniff paw.paren_depth > 0:
+                    paw.paren_depth = paw.paren_depth - 1
+                fetch paw.make_token(TK_RBRACKET)
+            sniff c == B_LBRACE:
+                paw.paren_depth = paw.paren_depth + 1
+                fetch paw.make_token(TK_LBRACE)
+            sniff c == B_RBRACE:
+                sniff paw.paren_depth > 0:
+                    paw.paren_depth = paw.paren_depth - 1
+                fetch paw.make_token(TK_RBRACE)
+            sniff c == B_COMMA:
+                fetch paw.make_token(TK_COMMA)
+            sniff c == B_COLON:
+                fetch paw.make_token(TK_COLON)
+            sniff c == B_PLUS:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_PLUSEQ)
+                fetch paw.make_token(TK_PLUS)
+            sniff c == B_MINUS:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_MINUSEQ)
+                fetch paw.make_token(TK_MINUS)
+            sniff c == B_STAR:
+                sniff paw.match_e(B_STAR):
+                    sniff paw.match_e(B_EQ):
+                        fetch paw.make_token(TK_POWEQ)
+                    fetch paw.make_token(TK_POW)
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_STAREQ)
+                fetch paw.make_token(TK_STAR)
+            sniff c == B_SLASH:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_SLASHEQ)
+                fetch paw.make_token(TK_SLASH)
+            sniff c == B_PERCENT:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_PERCENTEQ)
+                fetch paw.make_token(TK_PERCENT)
+            sniff c == B_AMP:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_AMPEQ)
+                fetch paw.make_token(TK_AMP)
+            sniff c == B_PIPE:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_PIPEEQ)
+                sniff paw.match_e(B_GT):
+                    fetch paw.make_token(TK_PARROW)
+                fetch paw.make_token(TK_PIPE)
+            sniff c == B_CARET:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_CARETEQ)
+                fetch paw.make_token(TK_CARET)
+            sniff c == B_TILDE:
+                fetch paw.make_token(TK_TILDE)
+            sniff c == B_DOT:
+                sniff paw.match_e(B_DOT):
+                    fetch paw.make_token(TK_DOTDOT)
+                fetch paw.make_token(TK_DOT)
+            sniff c == B_EQ:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_EQEQ)
+                sniff paw.match_e(B_GT):
+                    fetch paw.make_token(TK_FATARROW)
+                fetch paw.make_token(TK_EQ)
+            sniff c == B_BANG:
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_BANGEQ)
+                fetch paw.error_token("unexpected character '!'")
+            sniff c == B_LT:
+                sniff paw.match_e(B_LT):
+                    sniff paw.match_e(B_EQ):
+                        fetch paw.make_token(TK_SHLEQ)
+                    fetch paw.make_token(TK_SHL)
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_LESSEQ)
+                fetch paw.make_token(TK_LESS)
+            sniff c == B_GT:
+                sniff paw.match_e(B_GT):
+                    sniff paw.match_e(B_EQ):
+                        fetch paw.make_token(TK_SHREQ)
+                    fetch paw.make_token(TK_SHR)
+                sniff paw.match_e(B_EQ):
+                    fetch paw.make_token(TK_GREATEREQ)
+                fetch paw.make_token(TK_GREATER)
+            sniff c == B_QUOTE:
+                fetch paw.scan_string()
+            fetch paw.error_token("unexpected character")
+        fetch paw.error_token("unreachable")
+
+    # ---- indentation ----
+
+    trick measure_indentation(): (int, bool):
+        mut spaces: int = 0
+        mut had_tab: bool = false
+        loop while not paw.is_at_end():
+            let b: int = paw.peek()
+            sniff b == 32:
+                paw.advance()
+                spaces = spaces + 1
+            esniff b == 9:
+                had_tab = true
+                paw.advance()
+                spaces = spaces + 1
+            else:
+                sit
+        fetch (spaces, had_tab)
+
+    # Process indentation. Returns INDENT/DEDENT/ERROR, or EOF sentinel when
+    # unchanged (mirrors the C sentinel protocol).
+    trick handle_indentation(indent: int): Token:
+        let stack_top: int = paw.indent_stack[paw.indent_depth]
+        sniff indent > stack_top:
+            sniff indent != stack_top + 4:
+                fetch paw.error_token_at("indentation must be exactly 4 spaces per level", paw.line, 1)
+            sniff paw.indent_depth + 1 >= MAX_INDENT_LEVELS:
+                fetch paw.error_token_at("too many indentation levels", paw.line, 1)
+            paw.indent_depth = paw.indent_depth + 1
+            sniff paw.indent_depth >= paw.indent_stack.length():
+                paw.indent_stack.push(indent)
+            else:
+                paw.indent_stack[paw.indent_depth] = indent
+            paw.start = paw.pos
+            fetch paw.make_indent_token(TK_INDENT)
+        esniff indent < stack_top:
+            mut dedents: int = 0
+            loop while paw.indent_depth > 0 and paw.indent_stack[paw.indent_depth] > indent:
+                paw.indent_depth = paw.indent_depth - 1
+                dedents = dedents + 1
+            sniff paw.indent_stack[paw.indent_depth] != indent:
+                fetch paw.error_token_at("dedent does not match any outer indentation level", paw.line, 1)
+            paw.pending_dedents = dedents - 1
+            fetch paw.make_indent_token(TK_DEDENT)
+        fetch paw.make_indent_token(TK_EOF)
+
+    # ---- main loop ----
+
+    trick next_tok(): Token:
+        sniff paw.pending_dedents > 0:
+            paw.pending_dedents = paw.pending_dedents - 1
+            paw.last_type = TK_DEDENT
+            fetch paw.make_indent_token(TK_DEDENT)
+        sniff paw.at_line_start and paw.paren_depth == 0:
+            paw.at_line_start = false
+            mut indent: int = 0
+            mut had_tab: bool = false
+            sniff paw.pending_line_indent >= 0:
+                indent = paw.pending_line_indent
+                paw.pending_line_indent = -1
+                loop while not paw.is_at_end() and (paw.peek() == 32 or paw.peek() == 9):
+                    sniff paw.peek() == 9:
+                        had_tab = true
+                    paw.advance()
+            else:
+                let mi: (int, bool) = paw.measure_indentation()
+                indent = mi[0]
+                had_tab = mi[1]
+            sniff had_tab:
+                paw.last_type = TK_ERROR
+                fetch paw.error_token_at("tab character found, Pepper uses spaces", paw.line, 1)
+            sniff not paw.is_at_end() and paw.peek() == B_NL:
+                paw.start = paw.pos
+                paw.advance()
+                paw.line = paw.line + 1
+                paw.col = 1
+                paw.line_start = paw.pos
+                paw.at_line_start = true
+                fetch paw.next_tok()
+            sniff not paw.is_at_end() and paw.peek() == B_CR:
+                paw.start = paw.pos
+                paw.advance()
+                sniff not paw.is_at_end() and paw.peek() == B_NL:
+                    paw.advance()
+                paw.line = paw.line + 1
+                paw.col = 1
+                paw.line_start = paw.pos
+                paw.at_line_start = true
+                fetch paw.next_tok()
+            sniff not paw.is_at_end():
+                sniff paw.peek() == B_HASH and paw.peek_next() != B_PIPE:
+                    loop while not paw.is_at_end() and paw.peek() != B_NL:
+                        paw.advance()
+                    sniff not paw.is_at_end():
+                        paw.advance()
+                        paw.line = paw.line + 1
+                        paw.col = 1
+                        paw.line_start = paw.pos
+                    paw.at_line_start = true
+                    fetch paw.next_tok()
+                else:
+                    loop while paw.peek() == B_HASH and paw.peek_next() == B_PIPE:
+                        let bc: (bool, bool) = paw.skip_block_comment()
+                        sniff not bc[0]:
+                            paw.last_type = TK_ERROR
+                            fetch paw.error_token_at("unterminated block comment (missing '|#')", paw.line, 1)
+                        sniff bc[1]:
+                            let ci: (int, bool) = paw.current_line_indent()
+                            indent = ci[0]
+                            had_tab = ci[1]
+                        loop while not paw.is_at_end() and (paw.peek() == 32 or paw.peek() == 9):
+                            sniff paw.peek() == 9:
+                                had_tab = true
+                            paw.advance()
+                        sniff had_tab:
+                            paw.last_type = TK_ERROR
+                            fetch paw.error_token_at("tab character found, Pepper uses spaces", paw.line, 1)
+                        sniff paw.is_at_end() or paw.peek() == B_NL or (paw.peek() == B_HASH and paw.peek_next() != B_PIPE):
+                            loop while not paw.is_at_end() and paw.peek() != B_NL:
+                                paw.advance()
+                            sniff not paw.is_at_end():
+                                paw.advance()
+                                paw.line = paw.line + 1
+                                paw.col = 1
+                                paw.line_start = paw.pos
+                            paw.at_line_start = true
+                            fetch paw.next_tok()
+                    let indent_tok: Token = paw.handle_indentation(indent)
+                    sniff indent_tok.kind == TK_INDENT or indent_tok.kind == TK_DEDENT or indent_tok.kind == TK_ERROR:
+                        paw.last_type = indent_tok.kind
+                        fetch indent_tok
+        let token: Token = paw.scan_token()
+        sniff token.kind == TK_EOF and paw.indent_depth > 0:
+            paw.pending_dedents = paw.indent_depth - 1
+            paw.indent_depth = 0
+            paw.last_type = TK_DEDENT
+            fetch paw.make_indent_token(TK_DEDENT)
+        sniff token.kind == TK_NEWLINE:
+            paw.at_line_start = true
+        esniff token.kind != TK_EOF:
+            paw.at_line_start = false
+        paw.last_type = token.kind
+        fetch token
+
+# ---- convenience: lex all tokens ----
+
+fn lex_all(lex: Lexer): [Token]:
+    let out: [Token] = []
+    loop while true:
+        let t: Token = lex.next_tok()
+        out.push(t)
+        sniff t.kind == TK_EOF:
+            fetch out
+    fetch out  # unreachable: the loop above always returns
+
+

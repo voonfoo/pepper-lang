@@ -1,0 +1,47 @@
+# Smoke test for the selfhost util layer: StrBuilder, intmath round-trips,
+# and the testutil harness. Exits 0 when everything passes.
+#
+# Note: local-file imports are poison-typed at check time (the checker does
+# not parse imported modules; the runtime validates actual types), so no
+# breed type annotations appear below -- `let sb = ...` infers from the
+# initializer and the runtime resolves the real types.
+
+retrieve StrBuilder from "./strbuilder.poodle"
+retrieve u16_to_bytes, u32_to_bytes, u64_to_bytes, i64_to_bytes, f64_to_bytes from "./intmath.poodle"
+retrieve bytes_to_u16, bytes_to_u32, bytes_to_u64, bytes_to_i64, bytes_to_f64 from "./intmath.poodle"
+retrieve check, check_eq_i, check_eq_s from "./testutil.poodle"
+
+# --- StrBuilder: build a string from ints/chars, verify content ---
+let sb = StrBuilder.init()
+sb.push("ab")
+sb.push_int(42)
+sb.push_char("!")
+sb.push_f64(2.5)
+check_eq_s(sb.to_str(), "ab42!2.5", "strbuilder content")
+check_eq_i(sb.length, 8, "strbuilder length")
+
+# --- intmath round-trips: encode -> decode via bytes accessors ---
+let u16b = u16_to_bytes(0x1234)
+check_eq_i(bytes_to_u16(u16b, 0), 0x1234, "u16 round-trip")
+check_eq_i(u16b.get(0), 0x34, "u16 LE low byte")
+check_eq_i(u16b.get(1), 0x12, "u16 LE high byte")
+
+let u32b = u32_to_bytes(0xDEADBEEF)
+check_eq_i(bytes_to_u32(u32b, 0), 0xDEADBEEF, "u32 round-trip")
+
+let u64b = u64_to_bytes(0x0102030405060708)
+check_eq_i(bytes_to_u64(u64b, 0), 0x0102030405060708, "u64 round-trip")
+
+let i64b = i64_to_bytes(-123456789)
+check_eq_i(bytes_to_i64(i64b, 0), -123456789, "i64 round-trip")
+
+let f64b = f64_to_bytes(3.14159)
+check(bytes_to_f64(f64b, 0) == 3.14159, "f64 round-trip")
+
+# --- testutil: passing checks, plus one failing check commented out ---
+check(true, "testutil check passes")
+check_eq_i(1 + 1, 2, "testutil check_eq_i passes")
+check_eq_s("a" + "b", "ab", "testutil check_eq_s passes")
+# check(false, "intentionally failing check (commented out)")
+
+bark("SMOKE OK")

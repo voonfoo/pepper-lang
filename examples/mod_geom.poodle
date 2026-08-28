@@ -1,0 +1,27 @@
+# Geometry helpers imported by mod_main.poodle -- exercises local-module
+# checking (breed + methods, enum, functions, [Breed] return, module var).
+
+breed Vec:
+    x: int
+    y: int
+
+    trick len2(): int:
+        fetch paw.x * paw.x + paw.y * paw.y
+
+    trick added(other: Vec): Vec:
+        fetch Vec(paw.x + other.x, paw.y + other.y)
+
+enum Shade:
+    RED
+    GREEN
+
+fn make_vec(px: int, py: int): Vec:
+    fetch Vec(px, py)
+
+fn all_vecs(): [Vec]:
+    let vs: [Vec] = []
+    vs.push(make_vec(1, 2))
+    vs.push(make_vec(3, 4))
+    fetch vs
+
+let VERSION: str = "1.0"

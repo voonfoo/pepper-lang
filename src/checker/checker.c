@@ -2,10 +2,12 @@
 #include "checker/checker.h"
 #include "diagnostic/diagnostic.h"
 #include "parser/ast.h"
+#include "parser/parser.h"
 #include "common/arena.h"
 #include "common/array.h"
 #include "common/table.h"
 #include "common/strings.h"
+#include "common/file_utils.h"
 #include "lexer/token.h"
 #include "stdlib/stdlib.h"
 
@@ -47,6 +49,7 @@ const char* type_name(PepperTypeKind kind) {
         case TYPE_SET:      return "set";
         case TYPE_TUPLE:    return "(?)";
         case TYPE_MATRIX:   return "matrix";
+        case TYPE_BYTES:    return "bytes";
         case TYPE_BREED:    return "<breed>";
         case TYPE_ENUM:     return "<enum>";
         case TYPE_FUNCTION: return "fn(?)";
@@ -65,6 +68,7 @@ static void type_name_to_buffer(const PepperType* type, StringBuffer* buf) {
         case TYPE_VOID:     string_buffer_append(buf, "void", 4); break;
         case TYPE_ERROR:    string_buffer_append(buf, "<error>", 7); break;
         case TYPE_MATRIX:   string_buffer_append(buf, "matrix", 6); break;
+        case TYPE_BYTES:    string_buffer_append(buf, "bytes", 5); break;
         case TYPE_ARRAY:
             string_buffer_append_char(buf, '[');
             if (type->array.element_type != NULL) {
@@ -644,12 +648,20 @@ typedef struct {
     int loop_label_count;
     bool repl_mode;            /* true when running check_repl() */
     CheckerState* repl_state;  /* persistent state (only set in REPL mode) */
+    bool keep_top_scope;       /* module checkers: leave the top-level scope
+                                * populated so imported names stay discoverable */
 } Checker;
 
 static PepperType check_breed_trick_call(Checker* c, ASTNode* node, Token method_name,
                                     PepperType recv_type, bool class_level);
 
 static EnumInfo* find_enum(Checker* c, const char* name, int len);
+
+/* Local module loading (defined after check_retrieve; used by check_program's
+ * pass-0 import pre-pass, which runs before those definitions). */
+static void import_local_module(Checker* c, ASTNode* node);
+static Checker* load_module_for_check(const char* resolved, char** err_msg);
+static bool import_module_name(Checker* c, Checker* mod, Token name);
 
 /* ---------- Error reporting ---------- */
 
@@ -683,6 +695,7 @@ static bool is_hashable_type_full(const PepperType* type) {
         case TYPE_STR:
         case TYPE_BOOL:
         case TYPE_ENUM:
+        case TYPE_BYTES:
             return true;
         case TYPE_TUPLE:
             /* Tuple is hashable if all elements are hashable */
@@ -860,6 +873,11 @@ static PepperType resolve_type(Checker* c, ASTNode* type_ann) {
 
     /* Check if it's a registered breed name */
     if (name.type == TOKEN_IDENTIFIER) {
+        /* Built-in bytes type (reserved word usable only in type position) */
+        if (name.length == 5 && memcmp(name.start, "bytes", 5) == 0) {
+            return TYPE_BYTES_VAL;
+        }
+
         BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, name.start, name.length);
         if (bi != NULL) {
             PepperType result;
@@ -980,6 +998,39 @@ static void register_builtin_input(Checker* c) {
     sig->decl_column = 0;
 
     table_set(&c->functions, "input", 5, sig);
+}
+
+static void register_builtin_new_blank_breed(Checker* c) {
+    FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+    sig->name = "new_blank_breed";
+    sig->name_len = 16;
+    sig->param_types = NULL;
+    sig->param_count = 1;
+    sig->required_param_count = 1;
+    sig->has_default = NULL;
+    sig->return_type = TYPE_VOID_VAL;
+    sig->accepts_any = true;
+    sig->decl_line = 0;
+    sig->decl_column = 0;
+
+    table_set(&c->functions, "new_blank_breed", 15, sig);
+}
+
+static void register_builtin_assert(Checker* c) {
+    FunctionSignature* sig = arena_new(c->arena, FunctionSignature, 1);
+    sig->name = "assert";
+    sig->name_len = 6;
+    sig->param_types = arena_new(c->arena, PepperType, 1);
+    sig->param_types[0] = TYPE_BOOL_VAL;
+    sig->param_count = 1;
+    sig->required_param_count = 1;
+    sig->has_default = NULL;
+    sig->return_type = TYPE_VOID_VAL;
+    sig->accepts_any = false;
+    sig->decl_line = 0;
+    sig->decl_column = 0;
+
+    table_set(&c->functions, "assert", 6, sig);
 }
 
 static FunctionSignature* lookup_function(Checker* c, const char* name,
@@ -1172,6 +1223,16 @@ static PepperType check_identifier(Checker* c, ASTNode* node) {
 
     Symbol* sym = symtable_lookup(&c->symbols, name.start, name.length);
     if (sym == NULL) {
+        /* A bare breed name is a class value (needed for the
+         * new_blank_breed(cls) builtin and passed to helpers). */
+        BreedInfo* bi = (BreedInfo*)table_get(&c->breeds, name.start, name.length);
+        if (bi != NULL) {
+            PepperType bt;
+            bt.kind = TYPE_BREED;
+            bt.breed.name = bi->name;
+            bt.breed.name_len = bi->name_len;
+            return bt;
+        }
         /* A bare enum name is a namespace, not a value. */
         EnumInfo* ei = find_enum(c, name.start, name.length);
         if (ei != NULL) {
@@ -1335,7 +1396,8 @@ static PepperType check_binary(Checker* c, ASTNode* node) {
              * require matching element/key/value types, not just the same kind,
              * so dict[int,str] == dict[str,int] is a type error. */
             if ((left_type.kind == TYPE_DICT || left_type.kind == TYPE_SET ||
-                 left_type.kind == TYPE_TUPLE || left_type.kind == TYPE_MATRIX) &&
+                 left_type.kind == TYPE_TUPLE || left_type.kind == TYPE_MATRIX ||
+                 left_type.kind == TYPE_BYTES) &&
                 types_equal(&left_type, &right_type))
                 return TYPE_BOOL_VAL;
             type_error(c, node,
@@ -2447,6 +2509,159 @@ static PepperType check_method_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    if (recv_type.kind == TYPE_BYTES) {
+        /* length() -> int */
+        if (method_name.length == 6 && memcmp(method_name.start, "length", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "length() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* get(index) -> int */
+        if (method_name.length == 3 && memcmp(method_name.start, "get", 3) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "get() takes exactly 1 argument.");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[0], "get() index must be int, got %s.",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_INT_VAL;
+        }
+        /* set(index, value) -> void */
+        if (method_name.length == 3 && memcmp(method_name.start, "set", 3) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "set() takes exactly 2 arguments (index, value).");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "set() argument %d must be int, got %s.",
+                               i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* slice(start, end) -> bytes */
+        if (method_name.length == 5 && memcmp(method_name.start, "slice", 5) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "slice() takes exactly 2 arguments (start, end).");
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "slice() argument %d must be int, got %s.",
+                               i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_BYTES_VAL;
+        }
+        /* concat(other) -> bytes */
+        if (method_name.length == 6 && memcmp(method_name.start, "concat", 6) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "concat() takes exactly 1 argument.");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_BYTES) {
+                type_error(c, node->call.args[0], "concat() argument must be bytes, got %s.",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BYTES_VAL;
+        }
+        /* to_array() -> [int] */
+        if (method_name.length == 8 && memcmp(method_name.start, "to_array", 8) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "to_array() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType result;
+            result.kind = TYPE_ARRAY;
+            result.array.element_type = (PepperType*)&TYPE_INT_VAL;
+            return result;
+        }
+        /* to_str() -> str */
+        if (method_name.length == 6 && memcmp(method_name.start, "to_str", 6) == 0) {
+            if (node->call.arg_count != 0) {
+                type_error(c, node, "to_str() takes no arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_STR_VAL;
+        }
+        /* get_u16/get_u32/get_u64/get_i64(index) -> int */
+        if ((method_name.length == 7 && (memcmp(method_name.start, "get_u16", 7) == 0 ||
+                                         memcmp(method_name.start, "get_u32", 7) == 0 ||
+                                         memcmp(method_name.start, "get_u64", 7) == 0 ||
+                                         memcmp(method_name.start, "get_i64", 7) == 0)) ||
+            (method_name.length == 7 && memcmp(method_name.start, "get_f64", 7) == 0)) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "%.*s() takes exactly 1 argument.", method_name.length, method_name.start);
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[0], "%.*s() index must be int, got %s.",
+                           method_name.length, method_name.start, type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return (method_name.length == 7 && memcmp(method_name.start, "get_f64", 7) == 0)
+                ? TYPE_FLOAT_VAL : TYPE_INT_VAL;
+        }
+        /* set_u16/set_u32/set_u64/set_i64(index, value) -> void */
+        if (method_name.length == 7 && (memcmp(method_name.start, "set_u16", 7) == 0 ||
+                                        memcmp(method_name.start, "set_u32", 7) == 0 ||
+                                        memcmp(method_name.start, "set_u64", 7) == 0 ||
+                                        memcmp(method_name.start, "set_i64", 7) == 0)) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "%.*s() takes exactly 2 arguments.", method_name.length, method_name.start);
+                return TYPE_ERROR_VAL;
+            }
+            for (int i = 0; i < 2; i++) {
+                PepperType arg_type = check_node(c, node->call.args[i], NULL);
+                if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+                    type_error(c, node->call.args[i], "%.*s() argument %d must be int, got %s.",
+                               method_name.length, method_name.start, i + 1, type_name_full(&arg_type));
+                    return TYPE_ERROR_VAL;
+                }
+            }
+            return TYPE_VOID_VAL;
+        }
+        /* set_f64(index, value: float) -> void */
+        if (method_name.length == 7 && memcmp(method_name.start, "set_f64", 7) == 0) {
+            if (node->call.arg_count != 2) {
+                type_error(c, node, "set_f64() takes exactly 2 arguments.");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType idx_type = check_node(c, node->call.args[0], NULL);
+            if (idx_type.kind != TYPE_ERROR && idx_type.kind != TYPE_INT) {
+                type_error(c, node->call.args[0], "set_f64() index must be int, got %s.",
+                           type_name_full(&idx_type));
+                return TYPE_ERROR_VAL;
+            }
+            PepperType val_type = check_node(c, node->call.args[1], NULL);
+            if (val_type.kind != TYPE_ERROR && val_type.kind != TYPE_FLOAT) {
+                type_error(c, node->call.args[1], "set_f64() value must be float, got %s.",
+                           type_name_full(&val_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_VOID_VAL;
+        }
+        type_error(c, node, "bytes has no method '%.*s'. Available: length, get, set, slice, concat, "
+                            "to_array, get_u16, get_u32, get_u64, get_i64, get_f64, "
+                            "set_u16, set_u32, set_u64, set_i64, set_f64",
+                   method_name.length, method_name.start);
+        return TYPE_ERROR_VAL;
+    }
+
     if (recv_type.kind == TYPE_BREED) {
         /* Breed trick call -- full validation lives in check_method_call. */
         return check_breed_trick_call(c, node, method_name, recv_type,
@@ -2693,6 +2908,53 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_ERROR_VAL;
     }
 
+    /* Static constructor: bytes.from_array(arr) -> bytes */
+    if (callee->type == NODE_MEMBER &&
+        callee->member.object->type == NODE_IDENTIFIER &&
+        callee->member.object->identifier.name.length == 5 &&
+        memcmp(callee->member.object->identifier.name.start, "bytes", 5) == 0) {
+
+        Token method = callee->member.name;
+        if (method.length == 10 && memcmp(method.start, "from_array", 10) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "bytes.from_array() takes exactly 1 argument (array).");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_ARRAY) {
+                type_error(c, node->call.args[0], "bytes.from_array() argument must be an [int] array, got %s.",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            if (arg_type.kind == TYPE_ARRAY && arg_type.array.element_type != NULL &&
+                arg_type.array.element_type->kind != TYPE_ERROR &&
+                arg_type.array.element_type->kind != TYPE_INT) {
+                type_error(c, node->call.args[0], "bytes.from_array() requires an [int] array, got %s.",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BYTES_VAL;
+        }
+
+        if (method.length == 8 && memcmp(method.start, "from_str", 8) == 0) {
+            if (node->call.arg_count != 1) {
+                type_error(c, node, "bytes.from_str() takes exactly 1 argument (str).");
+                return TYPE_ERROR_VAL;
+            }
+            PepperType arg_type = check_node(c, node->call.args[0], NULL);
+            if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_STR) {
+                type_error(c, node->call.args[0], "bytes.from_str() argument must be a str, got %s.",
+                           type_name_full(&arg_type));
+                return TYPE_ERROR_VAL;
+            }
+            return TYPE_BYTES_VAL;
+        }
+
+        type_error(c, node, "bytes has no static method '%.*s'. Available: from_array(array), from_str(str)",
+                   method.length, method.start);
+        return TYPE_ERROR_VAL;
+    }
+
     /* Super call: super.method(args) */
     if (callee->type == NODE_MEMBER &&
         callee->member.object->type == NODE_IDENTIFIER &&
@@ -2885,6 +3147,22 @@ static PepperType check_call(Checker* c, ASTNode* node) {
         return TYPE_MATRIX_VAL;
     }
 
+    /* Built-in bytes constructor: bytes(size) -> bytes */
+    if (fn_name_len == 5 && memcmp(fn_name, "bytes", 5) == 0) {
+        if (node->call.arg_count != 1) {
+            type_error(c, node, "bytes() takes exactly 1 argument (size), got %d.",
+                       node->call.arg_count);
+            return TYPE_ERROR_VAL;
+        }
+        PepperType arg_type = check_node(c, node->call.args[0], NULL);
+        if (arg_type.kind != TYPE_ERROR && arg_type.kind != TYPE_INT) {
+            type_error(c, node->call.args[0], "bytes() size must be int, got %s.",
+                       type_name_full(&arg_type));
+            return TYPE_ERROR_VAL;
+        }
+        return TYPE_BYTES_VAL;
+    }
+
     /* Look up function in registry */
     FunctionSignature* sig = lookup_function(c, fn_name, fn_name_len);
 
@@ -2961,6 +3239,7 @@ static PepperType check_call(Checker* c, ASTNode* node) {
     /* For bark (accepts_any): type-check arguments for internal errors
      * but accept any type (except void) */
     if (sig->accepts_any) {
+        PepperType ret_type = sig->return_type;
         for (int i = 0; i < node->call.arg_count; i++) {
             PepperType arg_type = check_node(c, node->call.args[i], NULL);
             if (arg_type.kind == TYPE_VOID) {
@@ -2968,8 +3247,13 @@ static PepperType check_call(Checker* c, ASTNode* node) {
                            "cannot pass void expression as argument to '%.*s'",
                            fn_name_len, fn_name);
             }
+            /* new_blank_breed(cls) returns a fresh instance of the given
+             * breed, so its return type is the argument's type. */
+            if (fn_name_len == 15 && memcmp(fn_name, "new_blank_breed", 15) == 0) {
+                ret_type = arg_type;
+            }
         }
-        return sig->return_type;
+        return ret_type;
     }
 
     /* For numeric math builtins: accept int OR float arguments (the natives
@@ -4184,6 +4468,12 @@ static void register_breed(Checker* c, ASTNode* node) {
     bi->field_names = total_field_count > 0 ? arena_new(c->arena, const char*, total_field_count) : NULL;
     bi->field_name_lens = total_field_count > 0 ? arena_new(c->arena, int, total_field_count) : NULL;
 
+    /* Insert into the breeds table BEFORE resolving field types so that
+     * self-referential and mutually recursive breed definitions (e.g. an AST
+     * node whose fields reference the node type itself) resolve their own
+     * name; method and field registration then fills in the entry. */
+    table_set(&c->breeds, name.start, name.length, bi);
+
     /* Copy parent fields first */
     for (int i = 0; i < parent_field_count; i++) {
         bi->field_types[i] = parent_bi->field_types[i];
@@ -4202,8 +4492,6 @@ static void register_breed(Checker* c, ASTNode* node) {
             fi++;
         }
     }
-
-    table_set(&c->breeds, name.start, name.length, bi);
 
     /* Register method signatures with "BreedName.methodName" keys */
     for (int i = 0; i < node->breed_def.member_count; i++) {
@@ -4601,6 +4889,16 @@ static PepperType check_enum_def(Checker* c, ASTNode* node) {
 static PepperType check_program(Checker* c, ASTNode* node) {
     symtable_push_scope(&c->symbols);
 
+    /* Pass 0: resolve local-module imports before any signatures are
+     * registered, so breed/function/enum types are visible to pass 1
+     * (function signatures may annotate imported breeds). */
+    for (int i = 0; i < node->program.stmt_count; i++) {
+        ASTNode* stmt = node->program.stmts[i];
+        if (stmt != NULL && stmt->type == NODE_RETRIEVE) {
+            import_local_module(c, stmt);
+        }
+    }
+
     /* Pass 1: Collect all function signatures and breed definitions */
     for (int i = 0; i < node->program.stmt_count; i++) {
         ASTNode* stmt = node->program.stmts[i];
@@ -4621,12 +4919,23 @@ static PepperType check_program(Checker* c, ASTNode* node) {
     /* Register built-in: input(str) -> str */
     register_builtin_input(c);
 
+    /* Register built-in: assert(bool) -> void */
+    register_builtin_assert(c);
+
+    /* Register built-in: new_blank_breed(breed class) -> that breed instance */
+    register_builtin_new_blank_breed(c);
+
     /* Pass 2: Type-check all statements (including function bodies) */
     for (int i = 0; i < node->program.stmt_count; i++) {
         check_node(c, node->program.stmts[i], NULL);
     }
 
-    symtable_pop_scope(&c->symbols);
+    /* Module checkers keep the top-level scope alive so imported names
+     * (module-level lets) remain discoverable; the normal pipeline pops it
+     * because nothing needs the table after checking. */
+    if (!c->keep_top_scope) {
+        symtable_pop_scope(&c->symbols);
+    }
     return TYPE_VOID_VAL;
 }
 
@@ -4665,11 +4974,13 @@ static const char* math_names[] = {
 static const char* str_names[] = {
     "trim", "upper", "lower", "contains", "starts_with", "ends_with",
     "replace", "repeat", "to_int", "to_float", "try_int", "try_float",
-    "is_numeric", "pad_left", "pad_right", NULL
+    "is_numeric", "pad_left", "pad_right",
+    "chr", "ord_at", "is_alpha", "is_digit", "is_ident_start",
+    "is_ident_char", NULL
 };
 static const char* io_names[] = {
     "read_file", "write_file", "open", "read", "write", "close", "read_line",
-    "read_file_result", "write_file_result", NULL
+    "read_file_result", "write_file_result", "file_readable", NULL
 };
 static const char* os_names[] = {
     "args", "getenv", "exit", "clock", NULL
@@ -4741,6 +5052,12 @@ static const StdlibTypeSig str_sigs[] = {
     {"is_numeric", 1, {TYPE_STR},                    TYPE_BOOL,  false, 0},
     {"pad_left",   3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
     {"pad_right",  3, {TYPE_STR, TYPE_INT, TYPE_STR},TYPE_STR,   false, 0},
+    {"chr",            1, {TYPE_INT},                 TYPE_STR,   false, 0},
+    {"ord_at",         2, {TYPE_STR, TYPE_INT},       TYPE_INT,   false, 0},
+    {"is_alpha",       1, {TYPE_STR},                 TYPE_BOOL,  false, 0},
+    {"is_digit",       1, {TYPE_STR},                 TYPE_BOOL,  false, 0},
+    {"is_ident_start", 1, {TYPE_STR},                 TYPE_BOOL,  false, 0},
+    {"is_ident_char",  1, {TYPE_STR},                 TYPE_BOOL,  false, 0},
     {NULL,         0, {0},                           0,          false, 0}
 };
 
@@ -4754,6 +5071,7 @@ static const StdlibTypeSig io_sigs[] = {
     {"read_line",  1, {TYPE_INT},            TYPE_STR,  false, 0},
     {"read_file_result",  1, {TYPE_STR},           TYPE_RESULT, false, TYPE_STR},
     {"write_file_result", 2, {TYPE_STR, TYPE_STR}, TYPE_RESULT, false, TYPE_BOOL},
+    {"file_readable",     1, {TYPE_STR},           TYPE_BOOL,  false, 0},
     {NULL,         0, {0},                   0,         false, 0}
 };
 
@@ -4813,6 +5131,69 @@ static bool is_known_stdlib_member(const char* module, int module_len,
     return false;
 }
 
+/* Forward declarations for local module loading (defined after check_retrieve). */
+static char* checker_resolve_module(const char* importer_dir,
+                                    const char* module_path, int module_len);
+
+static bool file_readable(const char* path);
+
+static char* checker_module_dir = NULL;
+
+/* Load and import every name of a local `retrieve ... from "mod"` statement.
+ * Shared by check_retrieve (pass 2) and the pass-0 import pre-pass. */
+static void import_local_module(Checker* c, ASTNode* node) {
+    Token path_tok = node->retrieve.path;
+    const char* path = path_tok.start + 1;
+    int path_len = path_tok.length - 2;
+
+    /* Stdlib modules are handled by check_retrieve's signature tables. */
+    if (is_stdlib_module(path, path_len)) return;
+
+    char pathbuf[512];
+    int plen = path_len < (int)sizeof(pathbuf) - 1 ? path_len : (int)sizeof(pathbuf) - 1;
+    memcpy(pathbuf, path, (size_t)plen);
+    pathbuf[plen] = '\0';
+
+    char* local_resolved = checker_resolve_module(checker_module_dir, pathbuf, plen);
+    if (local_resolved == NULL) {
+        type_error(c, node, "could not resolve module \"%.*s\"", path_len, path);
+        return;
+    }
+    /* Mirror the VM's extension fallback: an import path without the
+     * .poodle extension resolves to "<path>.poodle" when the bare path
+     * does not name an existing file. */
+    if (!file_readable(local_resolved)) {
+        size_t rl = strlen(local_resolved);
+        bool has_ext = rl >= 7 && memcmp(local_resolved + rl - 7, ".poodle", 7) == 0;
+        if (!has_ext) {
+            char* with_ext = malloc(rl + 8);
+            if (with_ext != NULL) {
+                memcpy(with_ext, local_resolved, rl);
+                memcpy(with_ext + rl, ".poodle", (size_t)8);
+                free(local_resolved);
+                local_resolved = with_ext;
+            }
+        }
+    }
+    char* err = NULL;
+    Checker* local_mod = load_module_for_check(local_resolved, &err);
+    if (local_mod == NULL) {
+        type_error(c, node, "failed to load module \"%.*s\": %s",
+                   path_len, path, err != NULL ? err : "unknown error");
+        free(local_resolved);
+        return;
+    }
+    for (int i = 0; i < node->retrieve.name_count; i++) {
+        Token name = node->retrieve.names[i];
+        if (!import_module_name(c, local_mod, name)) {
+            type_error(c, node,
+                       "Module \"%.*s\" has no member '%.*s' -- check your spelling.",
+                       path_len, path, name.length, name.start);
+        }
+    }
+    free(local_resolved);
+}
+
 static PepperType check_retrieve(Checker* c, ASTNode* node) {
     /* Extract module path (strip quotes from string token) */
     Token path_tok = node->retrieve.path;
@@ -4830,12 +5211,18 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
         sigs = get_stdlib_type_sigs(path, path_len, &sig_count);
     }
 
+    /* Local modules were already loaded and imported by the pass-0 pre-pass
+     * (import_local_module); nothing further to do here. */
+    if (!is_stdlib) {
+        return TYPE_VOID_VAL;
+    }
+
     /* Register each imported name in the current scope */
     for (int i = 0; i < node->retrieve.name_count; i++) {
         Token name = node->retrieve.names[i];
 
         /* For stdlib modules, validate that the name is a known member */
-        if (is_stdlib && !is_known_stdlib_member(path, path_len, name.start, name.length)) {
+        if (!is_known_stdlib_member(path, path_len, name.start, name.length)) {
             type_error(c, node,
                        "Module \"%.*s\" has no member '%.*s' -- check your spelling.",
                        path_len, path, name.length, name.start);
@@ -4933,7 +5320,492 @@ static PepperType check_retrieve(Checker* c, ASTNode* node) {
     return TYPE_VOID_VAL;
 }
 
-/* ---------- Error-handling expressions ---------- */
+/* ---------- Local module loading (type resolution) ----------
+ *
+ * The runtime loads local modules in a fresh VM and imports the requested
+ * names. The checker mirrors that: the module is parsed and type-checked in
+ * a fresh Checker (with its own arena), and the REQUESTED names -- breeds
+ * (with their methods), functions, enums, and module-level lets -- are cloned
+ * into the importing checker so annotations and calls type-check for real.
+ *
+ * Modules are checked once and cached by resolved path; nested imports
+ * resolve relative to the importing module's directory, mirroring the VM. */
+
+/* Set the directory used to resolve local module imports (dirname of the
+ * file being checked; NULL falls back to resolving paths as-is). */
+void checker_set_module_dir(const char* dir) {
+    free(checker_module_dir);
+    checker_module_dir = (dir != NULL) ? strdup(dir) : NULL;
+}
+
+typedef struct CheckedModule {
+    char* path;              /* resolved path the module was loaded from */
+    char* source;            /* module source (table keys point into it) */
+    Checker* child;          /* checked module (kept alive with its arena) */
+    Arena* arena;
+    struct CheckedModule* next;
+} CheckedModule;
+
+static CheckedModule* checked_modules = NULL;
+
+typedef struct LoadingFrame {
+    char* path;
+    struct LoadingFrame* next;
+} LoadingFrame;
+
+static LoadingFrame* loading_stack = NULL;
+
+/* Whether a file exists (used for the .poodle extension fallback below). */
+static bool file_readable(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return false;
+    fclose(f);
+    return true;
+}
+
+/* Join the importer's DIRECTORY with the module path (mirrors the VM's
+ * resolve_module_path, which joins the importing file's directory). The
+ * importer_dir here is already the directory part. Returns malloc'd string
+ * or NULL. */
+static char* checker_resolve_module(const char* importer_dir,
+                                    const char* module_path, int module_len) {
+    char* mod = malloc((size_t)module_len + 1);
+    if (mod == NULL) return NULL;
+    memcpy(mod, module_path, (size_t)module_len);
+    mod[module_len] = '\0';
+
+    if (importer_dir == NULL || importer_dir[0] == '\0') return mod;
+
+    /* Strip a leading "./" prefix */
+    const char* m = mod;
+    int mlen = module_len;
+    if (module_len >= 2 && mod[0] == '.' && (mod[1] == '/' || mod[1] == '\\')) {
+        m = mod + 2;
+        mlen = module_len - 2;
+    }
+
+    size_t dir_len = strlen(importer_dir);
+    /* Append a separator if the directory does not end with one */
+    bool needs_sep = (importer_dir[dir_len - 1] != '/' &&
+                      importer_dir[dir_len - 1] != '\\');
+    size_t out_len = dir_len + (needs_sep ? 1 : 0) + (size_t)mlen;
+    char* out = malloc(out_len + 1);
+    if (out == NULL) { free(mod); return NULL; }
+    memcpy(out, importer_dir, dir_len);
+    size_t off = dir_len;
+    if (needs_sep) out[off++] = '/';
+    memcpy(out + off, m, (size_t)mlen);
+    out[off + (size_t)mlen] = '\0';
+    free(mod);
+    return out;
+}
+
+/* Directory of a resolved module path (malloc'd), or NULL. */
+static char* checker_dirname(const char* path) {
+    const char* last_sep = NULL;
+    for (const char* p = path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') last_sep = p;
+    }
+    if (last_sep == NULL) return NULL;
+    size_t len = (size_t)(last_sep - path);
+    char* dir = malloc(len + 1);
+    if (dir == NULL) return NULL;
+    memcpy(dir, path, len);
+    dir[len] = '\0';
+    return dir;
+}
+
+static bool path_on_loading_stack(const char* path) {
+    for (LoadingFrame* f = loading_stack; f != NULL; f = f->next) {
+        if (strcmp(f->path, path) == 0) return true;
+    }
+    return false;
+}
+
+static CheckedModule* find_checked_module(const char* path) {
+    for (CheckedModule* m = checked_modules; m != NULL; m = m->next) {
+        if (strcmp(m->path, path) == 0) return m;
+    }
+    return NULL;
+}
+
+/* Parse and type-check a module source into a fresh, live Checker.
+ * The module's own directory becomes the base for nested imports.
+ * Returns NULL (with *err_msg set) on failure; the returned Checker keeps
+ * its arena alive for later imports. */
+static Checker* check_module_source(const char* source, const char* resolved,
+                                    char** err_msg) {
+    char* saved_dir = checker_module_dir != NULL
+        ? strdup(checker_module_dir) : NULL;
+    char* module_dir = checker_dirname(resolved);
+    if (module_dir != NULL) checker_set_module_dir(module_dir);
+    free(module_dir);
+
+    Arena* arena = malloc(sizeof(Arena));
+    if (arena == NULL) {
+        checker_set_module_dir(saved_dir);
+        free(saved_dir);
+        *err_msg = "out of memory";
+        return NULL;
+    }
+    *arena = arena_create(4 * 1024 * 1024);
+    Checker* mc = calloc(1, sizeof(Checker));
+    if (mc == NULL) {
+        arena_destroy(arena);
+        free(arena);
+        checker_set_module_dir(saved_dir);
+        free(saved_dir);
+        *err_msg = "out of memory";
+        return NULL;
+    }
+
+    ParseResult pr = parse(source, arena);
+    if (pr.had_error) {
+        *err_msg = "parse error in module";
+        free(mc);
+        arena_destroy(arena);
+        free(arena);
+        checker_set_module_dir(saved_dir);
+        free(saved_dir);
+        return NULL;
+    }
+
+    mc->program = pr.program;
+    mc->source = source;
+    mc->arena = arena;
+    mc->error_count = 0;
+    mc->had_error = false;
+    mc->current_fn_return = TYPE_VOID_VAL;
+    mc->in_function = false;
+    mc->in_method = false;
+    mc->current_breed = NULL;
+    mc->current_breed_len = 0;
+    mc->in_override = false;
+    mc->loop_depth = 0;
+    mc->repl_mode = false;
+    mc->repl_state = NULL;
+    mc->keep_top_scope = true;
+
+    symtable_init(&mc->symbols);
+    table_init(&mc->functions);
+    table_init(&mc->breeds);
+    table_init(&mc->enums);
+    ARRAY_INIT(mc->errors, TypeErrorInfo);
+
+    /* Seed builtins for module checks (self-hosted modules use them). */
+    register_builtin_new_blank_breed(mc);
+
+    if (pr.program != NULL) {
+        check_node(mc, pr.program, NULL);
+    }
+
+    checker_set_module_dir(saved_dir);
+    free(saved_dir);
+    if (mc->had_error) {
+        for (int e = 0; e < mc->error_count; e++) {
+            fprintf(stderr, "  [nested check] %s (line %d, col %d) in %s\n",
+                    ARRAY_GET(mc->errors, TypeErrorInfo, e).message,
+                    ARRAY_GET(mc->errors, TypeErrorInfo, e).line,
+                    ARRAY_GET(mc->errors, TypeErrorInfo, e).column, resolved);
+        }
+        *err_msg = "type error in module";
+        symtable_free(&mc->symbols);
+        table_free(&mc->functions);
+        table_free(&mc->breeds);
+        table_free(&mc->enums);
+        ARRAY_FREE(mc->errors);
+        free(mc);
+        arena_destroy(arena);
+        free(arena);
+        return NULL;
+    }
+    return mc;
+}
+
+/* Clone an arena string into the destination checker's arena. */
+static char* checker_strdup_arena(Checker* c, const char* s, int len) {
+    char* out = arena_new(c->arena, char, len + 1);
+    memcpy(out, s, (size_t)len);
+    out[len] = '\0';
+    return out;
+}
+
+/* Clone a FunctionSignature (deep) into c's arena. */
+static FunctionSignature* clone_signature_into(Checker* c,
+                                               const FunctionSignature* fsig) {
+    FunctionSignature* csig = arena_new(c->arena, FunctionSignature, 1);
+    *csig = *fsig;
+    csig->name = checker_strdup_arena(c, fsig->name, fsig->name_len);
+    csig->param_types = NULL;
+    if (fsig->param_types != NULL && fsig->param_count > 0) {
+        csig->param_types = arena_new(c->arena, PepperType, fsig->param_count);
+        for (int p = 0; p < fsig->param_count; p++) {
+            csig->param_types[p] = *clone_type(&fsig->param_types[p], c->arena);
+        }
+    }
+    if (fsig->has_default != NULL && fsig->param_count > 0) {
+        csig->has_default = arena_new(c->arena, bool, fsig->param_count);
+        memcpy(csig->has_default, fsig->has_default,
+               (size_t)fsig->param_count * sizeof(bool));
+    }
+    if (fsig->return_type.kind != TYPE_VOID && fsig->return_type.kind != 0) {
+        csig->return_type = *clone_type(&fsig->return_type, c->arena);
+    }
+    return csig;
+}
+
+/* Import any breeds/enums a cloned signature's types reference (e.g. a
+ * function returning [Token] pulls the Token breed in transitively). */
+static void import_signature_type_refs(Checker* c, Checker* mod,
+                                       const PepperType* t);
+
+/* Import a breed (with its methods) from a module into c if not present.
+ * Returns true when found (already present, or freshly cloned). */
+static bool import_breed_into(Checker* c, Checker* mod, const char* name, int len) {
+    if (table_get(&c->breeds, name, len) != NULL) return true;
+    BreedInfo* bi = (BreedInfo*)table_get(&mod->breeds, name, len);
+    if (bi == NULL) return false;
+
+    BreedInfo* copy = arena_new(c->arena, BreedInfo, 1);
+    copy->name = checker_strdup_arena(c, bi->name, bi->name_len);
+    copy->name_len = bi->name_len;
+    copy->field_types = NULL;
+    copy->field_names = NULL;
+    copy->field_name_lens = NULL;
+    copy->field_count = bi->field_count;
+    copy->own_field_count = bi->own_field_count;
+    copy->parent = NULL;
+    if (bi->field_count > 0) {
+        copy->field_types = arena_new(c->arena, PepperType, bi->field_count);
+        copy->field_names = arena_new(c->arena, const char*, bi->field_count);
+        copy->field_name_lens = arena_new(c->arena, int, bi->field_count);
+        for (int f = 0; f < bi->field_count; f++) {
+            copy->field_types[f] = *clone_type(&bi->field_types[f], c->arena);
+            copy->field_names[f] = checker_strdup_arena(c, bi->field_names[f],
+                                                        bi->field_name_lens[f]);
+            copy->field_name_lens[f] = bi->field_name_lens[f];
+        }
+    }
+    table_set(&c->breeds, copy->name, copy->name_len, copy);
+
+    /* Method signatures "BreedName.methodName" */
+    int prefix_len = bi->name_len + 1;
+    char* prefix = malloc((size_t)prefix_len + 1);
+    memcpy(prefix, bi->name, (size_t)bi->name_len);
+    prefix[bi->name_len] = '.';
+    prefix[prefix_len] = '\0';
+    for (int i = 0; i < mod->functions.capacity; i++) {
+        Entry* e = &mod->functions.entries[i];
+        if (!e->is_occupied || e->is_tombstone || e->value == NULL) continue;
+        int klen = e->key_length;
+        if (klen <= prefix_len) continue;
+        if (memcmp(e->key, prefix, (size_t)prefix_len) != 0) continue;
+        FunctionSignature* fsig = (FunctionSignature*)e->value;
+        FunctionSignature* csig = clone_signature_into(c, fsig);
+        if (fsig->param_types != NULL && fsig->param_count > 0) {
+            for (int p = 0; p < fsig->param_count; p++) {
+                import_signature_type_refs(c, mod, &fsig->param_types[p]);
+            }
+        }
+        if (fsig->return_type.kind != TYPE_VOID && fsig->return_type.kind != 0) {
+            import_signature_type_refs(c, mod, &fsig->return_type);
+        }
+        table_set(&c->functions, csig->name, csig->name_len, csig);
+    }
+    free(prefix);
+    return true;
+}
+
+/* Import any breeds/enums a cloned signature's types reference (e.g. a
+ * function returning [Token] pulls the Token breed in transitively). */
+static void import_signature_type_refs(Checker* c, Checker* mod,
+                                       const PepperType* t) {
+    if (t == NULL) return;
+    switch (t->kind) {
+        case TYPE_BREED:
+            import_breed_into(c, mod, t->breed.name, t->breed.name_len);
+            break;
+        case TYPE_ENUM:
+            if (table_get(&c->enums, t->enum_type.name, t->enum_type.name_len) == NULL) {
+                EnumInfo* ei = (EnumInfo*)table_get(&mod->enums,
+                                                    t->enum_type.name,
+                                                    t->enum_type.name_len);
+                if (ei != NULL) {
+                    EnumInfo* copy = arena_new(c->arena, EnumInfo, 1);
+                    copy->name = checker_strdup_arena(c, ei->name, ei->name_len);
+                    copy->name_len = ei->name_len;
+                    copy->member_count = ei->member_count;
+                    if (ei->member_count > 0) {
+                        copy->member_names = arena_new(c->arena, const char*, ei->member_count);
+                        copy->member_name_lens = arena_new(c->arena, int, ei->member_count);
+                        copy->member_values = arena_new(c->arena, int, ei->member_count);
+                        for (int i = 0; i < ei->member_count; i++) {
+                            copy->member_names[i] = checker_strdup_arena(c, ei->member_names[i],
+                                                                         ei->member_name_lens[i]);
+                            copy->member_name_lens[i] = ei->member_name_lens[i];
+                            copy->member_values[i] = ei->member_values[i];
+                        }
+                    }
+                    table_set(&c->enums, copy->name, copy->name_len, copy);
+                }
+            }
+            break;
+        case TYPE_ARRAY:
+            import_signature_type_refs(c, mod, t->array.element_type);
+            break;
+        case TYPE_DICT:
+            import_signature_type_refs(c, mod, t->dict.key_type);
+            import_signature_type_refs(c, mod, t->dict.value_type);
+            break;
+        case TYPE_SET:
+            import_signature_type_refs(c, mod, t->set.element_type);
+            break;
+        case TYPE_TUPLE:
+            for (int i = 0; i < t->tuple.count; i++) {
+                import_signature_type_refs(c, mod, &t->tuple.element_types[i]);
+            }
+            break;
+        case TYPE_RESULT:
+            import_signature_type_refs(c, mod, t->result.ok_type);
+            break;
+        case TYPE_MAYBE:
+            import_signature_type_refs(c, mod, t->maybe.element_type);
+            break;
+        case TYPE_FUNCTION:
+            for (int i = 0; i < t->function.param_count; i++) {
+                import_signature_type_refs(c, mod, &t->function.param_types[i]);
+            }
+            import_signature_type_refs(c, mod, t->function.return_type);
+            break;
+        default:
+            break;
+    }
+}
+
+/* Import one requested name from a checked module into the importing
+ * checker. Returns false if the module has no such member. */
+static bool import_module_name(Checker* c, Checker* mod, Token name) {
+/* Breed */
+    if (import_breed_into(c, mod, name.start, name.length)) {
+        return true;
+    }
+
+    /* Enum */
+    EnumInfo* ei = (EnumInfo*)table_get(&mod->enums, name.start, name.length);
+    if (ei != NULL) {
+        EnumInfo* copy = arena_new(c->arena, EnumInfo, 1);
+        copy->name = checker_strdup_arena(c, ei->name, ei->name_len);
+        copy->name_len = ei->name_len;
+        copy->member_count = ei->member_count;
+        if (ei->member_count > 0) {
+            copy->member_names = arena_new(c->arena, const char*, ei->member_count);
+            copy->member_name_lens = arena_new(c->arena, int, ei->member_count);
+            copy->member_values = arena_new(c->arena, int, ei->member_count);
+            for (int i = 0; i < ei->member_count; i++) {
+                copy->member_names[i] = checker_strdup_arena(c, ei->member_names[i],
+                                                             ei->member_name_lens[i]);
+                copy->member_name_lens[i] = ei->member_name_lens[i];
+                copy->member_values[i] = ei->member_values[i];
+            }
+        }
+        table_set(&c->enums, copy->name, copy->name_len, copy);
+
+        /* Like locally defined enums, the name is a namespace (resolved via
+         * c->enums), not a value -- no symbol is defined. */
+        return true;
+    }
+
+    /* Function (a plain key, not a "Breed.method" key) */
+    FunctionSignature* fsig = (FunctionSignature*)table_get(&mod->functions,
+                                                            name.start, name.length);
+    if (fsig != NULL) {
+        FunctionSignature* csig = clone_signature_into(c, fsig);
+        if (fsig->param_types != NULL && fsig->param_count > 0) {
+            for (int p = 0; p < fsig->param_count; p++) {
+                import_signature_type_refs(c, mod, &fsig->param_types[p]);
+            }
+        }
+        if (fsig->return_type.kind != TYPE_VOID && fsig->return_type.kind != 0) {
+            import_signature_type_refs(c, mod, &fsig->return_type);
+        }
+        table_set(&c->functions, csig->name, csig->name_len, csig);
+
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
+        PepperType fn_type;
+        fn_type.kind = TYPE_FUNCTION;
+        fn_type.function.param_types = csig->param_types;
+        fn_type.function.param_count = csig->param_count;
+        fn_type.function.return_type = (csig->return_type.kind != TYPE_VOID &&
+                                        csig->return_type.kind != 0)
+            ? clone_type(&csig->return_type, c->arena) : NULL;
+        sym->type = fn_type;
+        sym->is_mutable = false;
+        sym->decl_line = name.line;
+        sym->decl_column = name.column;
+        symtable_define(&c->symbols, name.start, name.length, sym);
+        return true;
+    }
+
+    /* Module-level variable (let/mut) */
+    Symbol* msym = symtable_lookup(&mod->symbols, name.start, name.length);
+    if (msym != NULL) {
+        Symbol* sym = arena_new(c->arena, Symbol, 1);
+        sym->type = *clone_type(&msym->type, c->arena);
+        sym->is_mutable = msym->is_mutable;
+        sym->decl_line = name.line;
+        sym->decl_column = name.column;
+        symtable_define(&c->symbols, name.start, name.length, sym);
+        return true;
+    }
+
+    return false;
+}
+
+/* Ensure a local module is loaded (checked once, cached). Returns the
+ * checked module's checker or NULL (with *err_msg set on failure). */
+static Checker* load_module_for_check(const char* resolved, char** err_msg) {
+    CheckedModule* cached = find_checked_module(resolved);
+    if (cached != NULL) return cached->child;
+
+    if (path_on_loading_stack(resolved)) {
+        *err_msg = "circular module import";
+        return NULL;
+    }
+
+    char* source = read_file(resolved);
+    if (source == NULL) {
+        *err_msg = "module file not found";
+        return NULL;
+    }
+
+    LoadingFrame frame;
+    frame.path = (char*)resolved;
+    frame.next = loading_stack;
+    loading_stack = &frame;
+
+char* err = NULL;
+    Checker* child = check_module_source(source, resolved, &err);
+    if (child == NULL) {
+        *err_msg = (err != NULL) ? err : "module check failed";
+        loading_stack = frame.next;
+        free(source);
+        return NULL;
+    }
+
+loading_stack = frame.next;
+
+    CheckedModule* entry = malloc(sizeof(CheckedModule));
+    if (entry == NULL) { *err_msg = "out of memory"; return NULL; }
+    entry->path = strdup(resolved);
+    entry->source = source;   /* keys point into this buffer; keep alive */
+    entry->child = child;
+    entry->arena = child->arena;
+    entry->next = checked_modules;
+    checked_modules = entry;
+
+    return child;
+}
+
 
 /* ok(v) / err(msg) / something(v) / nothing. The success/element type T is
  * taken from the surrounding hint (`expected`) when available, otherwise
@@ -5053,7 +5925,49 @@ static PepperType check_ternary(Checker* c, ASTNode* node, const PepperType* exp
 
 /* ---------- Main dispatch ---------- */
 
-static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
+/* ---------- Type trace (--dump-types support) ----------
+ * When enabled, every check_node() call records the visited node pointer and
+ * its computed type. The dumper walks the AST in preorder and looks each node
+ * up here, so both the C and self-hosted dumpers share one traversal. */
+typedef struct TypeTraceEntry {
+    const ASTNode* node;
+    PepperType type;
+} TypeTraceEntry;
+
+static DynArray g_type_trace;
+static bool g_type_trace_on = false;
+
+void checker_type_trace_enable(bool on) {
+    g_type_trace_on = on;
+    if (on) {
+        ARRAY_INIT(g_type_trace, TypeTraceEntry);
+    }
+}
+
+void checker_type_trace_clear(void) {
+    if (g_type_trace_on && g_type_trace.count > 0) {
+        ARRAY_FREE(g_type_trace);
+        ARRAY_INIT(g_type_trace, TypeTraceEntry);
+    }
+}
+
+bool checker_type_trace_find(const ASTNode* node, PepperType* out) {
+    if (!g_type_trace_on) return false;
+    /* Last write wins: a node checked twice keeps its final type. */
+    for (int i = g_type_trace.count - 1; i >= 0; i--) {
+        TypeTraceEntry* e = &ARRAY_GET(g_type_trace, TypeTraceEntry, i);
+        if (e->node == node) {
+            *out = e->type;
+            return true;
+        }
+    }
+    return false;
+}
+
+static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected);
+
+/* The original dispatch, renamed so the wrapper below can record every visit. */
+static PepperType check_node_dispatch(Checker* c, ASTNode* node, const PepperType* expected) {
     if (node == NULL) return TYPE_ERROR_VAL;
 
     switch (node->type) {
@@ -5194,6 +6108,19 @@ static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expect
     }
 }
 
+/* Wrapper: records every visited node and its computed type when the type
+ * trace is enabled (--dump-types). */
+static PepperType check_node(Checker* c, ASTNode* node, const PepperType* expected) {
+    PepperType t = check_node_dispatch(c, node, expected);
+    if (g_type_trace_on && node != NULL) {
+        TypeTraceEntry entry;
+        entry.node = node;
+        entry.type = t;
+        ARRAY_PUSH(g_type_trace, TypeTraceEntry, entry);
+    }
+    return t;
+}
+
 /* ---------- Public API: check() ---------- */
 
 CheckResult check(ASTNode* program, const char* source, Arena* arena) {
@@ -5220,6 +6147,10 @@ CheckResult check(ASTNode* program, const char* source, Arena* arena) {
     table_init(&c.breeds);
     table_init(&c.enums);
     ARRAY_INIT(c.errors, TypeErrorInfo);
+
+    /* Module checks (import_local_module) go through this API, so builtins
+     * must be seeded here too, not only in the top-level check_program. */
+    register_builtin_new_blank_breed(&c);
 
     if (program != NULL) {
         check_node(&c, program, NULL);
@@ -5525,6 +6456,63 @@ void checker_state_preregister_natives(CheckerState* cs) {
         sym->is_mutable = false;
         char* skey = checker_strdup("input");
         table_set(&cs->symbols, skey, 5, sym);
+    }
+
+    /* Register new_blank_breed: fn(any breed class) -> instance of that breed.
+ * The return type is inferred at call sites (the argument's type). */
+    {
+        PersistentFnSig* psig = malloc(sizeof(PersistentFnSig));
+        psig->name = checker_strdup("new_blank_breed");
+        psig->name_len = 15;
+        psig->param_types = NULL;
+        psig->param_count = 1;
+        psig->required_param_count = 1;
+        psig->has_default = NULL;
+        psig->return_type = TYPE_VOID_VAL;
+        psig->accepts_any = true;
+        psig->numeric_args = false;
+        psig->is_static = false;
+        char* key = checker_strdup("new_blank_breed");
+        table_set(&cs->functions, key, 15, psig);
+
+        PersistentSymbol* sym = malloc(sizeof(PersistentSymbol));
+        sym->type.kind = TYPE_FUNCTION;
+        sym->type.function.param_types = NULL;
+        sym->type.function.param_count = 1;
+        sym->type.function.return_type = NULL;
+        sym->is_mutable = false;
+        char* skey = checker_strdup("new_blank_breed");
+        table_set(&cs->symbols, skey, 15, sym);
+    }
+
+    /* Register assert: fn(bool) -> void */
+    {
+        PersistentFnSig* psig = malloc(sizeof(PersistentFnSig));
+        psig->name = checker_strdup("assert");
+        psig->name_len = 6;
+        psig->param_types = malloc(sizeof(PepperType));
+        psig->param_types[0] = TYPE_BOOL_VAL;
+        psig->param_count = 1;
+        psig->required_param_count = 1;
+        psig->has_default = NULL;
+        psig->return_type = TYPE_VOID_VAL;
+        psig->accepts_any = false;
+        psig->numeric_args = false;
+        psig->is_static = false;
+        char* key = checker_strdup("assert");
+        table_set(&cs->functions, key, 6, psig);
+
+        PersistentSymbol* sym = malloc(sizeof(PersistentSymbol));
+        sym->type.kind = TYPE_FUNCTION;
+        sym->type.function.param_types = malloc(sizeof(PepperType));
+        sym->type.function.param_types[0] = TYPE_BOOL_VAL;
+        sym->type.function.param_count = 1;
+        PepperType* aret = malloc(sizeof(PepperType));
+        *aret = TYPE_VOID_VAL;
+        sym->type.function.return_type = aret;
+        sym->is_mutable = false;
+        char* skey = checker_strdup("assert");
+        table_set(&cs->symbols, skey, 6, sym);
     }
 }
 
@@ -5940,3 +6928,12 @@ int format_type_error(const TypeErrorInfo* error, const char* source,
 
     return format_diagnostic(&diag, source, NULL, buf, buf_size);
 }
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,51 @@
+# Little-endian integer/float <-> bytes helpers for the serializer and VM
+# (roadmap G3, Phase 3/4). Encoders write LE; decoders are thin wrappers over
+# the bytes accessors, kept for symmetry with the encoders.
+#
+# Assumptions (documented, NOT validated — these are low-level hot paths):
+#   - u16: 0..65535, u32: 0..4294967295, u64: 0..2^64-1, i64: -2^63..2^63-1
+#   - u64 values above 2^63-1 are not representable (int is i64); callers
+#     must keep u64 payloads within i64 range until the VM is self-hosted.
+#   - f64: any finite double; bit-exact round-trip.
+#   - Callers pass in-range values; the underlying set_* accessors raise on
+#     out-of-range input (e.g. set() rejects negative and >255).
+
+fn u16_to_bytes(v: int): bytes:
+    let b: bytes = bytes(2)
+    b.set_u16(0, v)
+    fetch b
+
+fn u32_to_bytes(v: int): bytes:
+    let b: bytes = bytes(4)
+    b.set_u32(0, v)
+    fetch b
+
+fn u64_to_bytes(v: int): bytes:
+    let b: bytes = bytes(8)
+    b.set_u64(0, v)
+    fetch b
+
+fn i64_to_bytes(v: int): bytes:
+    let b: bytes = bytes(8)
+    b.set_i64(0, v)
+    fetch b
+
+fn f64_to_bytes(d: float): bytes:
+    let b: bytes = bytes(8)
+    b.set_f64(0, d)
+    fetch b
+
+fn bytes_to_u16(b: bytes, i: int): int:
+    fetch b.get_u16(i)
+
+fn bytes_to_u32(b: bytes, i: int): int:
+    fetch b.get_u32(i)
+
+fn bytes_to_u64(b: bytes, i: int): int:
+    fetch b.get_u64(i)
+
+fn bytes_to_i64(b: bytes, i: int): int:
+    fetch b.get_i64(i)
+
+fn bytes_to_f64(b: bytes, i: int): float:
+    fetch b.get_f64(i)

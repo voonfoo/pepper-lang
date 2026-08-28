@@ -1,0 +1,676 @@
+# Runtime value model for the self-hosted VM. Tagged Val breed plus an exact
+# port of C's ValueTable (open addressing + tombstones + 0.75 load) so dict/
+# set iteration order matches stage-0 byte-for-byte. Hashes reproduce C's
+# uint64 arithmetic via 32-bit limb pairs (Pepper traps on int overflow).
+
+retrieve ord_at, chr from "str"
+retrieve PFunction from "./../codegen/codegen.poodle"
+retrieve floor, ceil from "math"
+
+# ---- tags ----
+let T_NIL: int = 0
+let T_BOOL: int = 1
+let T_INT: int = 2
+let T_FLOAT: int = 3
+let T_STR: int = 4
+let T_ARRAY: int = 5
+let T_DICT: int = 6
+let T_SET: int = 7
+let T_TUPLE: int = 8
+let T_HBYTES: int = 9
+let T_HMATRIX: int = 10
+let T_KLASS: int = 11
+let T_INSTANCE: int = 12
+let T_CLOSURE: int = 13
+let T_RESULT: int = 14     # i: 0=ok 1=err; arr[0]=payload
+let T_MAYBE: int = 15      # i: 0=something 1=nothing; arr[0]=payload
+let T_NATIVE: int = 16     # i: native id
+
+mut g_obj_uid: int = 0
+
+fn next_uid(): int:
+    g_obj_uid = g_obj_uid + 1
+    fetch g_obj_uid
+
+# ---- u64 arithmetic as (hi32, lo32) non-negative limb pair ----
+# Pepper ints are i64 and trap on overflow, so C's uint64 hashing is
+# emulated with 16-bit-limb schoolbook multiplication.
+
+mut U_HI: int = 0
+mut U_LO: int = 0
+
+fn u_from(v: int):
+    sniff v < 0:
+        U_HI = (v >> 32) & 0xFFFFFFFF
+        U_LO = v & 0xFFFFFFFF
+        fetch
+    U_HI = v >> 32
+    U_LO = v & 0xFFFFFFFF
+
+fn u_set(h: int, l: int):
+    U_HI = h & 0xFFFFFFFF
+    U_LO = l & 0xFFFFFFFF
+
+fn u_xor(h2: int, l2: int):
+    U_HI = U_HI ^ h2
+    U_LO = U_LO ^ l2
+
+fn u_shr_logical(n: int):
+    sniff n <= 0:
+        fetch
+    sniff n >= 64:
+        u_set(0, 0)
+        fetch
+    sniff n == 32:
+        u_set(0, U_HI)
+        fetch
+    sniff n > 32:
+        u_set(0, U_HI >> (n - 32))
+        fetch
+    let new_lo: int = ((U_LO >> n) | (U_HI << (32 - n))) & 0xFFFFFFFF
+    U_LO = new_lo
+    U_HI = U_HI >> n
+
+fn u_mul(h2: int, l2: int):
+    let a0: int = U_LO & 0xFFFF
+    let a1: int = (U_LO >> 16) & 0xFFFF
+    let a2: int = U_HI & 0xFFFF
+    let a3: int = (U_HI >> 16) & 0xFFFF
+    let b0: int = l2 & 0xFFFF
+    let b1: int = (l2 >> 16) & 0xFFFF
+    let b2: int = h2 & 0xFFFF
+    let b3: int = (h2 >> 16) & 0xFFFF
+    let p: [int] = [0, 0, 0, 0, 0]
+    let av: [int] = [a0, a1, a2, a3]
+    let bv: [int] = [b0, b1, b2, b3]
+    loop x in 0..4:
+        loop y in 0..4:
+            sniff x + y <= 3:
+                let prod: int = av[x] * bv[y]
+                p[x + y] = p[x + y] + (prod & 0xFFFF)
+                p[x + y + 1] = p[x + y + 1] + (prod >> 16)
+            esniff x + y == 4:
+                # Bits above 2^64 are discarded (mod 2^64).
+                let prod4: int = av[x] * bv[y]
+                p[4] = p[4] + (prod4 & 0xFFFF)
+    loop k in 0..4:
+        sniff p[k] > 0xFFFF and k < 4:
+            let carry: int = p[k] >> 16
+            p[k] = p[k] & 0xFFFF
+            p[k + 1] = p[k + 1] + carry
+    u_set((p[3] << 16) | p[2], (p[1] << 16) | p[0])
+
+fn u_hash_int64(v: int): int:
+    # splitmix64 finalizer over the u64 bit pattern; returns low uint32.
+    u_from(v)
+    u_shr_logical(30)
+    u_mul(48984, 1197744137)
+    u_xor(U_HI, U_LO)
+    u_shr_logical(27)
+    u_mul(38096, 1230933339)
+    u_xor(U_HI, U_LO)
+    u_shr_logical(31)
+    fetch U_LO
+
+fn u_fnv1a_bytes(data: [int], start: int, length: int): int:
+    u_set(0, 2166136261)
+    loop i in start..start + length:
+        u_xor(0, data[i] & 255)
+        u_mul(0, 16777619)
+    fetch U_LO
+
+fn u_fnv1a_str(s: str): int:
+    mut data: [int] = []
+    loop i in 0..s.length():
+        data.push(ord_at(s, i))
+    fetch u_fnv1a_bytes(data, 0, data.length())
+
+# ---- heap object models ----
+
+breed Clo:
+    fno: PFunction
+    upval_ids: [int]       # indices into g_upvals
+    uid: int
+
+breed Klass:
+    name: str
+    field_names: [str]
+    methods: dict[str, Clo]
+    super_klass: Klass
+    uid: int
+
+breed Inst:
+    klass: Klass
+    fields_uid: int        # index into g_tables
+    uid: int
+
+breed Val:
+    tag: int
+    b: bool
+    i: int
+    f: float
+    s: str
+    arr: [Val]
+    hbytes: bytes
+    hmat: matrix
+    klass: Klass
+    inst: Inst
+    clo: Clo
+    uid: int               # identity / registry key for heap objects
+
+    trick hash(): int:
+        sniff paw.tag == T_BOOL:
+            sniff paw.b:
+                fetch 1
+            fetch 0
+        sniff paw.tag == T_INT:
+            fetch u_hash_int64(paw.i)
+        sniff paw.tag == T_FLOAT:
+            let rawf: bytes = bytes(8)
+            rawf.set_f64(0, paw.f)
+            mut bits_i: int = rawf.get_u64(0)
+            # Normalize -0.0 to +0.0.
+            sniff bits_i == 0 - 9223372036854775807 - 1:
+                bits_i = 0
+            let exp_part: int = (bits_i >> 52) & 2047
+            let mant: int = bits_i & 0xFFFFFFFFFFFFF
+            sniff exp_part == 2047 and mant != 0:
+                bits_i = 9221120237041090560
+            mut fd: [int] = []
+            loop k in 0..8:
+                fd.push((bits_i >> (k * 8)) & 255)
+            fetch u_fnv1a_bytes(fd, 0, 8)
+        sniff paw.tag == T_STR:
+            fetch u_fnv1a_str(paw.s)
+        sniff paw.tag == T_TUPLE:
+            u_set(0, 2166136261)
+            loop i2 in 0..paw.arr.length():
+                u_xor(0, paw.arr[i2].hash())
+                u_mul(0, 16777619)
+            fetch U_LO
+        sniff paw.tag == T_HBYTES:
+            mut bd: [int] = []
+            loop k2 in 0..paw.hbytes.length():
+                bd.push(paw.hbytes.get(k2))
+            fetch u_fnv1a_bytes(bd, 0, bd.length())
+        fetch 0
+
+    trick eq(other: Val): bool:
+        sniff paw.tag != other.tag:
+            fetch false
+        sniff paw.tag == T_BOOL:
+            fetch paw.b == other.b
+        sniff paw.tag == T_INT:
+            fetch paw.i == other.i
+        sniff paw.tag == T_FLOAT:
+            fetch paw.f == other.f
+        sniff paw.tag == T_STR:
+            fetch paw.s == other.s
+        sniff paw.uid == other.uid:
+            fetch true
+        sniff paw.tag == T_TUPLE:
+            sniff paw.arr.length() != other.arr.length():
+                fetch false
+            loop i3 in 0..paw.arr.length():
+                sniff not paw.arr[i3].eq(other.arr[i3]):
+                    fetch false
+            fetch true
+        sniff paw.tag == T_HMATRIX:
+            fetch paw.hmat == other.hmat
+        sniff paw.tag == T_HBYTES:
+            fetch paw.hbytes == other.hbytes
+        sniff paw.tag == T_RESULT or paw.tag == T_MAYBE:
+            sniff paw.i != other.i:
+                fetch false
+            fetch paw.arr[0].eq(other.arr[0])
+        # Dicts/sets: identity only (structural container equality unused by
+        # the corpus; stage-0 compares contents, tracked as a known gap).
+        fetch false
+
+    trick copy_into(out: Val):
+        out.tag = paw.tag
+        out.b = paw.b
+        out.i = paw.i
+        out.f = paw.f
+        out.s = paw.s
+        out.arr = paw.arr
+        out.hbytes = paw.hbytes
+        out.hmat = paw.hmat
+        out.klass = paw.klass
+        out.inst = paw.inst
+        out.clo = paw.clo
+        out.uid = paw.uid
+
+fn val_blank(tag: int): Val:
+    let v: Val = new_blank_breed(Val)
+    v.tag = tag
+    v.b = false
+    v.i = 0
+    v.f = 0.0
+    let es: str = ""
+    v.s = es
+    let ea: [Val] = []
+    v.arr = ea
+    let eb: bytes = bytes(0)
+    v.hbytes = eb
+    let em: matrix = Matrix(1, 1)
+    v.hmat = em
+    let ek: Klass = new_blank_breed(Klass)
+    v.klass = ek
+    let ei: Inst = new_blank_breed(Inst)
+    v.inst = ei
+    let ec: Clo = new_blank_breed(Clo)
+    v.clo = ec
+    v.uid = 0
+    fetch v
+
+fn v_nil(): Val:
+    fetch val_blank(T_NIL)
+
+fn v_bool(x: bool): Val:
+    let v: Val = val_blank(T_BOOL)
+    v.b = x
+    fetch v
+
+fn v_int(n: int): Val:
+    let v: Val = val_blank(T_INT)
+    v.i = n
+    fetch v
+
+fn v_float(x: float): Val:
+    let v: Val = val_blank(T_FLOAT)
+    v.f = x
+    fetch v
+
+fn v_str(s: str): Val:
+    let v: Val = val_blank(T_STR)
+    v.s = s
+    fetch v
+
+fn v_heap(tag: int): Val:
+    let v: Val = val_blank(tag)
+    v.uid = next_uid()
+    fetch v
+
+fn v_array(items: [Val]): Val:
+    let v: Val = v_heap(T_ARRAY)
+    v.arr = items
+    fetch v
+
+fn v_tuple(items: [Val]): Val:
+    let v: Val = v_heap(T_TUPLE)
+    v.arr = items
+    fetch v
+
+fn v_hbytes(hb: bytes): Val:
+    let v: Val = v_heap(T_HBYTES)
+    v.hbytes = hb
+    fetch v
+
+fn v_hmatrix(hm: matrix): Val:
+    let v: Val = v_heap(T_HMATRIX)
+    v.hmat = hm
+    fetch v
+
+fn v_result(flag: int, payload: Val): Val:
+    let v: Val = v_heap(T_RESULT)
+    v.i = flag
+    v.arr = [payload]
+    fetch v
+
+fn v_maybe(flag: int, payload: Val): Val:
+    let v: Val = v_heap(T_MAYBE)
+    v.i = flag
+    v.arr = [payload]
+    fetch v
+
+fn v_closure(cl: Clo): Val:
+    let v: Val = v_heap(T_CLOSURE)
+    v.clo = cl
+    fetch v
+
+fn variant_payload(v: Val): Val:
+    fetch v.arr[0]
+
+breed Upval:
+    open: bool
+    slot: int              # global stack index while open
+    v: Val                 # closed storage
+
+mut g_upvals: dict[int, Upval] = {}
+
+fn upval_new(): int:
+    let uid: int = next_uid()
+    let u: Upval = new_blank_breed(Upval)
+    u.open = true
+    u.slot = 0 - 1
+    let nv: Val = v_nil()
+    u.v = nv
+    g_upvals[uid] = u
+    fetch uid
+
+fn upval_of(uid: int): Upval:
+    fetch g_upvals[uid]
+
+breed VTEntry:
+    key: Val
+    val: Val
+    occupied: bool
+    tomb: bool
+
+fn vt_entry(): VTEntry:
+    let e: VTEntry = new_blank_breed(VTEntry)
+    e.key = v_nil()
+    e.val = v_nil()
+    e.occupied = false
+    e.tomb = false
+    fetch e
+
+mut g_tables: dict[int, VTable] = {}
+
+breed VTable:
+    entries: [VTEntry]
+    count: int
+    tombstones: int
+    capacity: int
+    uid: int
+
+    trick count(): int:
+        fetch paw.count
+
+    trick find_slot(key: Val): int:
+        let hash: int = key.hash()
+        mut index: int = hash & (paw.capacity - 1)
+        mut tomb_at: int = 0 - 1
+        loop while true:
+            let e: VTEntry = paw.entries[index]
+            sniff not e.occupied and not e.tomb:
+                sniff tomb_at >= 0:
+                    fetch tomb_at
+                fetch index
+            sniff e.tomb:
+                sniff tomb_at < 0:
+                    tomb_at = index
+            esniff e.key.eq(key):
+                fetch index
+            index = (index + 1) & (paw.capacity - 1)
+                # unreachable: the table always has an empty slot (load < 1)
+        fetch 0 - 1
+
+    trick grow(new_capacity: int):
+        let old_entries: [VTEntry] = paw.entries
+        let fresh: [VTEntry] = []
+        loop i in 0..new_capacity:
+            fresh.push(vt_entry())
+        paw.entries = fresh
+        paw.capacity = new_capacity
+        mut live: int = 0
+        loop j in 0..old_entries.length():
+            let src: VTEntry = old_entries[j]
+            sniff not src.occupied:
+                stay
+            let idx: int = paw.find_slot(src.key)
+            let dest: VTEntry = paw.entries[idx]
+            dest.key = src.key
+            dest.val = src.val
+            dest.occupied = true
+            dest.tomb = false
+            live = live + 1
+        paw.count = live
+        paw.tombstones = 0
+
+    trick put(key: Val, value: Val):
+        sniff paw.count + paw.tombstones + 1 > (paw.capacity * 3) / 4:
+            mut nc: int = paw.capacity * 2
+            sniff nc < 8:
+                nc = 8
+            paw.grow(nc)
+        let idx: int = paw.find_slot(key)
+        let e: VTEntry = paw.entries[idx]
+        sniff not e.occupied:
+            paw.count = paw.count + 1
+            sniff e.tomb:
+                paw.tombstones = paw.tombstones - 1
+        e.key = key
+        e.val = value
+        e.occupied = true
+        e.tomb = false
+
+    trick has(key: Val): bool:
+        sniff paw.count == 0:
+            fetch false
+        let idx: int = paw.find_slot(key)
+        fetch paw.entries[idx].occupied
+
+    trick get(key: Val, out: Val): bool:
+        sniff paw.count == 0:
+            fetch false
+        let idx: int = paw.find_slot(key)
+        sniff not paw.entries[idx].occupied:
+            fetch false
+        paw.entries[idx].val.copy_into(out)
+        fetch true
+
+    trick delete_key(key: Val): bool:
+        sniff paw.count == 0:
+            fetch false
+        let idx: int = paw.find_slot(key)
+        sniff not paw.entries[idx].occupied:
+            fetch false
+        paw.entries[idx].occupied = false
+        paw.entries[idx].tomb = true
+        paw.count = paw.count - 1
+        paw.tombstones = paw.tombstones + 1
+        fetch true
+
+fn table_new(): VTable:
+    let uid: int = next_uid()
+    let t: VTable = new_blank_breed(VTable)
+    let es: [VTEntry] = []
+    t.entries = es
+    t.count = 0
+    t.tombstones = 0
+    t.capacity = 0
+    t.uid = uid
+    g_tables[uid] = t
+    fetch t
+
+fn tbl_of(v: Val): VTable:
+    fetch g_tables[v.uid]
+
+fn inst_fields(it: Inst): VTable:
+    fetch g_tables[it.fields_uid]
+
+fn v_dict(t: VTable): Val:
+    let v: Val = val_blank(T_DICT)
+    v.uid = t.uid
+    fetch v
+
+fn v_set(t: VTable): Val:
+    let v: Val = val_blank(T_SET)
+    v.uid = t.uid
+    fetch v
+
+fn v_klass(k: Klass): Val:
+    let v: Val = v_heap(T_KLASS)
+    v.klass = k
+    fetch v
+
+fn v_instance(it: Inst): Val:
+    let v: Val = v_heap(T_INSTANCE)
+    v.inst = it
+    fetch v
+
+
+fn val_eq(a: Val, b: Val): bool:
+    fetch a.eq(b)
+
+fn val_hash(v: Val): int:
+    fetch v.hash()
+
+# ---- formatting (port of value_to_string) ----
+
+fn nstr_v(n: int): str:
+    fetch f"{n}"
+
+fn fmt_float(x: float): str:
+    fetch f"{x}"
+
+fn fmt_matrix_cell(x: float): str:
+    sniff floor(x) == ceil(x) and x >= -1e15 and x <= 1e15:
+        fetch nstr_v(floor(x))
+    fetch fmt_float(x)
+
+breed SB:
+    chunks: [str]
+
+    static trick init(): SB:
+        let s: SB = new_blank_breed(SB)
+        let cs: [str] = []
+        s.chunks = cs
+        fetch s
+
+    trick push(part: str):
+        paw.chunks.push(part)
+
+    trick to_str(): str:
+        mut out: str = ""
+        loop i in 0..paw.chunks.length():
+            out = out + paw.chunks[i]
+        fetch out
+
+fn new_klass(name: str): Klass:
+    let k: Klass = new_blank_breed(Klass)
+    k.name = name
+    let fns: [str] = []
+    k.field_names = fns
+    let ms: dict[str, Clo] = {}
+    k.methods = ms
+    let sk: Klass = new_blank_breed(Klass)
+    k.super_klass = sk
+    k.uid = next_uid()
+    fetch k
+
+fn new_inst(klass: Klass): Inst:
+    let it: Inst = new_blank_breed(Inst)
+    it.klass = klass
+    let ft: VTable = table_new()
+    it.fields_uid = ft.uid
+    it.uid = next_uid()
+    fetch it
+
+fn new_clo(fno: PFunction): Clo:
+    let c: Clo = new_blank_breed(Clo)
+    c.fno = fno
+    let uv: [int] = []
+    c.upval_ids = uv
+    c.uid = next_uid()
+    fetch c
+
+fn repr_inner(v: Val, quote: bool): str:
+    sniff v.tag == T_NIL:
+        fetch "nil"
+    sniff v.tag == T_BOOL:
+        sniff v.b:
+            fetch "true"
+        fetch "false"
+    sniff v.tag == T_INT:
+        fetch nstr_v(v.i)
+    sniff v.tag == T_FLOAT:
+        fetch fmt_float(v.f)
+    sniff v.tag == T_STR:
+        sniff quote:
+            fetch "\"" + v.s + "\""
+        fetch v.s
+    sniff v.tag == T_ARRAY:
+        let sb0: SB = SB.init()
+        sb0.push("[")
+        loop i in 0..v.arr.length():
+            sniff i > 0:
+                sb0.push(", ")
+            sb0.push(repr_inner(v.arr[i], true))
+        sb0.push("]")
+        fetch sb0.to_str()
+    sniff v.tag == T_TUPLE:
+        let sb1: SB = SB.init()
+        sb1.push("(")
+        loop i2 in 0..v.arr.length():
+            sniff i2 > 0:
+                sb1.push(", ")
+            sb1.push(repr_inner(v.arr[i2], true))
+        sb1.push(")")
+        fetch sb1.to_str()
+    sniff v.tag == T_DICT:
+        let d: VTable = tbl_of(v)
+        let sb: SB = SB.init()
+        sb.push("{")
+        mut printed: int = 0
+        loop e in 0..d.entries.length():
+            let ent: VTEntry = d.entries[e]
+            sniff not ent.occupied:
+                stay
+            sniff printed > 0:
+                sb.push(", ")
+            sb.push(repr_inner(ent.key, true))
+            sb.push(": ")
+            sb.push(repr_inner(ent.val, true))
+            printed = printed + 1
+        sb.push("}")
+        fetch sb.to_str()
+    sniff v.tag == T_SET:
+        let st: VTable = tbl_of(v)
+        let sb2: SB = SB.init()
+        sb2.push("{")
+        mut printed2: int = 0
+        loop e2 in 0..st.entries.length():
+            let ent2: VTEntry = st.entries[e2]
+            sniff not ent2.occupied:
+                stay
+            sniff printed2 > 0:
+                sb2.push(", ")
+            sb2.push(repr_inner(ent2.key, true))
+            printed2 = printed2 + 1
+        sb2.push("}")
+        fetch sb2.to_str()
+    sniff v.tag == T_HMATRIX:
+        let m: matrix = v.hmat
+        let sb3: SB = SB.init()
+        sb3.push("[")
+        loop r in 0..m.rows():
+            sniff r > 0:
+                sb3.push(", ")
+            sb3.push("[")
+            loop c in 0..m.cols():
+                sniff c > 0:
+                    sb3.push(", ")
+                sb3.push(fmt_matrix_cell(m.get(r, c)))
+            sb3.push("]")
+        sb3.push("]")
+        fetch sb3.to_str()
+    sniff v.tag == T_HBYTES:
+        fetch "<bytes " + nstr_v(v.hbytes.length()) + ">"
+    sniff v.tag == T_KLASS:
+        fetch "<breed " + v.klass.name + ">"
+    sniff v.tag == T_INSTANCE:
+        fetch "<" + v.inst.klass.name + " instance>"
+    sniff v.tag == T_CLOSURE:
+        sniff v.clo.fno.name.length() > 0:
+            fetch "<fn " + v.clo.fno.name + ">"
+        fetch "<fn script>"
+    sniff v.tag == T_NATIVE:
+        fetch "<native fn>"
+    sniff v.tag == T_RESULT:
+        sniff v.i == 0:
+            fetch "ok(" + repr_inner(v.arr[0], true) + ")"
+        fetch "err(" + repr_inner(v.arr[0], true) + ")"
+    sniff v.tag == T_MAYBE:
+        sniff v.i == 0:
+            fetch "something(" + repr_inner(v.arr[0], true) + ")"
+        fetch "nothing"
+    fetch "<?"
+
+fn value_repr(v: Val): str:
+    fetch repr_inner(v, false)
+
+fn quote_if_str(v: Val): str:
+    fetch repr_inner(v, true)

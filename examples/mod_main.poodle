@@ -1,0 +1,23 @@
+# Exercises local-module imports: types, breeds, methods, enums, module vars.
+retrieve Vec, Shade, make_vec, all_vecs, VERSION from "./mod_geom.poodle"
+
+let v: Vec = make_vec(3, 4)
+bark(v.len2())
+bark(v.added(make_vec(1, 1)).x)
+
+fn first_x(vs: [Vec]): int:
+    sniff vs.length() == 0:
+        fetch 0 - 1
+    fetch vs[0].x
+
+bark(first_x(all_vecs()))
+bark(VERSION)
+
+fn shade_name(s: Shade): str:
+    dig s:
+        bone Shade.RED:
+            fetch "red"
+        else:
+            fetch "green"
+
+bark(shade_name(Shade.GREEN))

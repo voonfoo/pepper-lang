@@ -1,0 +1,261 @@
+# Recursive chunk disassembler for the self-hosted compiler. Stateless
+# apart from a per-instance Ctx reference (breed instances are shared
+# across module imports; module globals are not).
+
+retrieve CVal, Chunk, PFunction, Ctx from "./codegen.poodle"
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+
+fn d_opcode_name(op: int): str:
+    let names: [str] = ["OP_CONSTANT", "OP_CONSTANT_LONG", "OP_TRUE", "OP_FALSE",
+        "OP_ADD", "OP_SUBTRACT", "OP_MULTIPLY", "OP_DIVIDE", "OP_MODULO",
+        "OP_POW", "OP_NEGATE", "OP_BIT_AND", "OP_BIT_OR", "OP_BIT_XOR",
+        "OP_BIT_NOT", "OP_SHL", "OP_SHR", "OP_EQUAL", "OP_NOT_EQUAL",
+        "OP_LESS", "OP_LESS_EQUAL", "OP_GREATER", "OP_GREATER_EQUAL",
+        "OP_NOT", "OP_GET_LOCAL", "OP_SET_LOCAL", "OP_GET_GLOBAL",
+        "OP_DEFINE_GLOBAL", "OP_SET_GLOBAL", "OP_JUMP", "OP_JUMP_IF_FALSE",
+        "OP_LOOP", "OP_POP", "OP_CALL", "OP_RETURN", "OP_BARK", "OP_ASSERT",
+        "OP_TO_STRING", "OP_INVOKE", "OP_INVOKE_LONG", "OP_INDEX_GET",
+        "OP_INDEX_SET", "OP_ARRAY_NEW", "OP_DICT_NEW", "OP_SET_NEW",
+        "OP_TUPLE_NEW", "OP_MATRIX_NEW", "OP_CLOSURE", "OP_CLOSURE_LONG",
+        "OP_GET_UPVALUE", "OP_SET_UPVALUE", "OP_CLOSE_UPVALUE", "OP_CLASS",
+        "OP_GET_PROPERTY", "OP_SET_PROPERTY", "OP_METHOD", "OP_METHOD_LONG",
+        "OP_INHERIT", "OP_SUPER_INVOKE", "OP_TYPE_CHECK", "OP_IMPORT",
+        "OP_FOR_INT_INIT", "OP_FOR_INT_STEP", "OP_FOR_RANGE_INIT",
+        "OP_FOR_RANGE_STEP", "OP_LENGTH", "OP_ARRAY_PUSH", "OP_RESULT_NEW",
+        "OP_MAYBE_NEW", "OP_SNAG", "OP_OR_ELSE", "OP_RESULT_CHECK",
+        "OP_MAYBE_CHECK", "OP_UNWRAP_VARIANT", "OP_BYTES_NEW"]
+    sniff op >= 0 and op < names.length():
+        fetch names[op]
+    fetch "OP_UNKNOWN"
+
+fn d_nstr(n: int): str:
+    fetch f"{n}"
+
+fn d_pad4(n: int): str:
+    mut s: str = d_nstr(n)
+    loop while s.length() < 4:
+        s = " " + s
+    fetch s
+
+fn d_padz4(n: int): str:
+    mut s: str = d_nstr(n)
+    loop while s.length() < 4:
+        s = "0" + s
+    fetch s
+
+fn d_pad16(name: str): str:
+    mut out: str = name
+    loop while out.length() < 16:
+        out = out + " "
+    fetch out
+
+fn d_value_repr(v: CVal): str:
+    # Mirrors value_print for constant-pool values.
+    sniff v.tag == 0:
+        fetch d_nstr(v.i)
+    sniff v.tag == 1:
+        fetch f"{v.f}"
+    sniff v.tag == 2:
+        sniff v.b:
+            fetch "true"
+        fetch "false"
+    sniff v.tag == 3:
+        fetch v.s
+    sniff v.tag == 4:
+        fetch "nil"
+    fetch "<fn " + v.s + ">"
+
+# Function constants carry their display name alongside the uid so the
+# disassembler never needs to reach back into compiler state.
+breed FnConst:
+    uid: int
+    fn_name: str
+
+breed Disassembler:
+    ctx: Ctx
+    out: StrBuilder
+
+    static trick init(ctx: Ctx): Disassembler:
+        let d: Disassembler = new_blank_breed(Disassembler)
+        d.ctx = ctx
+        let sb: StrBuilder = StrBuilder.init()
+        d.out = sb
+        fetch d
+
+    trick nl():
+        paw.out.push("\n")
+
+    trick simple(name: str):
+        paw.out.push(name)
+        paw.nl()
+
+    trick const_line(chunk: Chunk, name: str, idx: int):
+        paw.out.push(d_pad16(name) + " " + d_pad4(idx) + " '" + d_value_repr(chunk.constants[idx]) + "'")
+        paw.nl()
+
+    trick line_prefix(chunk: Chunk, offset: int):
+        paw.out.push(d_padz4(offset) + " ")
+        sniff offset > 0 and chunk.lines[offset] == chunk.lines[offset - 1]:
+            paw.out.push("   | ")
+        else:
+            paw.out.push(d_pad4(chunk.lines[offset]) + " ")
+
+    trick instruction(chunk: Chunk, offset: int): int:
+        let op: int = chunk.code[offset]
+        let name: str = d_opcode_name(op)
+        paw.line_prefix(chunk, offset)
+        # Simple instructions: no operands.
+        sniff (op >= 2 and op <= 23 and op != 9) or op == 40 or op == 41 or op == 32 or op == 34 or op == 35 or op == 37 or op == 65 or op == 66 or op == 69 or op == 57 or op == 51 or op == 9:
+            sniff op == 9:
+                paw.simple("OP_POW")
+                fetch offset + 1
+            paw.simple(name)
+            fetch offset + 1
+        sniff op == 0:
+            paw.const_line(chunk, name, chunk.code[offset + 1])
+            fetch offset + 2
+        sniff op == 1:
+            let idxl: int = (chunk.code[offset + 1] << 8) | chunk.code[offset + 2]
+            paw.const_line(chunk, name, idxl)
+            fetch offset + 3
+        sniff op == 24 or op == 25 or op == 33 or op == 36 or op == 43 or op == 44 or op == 45 or op == 46 or op == 49 or op == 50:
+            paw.out.push(d_pad16(name) + " " + d_pad4(chunk.code[offset + 1]))
+            paw.nl()
+            fetch offset + 2
+        sniff op == 42:
+            paw.out.push(d_pad16(name) + " count=" + d_nstr(chunk.code[offset + 1]) + " type=" + d_nstr(chunk.code[offset + 2]))
+            paw.nl()
+            fetch offset + 3
+        sniff op == 26 or op == 28 or op == 53 or op == 54 or op == 59:
+            paw.const_line(chunk, name, chunk.code[offset + 1])
+            fetch offset + 2
+        sniff op == 27:
+            let dg_idx: int = chunk.code[offset + 1]
+            mut flag: str = "let"
+            sniff chunk.code[offset + 2] == 1:
+                flag = "mut"
+            paw.out.push(d_pad16(name) + " " + d_pad4(dg_idx) + " '" + d_value_repr(chunk.constants[dg_idx]) + "' " + flag)
+            paw.nl()
+            fetch offset + 3
+        sniff op == 29 or op == 30 or op == 31 or op == 70:
+            let jump: int = (chunk.code[offset + 1] << 8) | chunk.code[offset + 2]
+            mut target: int = offset + 3 + jump
+            sniff op == 31:
+                target = offset + 3 - jump
+            paw.out.push(d_pad16(name) + " " + d_pad4(offset) + " -> " + d_nstr(target))
+            paw.nl()
+            fetch offset + 3
+        sniff op == 38:
+            let i_idx: int = chunk.code[offset + 1]
+            let i_argc: int = chunk.code[offset + 2]
+            paw.out.push(d_pad16(name) + " (" + d_nstr(i_argc) + " args) " + d_pad4(i_idx) + " '" + d_value_repr(chunk.constants[i_idx]) + "'")
+            paw.nl()
+            fetch offset + 3
+        sniff op == 39:
+            let il_idx: int = (chunk.code[offset + 1] << 8) | chunk.code[offset + 2]
+            let il_argc: int = chunk.code[offset + 3]
+            paw.out.push(d_pad16(name) + " (" + d_nstr(il_argc) + " args) " + d_pad4(il_idx) + " '" + d_value_repr(chunk.constants[il_idx]) + "'")
+            paw.nl()
+            fetch offset + 4
+        sniff op == 47 or op == 48:
+            fetch paw.emit_closure(chunk, offset, op == 48)
+        sniff op == 52:
+            let c_idx: int = chunk.code[offset + 1]
+            let field_count: int = chunk.code[offset + 2]
+            paw.out.push(d_pad16(name) + " " + d_pad4(c_idx) + " '" + d_value_repr(chunk.constants[c_idx]) + "' (" + d_nstr(field_count) + " fields)")
+            paw.nl()
+            fetch offset + 3 + field_count
+        sniff op == 55:
+            paw.const_line(chunk, name, chunk.code[offset + 1])
+            fetch offset + 2
+        sniff op == 56:
+            let m_idx: int = (chunk.code[offset + 1] << 8) | chunk.code[offset + 2]
+            paw.const_line(chunk, name, m_idx)
+            fetch offset + 3
+        sniff op == 58:
+            let s_idx: int = chunk.code[offset + 1]
+            let p_idx: int = chunk.code[offset + 2]
+            let s_argc: int = chunk.code[offset + 3]
+            paw.out.push(d_pad16(name) + " " + d_pad4(s_idx) + " '" + d_value_repr(chunk.constants[s_idx]) + "' via " + d_value_repr(chunk.constants[p_idx]) + " (" + d_nstr(s_argc) + " args)")
+            paw.nl()
+            fetch offset + 4
+        sniff op == 60:
+            let imp_idx: int = chunk.code[offset + 1]
+            let imp_count: int = chunk.code[offset + 2]
+            paw.out.push(d_pad16(name) + " " + d_pad4(imp_idx) + " '" + d_value_repr(chunk.constants[imp_idx]) + "' (" + d_nstr(imp_count) + " names)")
+            paw.nl()
+            fetch offset + 3 + imp_count
+        sniff op == 61:
+            let f_var: int = chunk.code[offset + 1]
+            let f_end: int = chunk.code[offset + 2]
+            let f_jump: int = (chunk.code[offset + 3] << 8) | chunk.code[offset + 4]
+            paw.out.push(d_pad16(name) + " var=" + d_nstr(f_var) + " end=" + d_nstr(f_end) + " -> " + d_nstr(offset + 5 + f_jump))
+            paw.nl()
+            fetch offset + 5
+        sniff op == 62:
+            let fs_var: int = chunk.code[offset + 1]
+            let fs_jump: int = (chunk.code[offset + 2] << 8) | chunk.code[offset + 3]
+            paw.out.push(d_pad16(name) + " var=" + d_nstr(fs_var) + " -> " + d_nstr(offset + 4 - fs_jump))
+            paw.nl()
+            fetch offset + 4
+        sniff op == 63:
+            let fr_var: int = chunk.code[offset + 1]
+            let fr_end: int = chunk.code[offset + 2]
+            let fr_step: int = chunk.code[offset + 3]
+            let fr_jump: int = (chunk.code[offset + 4] << 8) | chunk.code[offset + 5]
+            paw.out.push(d_pad16(name) + " var=" + d_nstr(fr_var) + " end=" + d_nstr(fr_end) + " step=" + d_nstr(fr_step) + " -> " + d_nstr(offset + 6 + fr_jump))
+            paw.nl()
+            fetch offset + 6
+        sniff op == 64:
+            let frs_var: int = chunk.code[offset + 1]
+            let frs_step: int = chunk.code[offset + 2]
+            let frs_jump: int = (chunk.code[offset + 3] << 8) | chunk.code[offset + 4]
+            paw.out.push(d_pad16(name) + " var=" + d_nstr(frs_var) + " step=" + d_nstr(frs_step) + " -> " + d_nstr(offset + 5 - frs_jump))
+            paw.nl()
+            fetch offset + 5
+        sniff op == 67 or op == 68 or op == 71 or op == 72 or op == 74:
+            paw.out.push(d_pad16(name) + " " + d_pad4(chunk.code[offset + 1]))
+            paw.nl()
+            fetch offset + 2
+        sniff op == 73:
+            paw.simple(name)
+            fetch offset + 1
+        paw.out.push(d_pad16(name) + " <?>")
+        paw.nl()
+        fetch offset + 1
+
+    trick emit_closure(chunk: Chunk, offset: int, long_form: bool): int:
+        mut off: int = offset + 1
+        mut idx: int = 0
+        sniff long_form:
+            idx = (chunk.code[off] << 8) | chunk.code[off + 1]
+            off = off + 2
+            paw.out.push(d_pad16("OP_CLOSURE_LONG") + " " + d_pad4(idx) + " " + d_value_repr(chunk.constants[idx]))
+        else:
+            idx = chunk.code[off]
+            off = off + 1
+            paw.out.push(d_pad16("OP_CLOSURE") + " " + d_pad4(idx) + " " + d_value_repr(chunk.constants[idx]))
+        paw.nl()
+        let pf: PFunction = paw.ctx.pfunction_by_uid(chunk.constants[idx].i)
+        # Upvalue descriptor lines, matching debug.c's format exactly.
+        loop i in 0..pf.upvalue_count:
+            let uv_at: int = off + i * 2
+            let is_local_uv: bool = chunk.code[uv_at] == 1
+            mut kind_word: str = "upvalue"
+            sniff is_local_uv:
+                kind_word = "local"
+            paw.out.push(d_padz4(uv_at) + "      |                     " + kind_word + " " + d_nstr(chunk.code[uv_at + 1]))
+            paw.nl()
+        off = off + pf.upvalue_count * 2
+        paw.chunk_header(pf.name)
+        paw.walk(pf.chunk)
+        fetch off
+
+    trick chunk_header(fname: str):
+        paw.out.push("== " + fname + " ==")
+        paw.nl()
+
+    trick walk(chunk: Chunk):
+        mut offset: int = 0
+        loop while offset < chunk.code.length():
+            offset = paw.instruction(chunk, offset)

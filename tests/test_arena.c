@@ -1,15 +1,15 @@
 #include "unity.h"
 #include "common/arena.h"
 #include <stdint.h>
+#include <string.h>
 
 void setUp(void) {}
 void tearDown(void) {}
 
 void test_arena_create(void) {
     Arena a = arena_create(1024);
-    TEST_ASSERT_NOT_NULL(a.base);
-    TEST_ASSERT_EQUAL_PTR(a.base, a.current);
-    TEST_ASSERT_EQUAL_PTR(a.base + 1024, a.end);
+    TEST_ASSERT_NOT_NULL(a.head);
+    TEST_ASSERT_EQUAL_PTR(a.head, a.tail);
     arena_destroy(&a);
 }
 
@@ -71,19 +71,24 @@ void test_arena_alloc_alignment(void) {
     arena_destroy(&a);
 }
 
-void test_arena_alloc_returns_null_when_full(void) {
-    Arena a = arena_create(32);
+void test_arena_grows_when_full(void) {
+    /* The arena chains a new block instead of returning NULL once the first
+     * block is exhausted; earlier pointers must stay valid. */
+    Arena a = arena_create(64);
 
-    /* Fill up the arena. */
-    void* p1 = arena_alloc(&a, 16, 1);
-    TEST_ASSERT_NOT_NULL(p1);
+    int* first = arena_new(&a, int, 1);
+    TEST_ASSERT_NOT_NULL(first);
+    *first = 7;
 
-    void* p2 = arena_alloc(&a, 16, 1);
-    TEST_ASSERT_NOT_NULL(p2);
+    /* Allocate far more than the initial block holds. */
+    int* big = arena_new(&a, int, 4096);
+    TEST_ASSERT_NOT_NULL(big);
+    for (int i = 0; i < 4096; i++) big[i] = i;
 
-    /* Arena should be full now. */
-    void* p3 = arena_alloc(&a, 1, 1);
-    TEST_ASSERT_NULL(p3);
+    TEST_ASSERT_EQUAL_INT(7, *first);       /* old pointer still valid */
+    for (int i = 0; i < 4096; i++) {
+        TEST_ASSERT_EQUAL_INT(i, big[i]);
+    }
 
     arena_destroy(&a);
 }
@@ -95,11 +100,8 @@ void test_arena_reset(void) {
     TEST_ASSERT_NOT_NULL(p1);
     *p1 = 99;
 
-    /* After reset, current should be back at base. */
+    /* After reset, allocations restart from the first block. */
     arena_reset(&a);
-    TEST_ASSERT_EQUAL_PTR(a.base, a.current);
-
-    /* Can allocate again from the start. */
     int* p2 = arena_new(&a, int, 1);
     TEST_ASSERT_NOT_NULL(p2);
     TEST_ASSERT_EQUAL_PTR(p1, p2); /* Same address since we reset */
@@ -109,12 +111,11 @@ void test_arena_reset(void) {
 
 void test_arena_destroy(void) {
     Arena a = arena_create(1024);
-    TEST_ASSERT_NOT_NULL(a.base);
+    TEST_ASSERT_NOT_NULL(a.head);
 
     arena_destroy(&a);
-    TEST_ASSERT_NULL(a.base);
-    TEST_ASSERT_NULL(a.current);
-    TEST_ASSERT_NULL(a.end);
+    TEST_ASSERT_NULL(a.head);
+    TEST_ASSERT_NULL(a.tail);
 }
 
 void test_arena_alloc_array(void) {
@@ -145,7 +146,7 @@ int main(void) {
     RUN_TEST(test_arena_alloc_basic);
     RUN_TEST(test_arena_alloc_multiple);
     RUN_TEST(test_arena_alloc_alignment);
-    RUN_TEST(test_arena_alloc_returns_null_when_full);
+    RUN_TEST(test_arena_grows_when_full);
     RUN_TEST(test_arena_reset);
     RUN_TEST(test_arena_destroy);
     RUN_TEST(test_arena_alloc_array);

@@ -1,0 +1,685 @@
+# AST node model for the self-hosted parser (see docs/selfhost/ast-design.md).
+#
+# A single Node breed with a `kind` tag mirrors the C tagged union (ast.h)
+# exactly: unused fields are empty/zero per node kind. Node kinds are ints
+# matching the C NodeType ordinals so behavior stays mechanical to port.
+#
+# node_to_string() reproduces the C ast_print() S-expression format
+# byte-for-byte (--dump-ast parity target).
+
+retrieve Token, tk_index, tk_name from "./../lexer/token.poodle"
+retrieve StrBuilder from "./../util/strbuilder.poodle"
+retrieve PT from "./../checker/types.poodle"
+
+# ---- Node kinds (ordinals = C NodeType) ----
+
+let NODE_LITERAL: int = 0
+let NODE_IDENTIFIER: int = 1
+let NODE_UNARY: int = 2
+let NODE_BINARY: int = 3
+let NODE_CALL: int = 4
+let NODE_INDEX: int = 5
+let NODE_MEMBER: int = 6
+let NODE_GROUPING: int = 7
+let NODE_FSTRING: int = 8
+let NODE_ARRAY_LITERAL: int = 9
+let NODE_DICT_LITERAL: int = 10
+let NODE_SET_LITERAL: int = 11
+let NODE_TUPLE_LITERAL: int = 12
+let NODE_TUPLE_DESTRUCTURE: int = 13
+let NODE_CONSTRUCTOR_EXPR: int = 14
+let NODE_SNAG_EXPR: int = 15
+let NODE_OR_ELSE: int = 16
+let NODE_TERNARY: int = 17
+let NODE_EXPRESSION_STMT: int = 18
+let NODE_LET_DECL: int = 19
+let NODE_MUT_DECL: int = 20
+let NODE_ASSIGN: int = 21
+let NODE_BLOCK: int = 22
+let NODE_IF: int = 23
+let NODE_DIG: int = 24
+let NODE_LOOP_RANGE: int = 25
+let NODE_LOOP_WHILE: int = 26
+let NODE_LOOP_EACH: int = 27
+let NODE_BREAK: int = 28
+let NODE_CONTINUE: int = 29
+let NODE_RETURN: int = 30
+let NODE_FN_DEF: int = 31
+let NODE_BREED_DEF: int = 32
+let NODE_ENUM_DEF: int = 33
+let NODE_PARAM: int = 34
+let NODE_TYPE_ANNOTATION: int = 35
+let NODE_PROGRAM: int = 36
+let NODE_RETRIEVE: int = 37
+
+# ---- Bone pattern kinds (ordinals = C BonePatternKind) ----
+
+let BONE_VALUE: int = 0
+let BONE_TYPE: int = 1
+let BONE_BINDING: int = 2
+let BONE_WILDCARD: int = 3
+let BONE_RESULT_OK: int = 4
+let BONE_RESULT_ERR: int = 5
+let BONE_MAYBE_SOMETHING: int = 6
+let BONE_MAYBE_NOTHING: int = 7
+
+# ---- Node ----
+
+
+fn empty_tokens(): [Token]:
+    fetch []
+
+fn empty_ints(): [int]:
+    fetch []
+
+
+
+
+breed Node:
+    kind: int
+    line: int
+    col: int
+    literal_value: Token
+    ident_name: Token
+    unary_op: int
+    unary_operand: Node
+    binary_op: int
+    binary_left: Node
+    binary_right: Node
+    call_callee: Node
+    call_args: [Node]
+    call_resolved_owner: str   # breed owning a resolved method call (checker-stamped)
+    call_arg_names: [Token]
+    index_object: Node
+    index_index: Node
+    member_object: Node
+    member_name: Token
+    group_expr: Node
+    fstring_parts: [Node]
+    array_elements: [Node]
+    array_elem_hint: int       # TOKEN_*_TYPE stamp from the checker (OP_ARRAY_NEW)
+    dict_keys: [Node]
+    dict_values: [Node]
+    set_elements: [Node]
+    tuple_elements: [Node]
+    tuple_names: [Token]
+    tuple_initializer: Node
+    loop_each_var: Token
+    loop_each_var2: Token
+    loop_each_destructured: bool
+    loop_each_iterable: Node
+    loop_each_body: Node
+    expr_stmt_expr: Node
+    var_name: Token
+    var_type_ann: Node
+    var_initializer: Node
+    var_mutable: bool
+    assign_target: Node
+    assign_value: Node
+    block_stmts: [Node]
+    dig_subject: Node
+    bone_kinds: [int]
+    bone_values: [[Node]]
+    bone_value_counts: [int]
+    bone_type_names: [Token]
+    bone_binding_names: [Token]
+    bone_guards: [Node]
+    bone_bodies: [Node]
+    dig_else_body: Node
+    if_condition: Node
+    if_then: Node
+    if_esniff_conds: [Node]
+    if_esniff_blocks: [Node]
+    if_else: Node
+    loop_range_var: Token
+    loop_range_start: Node
+    loop_range_end: Node
+    loop_range_step: Node
+    loop_range_body: Node
+    loop_while_cond: Node
+    loop_while_body: Node
+    jump_label: Token
+    return_value: Node
+    fn_name: Token
+    fn_params: [Node]
+    fn_defaults: [Node]
+    fn_default_count: int
+    fn_return_type: Node
+    fn_body: Node
+    fn_override: bool
+    fn_static: bool
+    breed_name: Token
+    breed_parent: Token
+    breed_has_parent: bool
+    breed_members: [Node]
+    enum_name: Token
+    enum_members: [Token]
+    enum_values: [int]
+    param_name: Token
+    param_type_ann: Node
+    type_name: Token
+    type_inner: Node
+    type_fn_params: [Node]
+    type_fn_return: Node
+    program_stmts: [Node]
+    retrieve_names: [Token]
+    retrieve_path: Token
+    ctor_variant: int
+    ctor_payload: Node
+    snag_operand: Node
+    or_else_maybe: Node
+    or_else_default: Node
+    ternary_cond: Node
+    ternary_then: Node
+    ternary_else: Node
+    # Checker output (--dump-types): set by the self-hosted checker for every
+    # node it visits; the dumper prints "<none>" for untyped nodes, matching
+    # stage-0's visit graph.
+    typed: bool
+    checked_pt: PT
+
+    static trick make(kind: int, line: int, col: int): Node:
+        let n: Node = Node.blank()
+        n.kind = kind
+        n.line = line
+        n.col = col
+        fetch n
+
+    static trick empty_nodes(): [Node]:
+        fetch []
+
+    static trick blank(): Node:
+        let n: Node = new_blank_breed(Node)
+        n.typed = false
+        n.checked_pt = PT.blank()
+        n.kind = -1
+        n.kind = -1
+        n.line = 0
+        n.col = 0
+        n.literal_value = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.ident_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.unary_op = -1
+        n.unary_operand = n
+        n.binary_op = -1
+        n.binary_left = n
+        n.binary_right = n
+        n.call_callee = n
+        n.call_args = Node.empty_nodes()
+        n.call_resolved_owner = ""
+        n.call_arg_names = empty_tokens()
+        n.index_object = n
+        n.index_index = n
+        n.member_object = n
+        n.member_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.group_expr = n
+        n.fstring_parts = Node.empty_nodes()
+        n.array_elements = Node.empty_nodes()
+        n.array_elem_hint = 0
+        n.dict_keys = Node.empty_nodes()
+        n.dict_values = Node.empty_nodes()
+        n.set_elements = Node.empty_nodes()
+        n.tuple_elements = Node.empty_nodes()
+        n.tuple_names = empty_tokens()
+        n.tuple_initializer = n
+        n.loop_each_var = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.loop_each_var2 = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.loop_each_destructured = false
+        n.loop_each_iterable = n
+        n.loop_each_body = n
+        n.expr_stmt_expr = n
+        n.var_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.var_type_ann = n
+        n.var_initializer = n
+        n.var_mutable = false
+        n.assign_target = n
+        n.assign_value = n
+        n.block_stmts = Node.empty_nodes()
+        n.dig_subject = n
+        n.bone_kinds = empty_ints()
+        n.bone_values = [Node.empty_nodes()]
+        n.bone_value_counts = empty_ints()
+        n.bone_type_names = empty_tokens()
+        n.bone_binding_names = empty_tokens()
+        n.bone_guards = Node.empty_nodes()
+        n.bone_bodies = Node.empty_nodes()
+        n.dig_else_body = n
+        n.if_condition = n
+        n.if_then = n
+        n.if_esniff_conds = Node.empty_nodes()
+        n.if_esniff_blocks = Node.empty_nodes()
+        n.if_else = n
+        n.loop_range_var = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.loop_range_start = n
+        n.loop_range_end = n
+        n.loop_range_step = n
+        n.loop_range_body = n
+        n.loop_while_cond = n
+        n.loop_while_body = n
+        n.jump_label = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.return_value = n
+        n.fn_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.fn_params = Node.empty_nodes()
+        n.fn_defaults = Node.empty_nodes()
+        n.fn_default_count = 0
+        n.fn_return_type = n
+        n.fn_body = n
+        n.fn_override = false
+        n.fn_static = false
+        n.breed_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.breed_parent = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.breed_has_parent = false
+        n.breed_members = Node.empty_nodes()
+        n.enum_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.enum_members = empty_tokens()
+        n.enum_values = empty_ints()
+        n.param_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.param_type_ann = n
+        n.type_name = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.type_inner = n
+        n.type_fn_params = Node.empty_nodes()
+        n.type_fn_return = n
+        n.program_stmts = Node.empty_nodes()
+        n.retrieve_names = empty_tokens()
+        n.retrieve_path = Token(kind: -1, lexeme: bytes(0), line: 0, col: 0)
+        n.ctor_variant = -1
+        n.ctor_payload = n
+        n.snag_operand = n
+        n.or_else_maybe = n
+        n.or_else_default = n
+        n.ternary_cond = n
+        n.ternary_then = n
+        n.ternary_else = n
+        fetch n
+
+    trick is_blank(): bool:
+        fetch paw.kind == -1
+
+
+fn tok_text(buf: StrBuilder, t: Token):
+    buf.push(t.lexeme.to_str())
+
+fn tok_is_string(t: Token): bool:
+    fetch t.kind == tk_index("STRING") or t.kind == tk_index("RAW_STRING") or t.kind == tk_index("MULTILINE_STRING")
+
+# Stage-0's ast_print appends one byte too many for "(enum-def)" (11 bytes
+# copied from a 10-char literal), embedding a NUL that terminates its printf.
+# Byte-parity means the self-hosted printer must stop at the same point, so
+# once an enum-def prints, nothing further is emitted.
+mut enum_truncated: bool = false
+
+fn print_node(buf: StrBuilder, n: Node):
+    sniff enum_truncated:
+        fetch
+    sniff n.kind == -1:
+        buf.push("(null)")
+        fetch
+    let k: int = n.kind
+    sniff k == NODE_LITERAL:
+        buf.push("(literal ")
+        sniff tok_is_string(n.literal_value):
+            buf.push("\"")
+            sniff n.literal_value.lexeme.length() >= 2:
+                buf.push(n.literal_value.lexeme.slice(1, n.literal_value.lexeme.length() - 1).to_str())
+            buf.push("\"")
+        else:
+            tok_text(buf, n.literal_value)
+        buf.push(")")
+    esniff k == NODE_IDENTIFIER:
+        buf.push("(ident ")
+        tok_text(buf, n.ident_name)
+        buf.push(")")
+    esniff k == NODE_UNARY:
+        buf.push("(unary ")
+        buf.push(tk_name(n.unary_op))
+        buf.push(" ")
+        print_node(buf, n.unary_operand)
+        buf.push(")")
+    esniff k == NODE_BINARY:
+        buf.push("(binary ")
+        buf.push(tk_name(n.binary_op))
+        buf.push(" ")
+        print_node(buf, n.binary_left)
+        buf.push(" ")
+        print_node(buf, n.binary_right)
+        buf.push(")")
+    esniff k == NODE_CALL:
+        buf.push("(call ")
+        print_node(buf, n.call_callee)
+        loop i in 0..n.call_args.length():
+            buf.push(" ")
+            print_node(buf, n.call_args[i])
+        buf.push(")")
+    esniff k == NODE_INDEX:
+        buf.push("(index ")
+        print_node(buf, n.index_object)
+        buf.push(" ")
+        print_node(buf, n.index_index)
+        buf.push(")")
+    esniff k == NODE_MEMBER:
+        buf.push("(member ")
+        print_node(buf, n.member_object)
+        buf.push(" ")
+        tok_text(buf, n.member_name)
+        buf.push(")")
+    esniff k == NODE_GROUPING:
+        buf.push("(group ")
+        print_node(buf, n.group_expr)
+        buf.push(")")
+    esniff k == NODE_FSTRING:
+        buf.push("(fstring")
+        loop i in 0..n.fstring_parts.length():
+            buf.push(" ")
+            print_node(buf, n.fstring_parts[i])
+        buf.push(")")
+    esniff k == NODE_ARRAY_LITERAL:
+        buf.push("(array")
+        loop i in 0..n.array_elements.length():
+            buf.push(" ")
+            print_node(buf, n.array_elements[i])
+        buf.push(")")
+    esniff k == NODE_DICT_LITERAL:
+        buf.push("(dict-literal")
+        loop i in 0..n.dict_keys.length():
+            buf.push(" ")
+            print_node(buf, n.dict_keys[i])
+            buf.push(":")
+            print_node(buf, n.dict_values[i])
+        buf.push(")")
+    esniff k == NODE_SET_LITERAL:
+        buf.push("(set-literal")
+        loop i in 0..n.set_elements.length():
+            buf.push(" ")
+            print_node(buf, n.set_elements[i])
+        buf.push(")")
+    esniff k == NODE_TUPLE_LITERAL:
+        buf.push("(tuple-literal")
+        loop i in 0..n.tuple_elements.length():
+            buf.push(" ")
+            print_node(buf, n.tuple_elements[i])
+        buf.push(")")
+    esniff k == NODE_TUPLE_DESTRUCTURE:
+        buf.push("(tuple-destructure (")
+        loop i in 0..n.tuple_names.length():
+            sniff i > 0:
+                buf.push(" ")
+            tok_text(buf, n.tuple_names[i])
+        buf.push(") ")
+        print_node(buf, n.tuple_initializer)
+        buf.push(")")
+    esniff k == NODE_LOOP_EACH:
+        buf.push("(loop-each ")
+        sniff n.loop_each_destructured:
+            buf.push("(")
+            tok_text(buf, n.loop_each_var)
+            buf.push(", ")
+            tok_text(buf, n.loop_each_var2)
+            buf.push(")")
+        else:
+            tok_text(buf, n.loop_each_var)
+        buf.push(" in ")
+        print_node(buf, n.loop_each_iterable)
+        buf.push(" ")
+        print_node(buf, n.loop_each_body)
+        buf.push(")")
+    esniff k == NODE_EXPRESSION_STMT:
+        buf.push("(expr-stmt ")
+        print_node(buf, n.expr_stmt_expr)
+        buf.push(")")
+    esniff k == NODE_LET_DECL or k == NODE_MUT_DECL:
+        sniff k == NODE_LET_DECL:
+            buf.push("(let ")
+        else:
+            buf.push("(mut ")
+        tok_text(buf, n.var_name)
+        sniff not n.var_type_ann.is_blank():
+            buf.push(" ")
+            print_node(buf, n.var_type_ann)
+        sniff not n.var_initializer.is_blank():
+            buf.push(" ")
+            print_node(buf, n.var_initializer)
+        buf.push(")")
+    esniff k == NODE_ASSIGN:
+        buf.push("(assign ")
+        print_node(buf, n.assign_target)
+        buf.push(" ")
+        print_node(buf, n.assign_value)
+        buf.push(")")
+    esniff k == NODE_BLOCK:
+        buf.push("(block")
+        loop i in 0..n.block_stmts.length():
+            buf.push(" ")
+            print_node(buf, n.block_stmts[i])
+        buf.push(")")
+    esniff k == NODE_DIG:
+        buf.push("(dig ")
+        print_node(buf, n.dig_subject)
+        loop i in 0..n.bone_kinds.length():
+            buf.push(" (bone ")
+            let bk: int = n.bone_kinds[i]
+            sniff bk == BONE_VALUE:
+                loop v in 0..n.bone_value_counts[i]:
+                    sniff v > 0:
+                        buf.push(", ")
+                    print_node(buf, n.bone_values[i][v])
+            esniff bk == BONE_TYPE:
+                buf.push("is ")
+                tok_text(buf, n.bone_type_names[i])
+                sniff n.bone_binding_names[i].lexeme.length() > 0:
+                    buf.push(" as ")
+                    tok_text(buf, n.bone_binding_names[i])
+            esniff bk == BONE_BINDING:
+                tok_text(buf, n.bone_binding_names[i])
+                sniff not n.bone_guards[i].is_blank():
+                    buf.push(" when ")
+                    print_node(buf, n.bone_guards[i])
+            esniff bk == BONE_WILDCARD:
+                buf.push("_")
+            esniff bk == BONE_RESULT_OK:
+                buf.push("ok(")
+                tok_text(buf, n.bone_binding_names[i])
+                buf.push(")")
+            esniff bk == BONE_RESULT_ERR:
+                buf.push("err(")
+                tok_text(buf, n.bone_binding_names[i])
+                buf.push(")")
+            esniff bk == BONE_MAYBE_SOMETHING:
+                buf.push("something(")
+                tok_text(buf, n.bone_binding_names[i])
+                buf.push(")")
+            esniff bk == BONE_MAYBE_NOTHING:
+                buf.push("nothing")
+            buf.push(" ")
+            print_node(buf, n.bone_bodies[i])
+            buf.push(")")
+        buf.push(" (else ")
+        print_node(buf, n.dig_else_body)
+        buf.push("))")
+    esniff k == NODE_IF:
+        buf.push("(if ")
+        print_node(buf, n.if_condition)
+        buf.push(" ")
+        print_node(buf, n.if_then)
+        loop i in 0..n.if_esniff_conds.length():
+            buf.push(" (esniff ")
+            print_node(buf, n.if_esniff_conds[i])
+            buf.push(" ")
+            print_node(buf, n.if_esniff_blocks[i])
+            buf.push(")")
+        sniff not n.if_else.is_blank():
+            buf.push(" (else ")
+            print_node(buf, n.if_else)
+            buf.push(")")
+        buf.push(")")
+    esniff k == NODE_LOOP_RANGE:
+        buf.push("(loop-range ")
+        tok_text(buf, n.loop_range_var)
+        buf.push(" ")
+        print_node(buf, n.loop_range_start)
+        buf.push(" ")
+        print_node(buf, n.loop_range_end)
+        buf.push(" ")
+        print_node(buf, n.loop_range_body)
+        buf.push(")")
+    esniff k == NODE_LOOP_WHILE:
+        buf.push("(loop-while ")
+        print_node(buf, n.loop_while_cond)
+        buf.push(" ")
+        print_node(buf, n.loop_while_body)
+        buf.push(")")
+    esniff k == NODE_BREAK:
+        buf.push("(break)")
+    esniff k == NODE_CONTINUE:
+        buf.push("(continue)")
+    esniff k == NODE_RETURN:
+        sniff not n.return_value.is_blank():
+            buf.push("(return ")
+            print_node(buf, n.return_value)
+            buf.push(")")
+        else:
+            buf.push("(return)")
+    esniff k == NODE_FN_DEF:
+        sniff n.fn_override:
+            buf.push("(override fn ")
+        else:
+            buf.push("(fn ")
+        tok_text(buf, n.fn_name)
+        buf.push(" (")
+        loop i in 0..n.fn_params.length():
+            sniff i > 0:
+                buf.push(" ")
+            print_node(buf, n.fn_params[i])
+        buf.push(")")
+        sniff not n.fn_return_type.is_blank():
+            buf.push(" ")
+            print_node(buf, n.fn_return_type)
+        buf.push(" ")
+        print_node(buf, n.fn_body)
+        buf.push(")")
+    esniff k == NODE_BREED_DEF:
+        buf.push("(breed ")
+        tok_text(buf, n.breed_name)
+        sniff n.breed_has_parent:
+            buf.push(" extends ")
+            tok_text(buf, n.breed_parent)
+        buf.push(" (")
+        loop i in 0..n.breed_members.length():
+            sniff i > 0:
+                buf.push(" ")
+            print_node(buf, n.breed_members[i])
+        buf.push("))")
+    esniff k == NODE_ENUM_DEF:
+        buf.push("(enum-def)")
+        enum_truncated = true
+    esniff k == NODE_PARAM:
+        buf.push("(param ")
+        tok_text(buf, n.param_name)
+        sniff not n.param_type_ann.is_blank():
+            buf.push(" ")
+            print_node(buf, n.param_type_ann)
+        buf.push(")")
+    esniff k == NODE_TYPE_ANNOTATION:
+        buf.push(":")
+        tok_text(buf, n.type_name)
+    esniff k == NODE_PROGRAM:
+        buf.push("(program")
+        loop i in 0..n.program_stmts.length():
+            sniff enum_truncated:
+                sit
+            buf.push(" ")
+            print_node(buf, n.program_stmts[i])
+        sniff not enum_truncated:
+            buf.push(")")
+    esniff k == NODE_RETRIEVE:
+        buf.push("(retrieve [")
+        loop i in 0..n.retrieve_names.length():
+            sniff i > 0:
+                buf.push(", ")
+            tok_text(buf, n.retrieve_names[i])
+        buf.push("] from ")
+        tok_text(buf, n.retrieve_path)
+        buf.push(")")
+    esniff k == NODE_CONSTRUCTOR_EXPR:
+        buf.push("(")
+        buf.push(tk_name(n.ctor_variant))
+        sniff not n.ctor_payload.is_blank():
+            buf.push(" ")
+            print_node(buf, n.ctor_payload)
+        buf.push(")")
+    esniff k == NODE_SNAG_EXPR:
+        buf.push("(snag ")
+        print_node(buf, n.snag_operand)
+        buf.push(")")
+    esniff k == NODE_OR_ELSE:
+        buf.push("(or-else ")
+        print_node(buf, n.or_else_maybe)
+        buf.push(" ")
+        print_node(buf, n.or_else_default)
+        buf.push(")")
+    esniff k == NODE_TERNARY:
+        buf.push("(ternary ")
+        print_node(buf, n.ternary_cond)
+        buf.push(" ")
+        print_node(buf, n.ternary_then)
+        buf.push(" ")
+        print_node(buf, n.ternary_else)
+        buf.push(")")
+
+fn node_to_string(n: Node): str:
+    enum_truncated = false
+    let buf: StrBuilder = StrBuilder.init()
+    print_node(buf, n)
+    fetch buf.to_str()
+
+# Name -> ordinal tables (pool-friendly lookup for big consumers).
+mut NODE_KINDS: dict[str, int] = {}
+mut BONE_KINDS: dict[str, int] = {}
+
+fn fill_ast_kinds():
+    NODE_KINDS["NODE_LITERAL"] = NODE_LITERAL
+    NODE_KINDS["NODE_IDENTIFIER"] = NODE_IDENTIFIER
+    NODE_KINDS["NODE_UNARY"] = NODE_UNARY
+    NODE_KINDS["NODE_BINARY"] = NODE_BINARY
+    NODE_KINDS["NODE_CALL"] = NODE_CALL
+    NODE_KINDS["NODE_INDEX"] = NODE_INDEX
+    NODE_KINDS["NODE_MEMBER"] = NODE_MEMBER
+    NODE_KINDS["NODE_GROUPING"] = NODE_GROUPING
+    NODE_KINDS["NODE_FSTRING"] = NODE_FSTRING
+    NODE_KINDS["NODE_ARRAY_LITERAL"] = NODE_ARRAY_LITERAL
+    NODE_KINDS["NODE_DICT_LITERAL"] = NODE_DICT_LITERAL
+    NODE_KINDS["NODE_SET_LITERAL"] = NODE_SET_LITERAL
+    NODE_KINDS["NODE_TUPLE_LITERAL"] = NODE_TUPLE_LITERAL
+    NODE_KINDS["NODE_TUPLE_DESTRUCTURE"] = NODE_TUPLE_DESTRUCTURE
+    NODE_KINDS["NODE_CONSTRUCTOR_EXPR"] = NODE_CONSTRUCTOR_EXPR
+    NODE_KINDS["NODE_SNAG_EXPR"] = NODE_SNAG_EXPR
+    NODE_KINDS["NODE_OR_ELSE"] = NODE_OR_ELSE
+    NODE_KINDS["NODE_TERNARY"] = NODE_TERNARY
+    NODE_KINDS["NODE_EXPRESSION_STMT"] = NODE_EXPRESSION_STMT
+    NODE_KINDS["NODE_LET_DECL"] = NODE_LET_DECL
+    NODE_KINDS["NODE_MUT_DECL"] = NODE_MUT_DECL
+    NODE_KINDS["NODE_ASSIGN"] = NODE_ASSIGN
+    NODE_KINDS["NODE_BLOCK"] = NODE_BLOCK
+    NODE_KINDS["NODE_IF"] = NODE_IF
+    NODE_KINDS["NODE_DIG"] = NODE_DIG
+    NODE_KINDS["NODE_LOOP_RANGE"] = NODE_LOOP_RANGE
+    NODE_KINDS["NODE_LOOP_WHILE"] = NODE_LOOP_WHILE
+    NODE_KINDS["NODE_LOOP_EACH"] = NODE_LOOP_EACH
+    NODE_KINDS["NODE_BREAK"] = NODE_BREAK
+    NODE_KINDS["NODE_CONTINUE"] = NODE_CONTINUE
+    NODE_KINDS["NODE_RETURN"] = NODE_RETURN
+    NODE_KINDS["NODE_FN_DEF"] = NODE_FN_DEF
+    NODE_KINDS["NODE_BREED_DEF"] = NODE_BREED_DEF
+    NODE_KINDS["NODE_ENUM_DEF"] = NODE_ENUM_DEF
+    NODE_KINDS["NODE_PARAM"] = NODE_PARAM
+    NODE_KINDS["NODE_TYPE_ANNOTATION"] = NODE_TYPE_ANNOTATION
+    NODE_KINDS["NODE_PROGRAM"] = NODE_PROGRAM
+    NODE_KINDS["NODE_RETRIEVE"] = NODE_RETRIEVE
+    BONE_KINDS["BONE_VALUE"] = BONE_VALUE
+    BONE_KINDS["BONE_TYPE"] = BONE_TYPE
+    BONE_KINDS["BONE_BINDING"] = BONE_BINDING
+    BONE_KINDS["BONE_WILDCARD"] = BONE_WILDCARD
+    BONE_KINDS["BONE_RESULT_OK"] = BONE_RESULT_OK
+    BONE_KINDS["BONE_RESULT_ERR"] = BONE_RESULT_ERR
+    BONE_KINDS["BONE_MAYBE_SOMETHING"] = BONE_MAYBE_SOMETHING
+    BONE_KINDS["BONE_MAYBE_NOTHING"] = BONE_MAYBE_NOTHING
+
+fill_ast_kinds()

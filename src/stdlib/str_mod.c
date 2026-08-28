@@ -322,6 +322,89 @@ static Value native_contains(VM* vm, int arg_count, Value* args) {
     return BOOL_VAL(strstr(AS_CSTRING(args[0]), AS_CSTRING(args[1])) != NULL);
 }
 
+/* --- Code-point helpers (self-hosting tool support) ---
+ * Classification functions take a one-BYTE str and use ASCII semantics:
+ * any other string (empty or multi-byte) classifies as false. Non-ASCII
+ * characters are never valid in identifiers or numeric literals, so the
+ * lexer never needs Unicode classification. */
+
+static Value native_chr(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_INT(args[0])) {
+        native_error("chr", "expected an int code point.");
+        return OBJ_VAL(copy_string("", 0));
+    }
+    int64_t cp = AS_INT(args[0]);
+    if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        native_error("chr", "code point out of range [0, 0x10FFFF] (surrogates excluded).");
+        return OBJ_VAL(copy_string("", 0));
+    }
+    char buf[4];
+    int len = 0;
+    uint32_t c = (uint32_t)cp;
+    if (c < 0x80) {
+        buf[len++] = (char)c;
+    } else if (c < 0x800) {
+        buf[len++] = (char)(0xC0 | (c >> 6));
+        buf[len++] = (char)(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        buf[len++] = (char)(0xE0 | (c >> 12));
+        buf[len++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        buf[len++] = (char)(0x80 | (c & 0x3F));
+    } else {
+        buf[len++] = (char)(0xF0 | (c >> 18));
+        buf[len++] = (char)(0x80 | ((c >> 12) & 0x3F));
+        buf[len++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        buf[len++] = (char)(0x80 | (c & 0x3F));
+    }
+    return OBJ_VAL(copy_string(buf, len));
+}
+
+static Value native_ord_at(VM* vm, int arg_count, Value* args) {
+    (void)vm; (void)arg_count;
+    if (!IS_STRING(args[0]) || !IS_INT(args[1])) {
+        native_error("ord_at", "expected (str, int).");
+        return INT_VAL(0);
+    }
+    ObjString* s = AS_STRING(args[0]);
+    int64_t idx = AS_INT(args[1]);
+    int count = string_codepoint_count(s);
+    if (idx < 0 || idx >= count) {
+        native_error("ord_at", "code point index out of range.");
+        return INT_VAL(0);
+    }
+    int offset = utf8_offset_of(s->chars, s->length, (int)idx);
+    uint32_t cp = 0;
+    utf8_decode(s->chars + offset, s->length - offset, &cp);
+    return INT_VAL((int64_t)cp);
+}
+
+/* Shared guard: true when args[0] is exactly one ASCII byte. */
+static bool one_ascii_char(Value v) {
+    if (!IS_STRING(v)) return false;
+    ObjString* s = AS_STRING(v);
+    if (s->length != 1) return false;
+    return true;
+}
+
+#define DEFINE_CLASSIFIER(name, expr)                                        \
+    static Value native_##name(VM* vm, int arg_count, Value* args) {         \
+        (void)vm; (void)arg_count;                                           \
+        if (!IS_STRING(args[0])) {                                           \
+            native_error(#name, "expected a single-character string.");      \
+            return BOOL_VAL(false);                                          \
+        }                                                                    \
+        if (!one_ascii_char(args[0])) return BOOL_VAL(false);                \
+        unsigned char c = (unsigned char)AS_STRING(args[0])->chars[0];       \
+        return BOOL_VAL(expr);                                               \
+    }
+
+DEFINE_CLASSIFIER(is_alpha,       (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+DEFINE_CLASSIFIER(is_digit,       (c >= '0' && c <= '9'))
+DEFINE_CLASSIFIER(is_ident_start, (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_')
+DEFINE_CLASSIFIER(is_ident_char,  (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                  (c >= '0' && c <= '9') || c == '_')
+
 /* --- String module entries --- */
 
 static NativeEntry str_entries[] = {
@@ -340,6 +423,12 @@ static NativeEntry str_entries[] = {
     { "is_numeric",  native_is_numeric,  1, false, {0} },
     { "pad_left",    native_pad_left,    3, false, {0} },
     { "pad_right",   native_pad_right,   3, false, {0} },
+    { "chr",            native_chr,            1, false, {0} },
+    { "ord_at",         native_ord_at,         2, false, {0} },
+    { "is_alpha",       native_is_alpha,       1, false, {0} },
+    { "is_digit",       native_is_digit,       1, false, {0} },
+    { "is_ident_start", native_is_ident_start, 1, false, {0} },
+    { "is_ident_char",  native_is_ident_char,  1, false, {0} },
 };
 
 void register_str_module(void) {

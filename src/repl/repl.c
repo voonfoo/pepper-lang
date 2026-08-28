@@ -441,12 +441,14 @@ static void repl_execute(VM* vm, const char* input, CompilerGlobals* globals, Ch
         pr.program->program.stmt_count == 1 &&
         pr.program->program.stmts[0]->type == NODE_EXPRESSION_STMT) {
         ASTNode* expr = pr.program->program.stmts[0]->expr_stmt.expr;
-        /* Exclude bark() calls -- they print output but return void */
-        bool is_bark = (expr->type == NODE_CALL &&
-                        expr->call.callee->type == NODE_IDENTIFIER &&
-                        expr->call.callee->identifier.name.length == 4 &&
-                        memcmp(expr->call.callee->identifier.name.start, "bark", 4) == 0);
-        is_displayable_expr = !is_bark;
+        /* Exclude bark()/assert() calls -- they return void */
+        bool is_void_builtin = (expr->type == NODE_CALL &&
+                         expr->call.callee->type == NODE_IDENTIFIER &&
+                         ((expr->call.callee->identifier.name.length == 4 &&
+                           memcmp(expr->call.callee->identifier.name.start, "bark", 4) == 0) ||
+                          (expr->call.callee->identifier.name.length == 6 &&
+                           memcmp(expr->call.callee->identifier.name.start, "assert", 6) == 0)));
+        is_displayable_expr = !is_void_builtin;
     }
 
     CheckerStateSnapshot checker_snapshot;

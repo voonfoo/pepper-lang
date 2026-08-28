@@ -3,7 +3,12 @@
 #include "vm/value.h"
 #include "vm/object.h"
 #include "lexer/token.h"
+#include "lexer/lexer.h"
+#include "parser/parser.h"
 #include "parser/ast.h"
+#include "common/arena.h"
+#include "common/file_utils.h"
+#include "stdlib/stdlib.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +63,7 @@ static void emit_constant(Compiler* c, Value value, int line, int col) {
 static void emit_cidx(Compiler* c, int index, int line, int col) {
     if (index > UINT8_MAX) {
         c->had_error = true;
-        fprintf(stderr, "error: too many named constants in one function (limit 256)\n");
+        fprintf(stderr, "error: too many named constants in one function (limit 256) in fn `%s`\n", c->function->name ? c->function->name->chars : "<script>");
         emit_byte(c, 0, line, col);
         return;
     }
@@ -1058,7 +1063,8 @@ static int resolve_upvalue(Compiler* c, Token* name) {
 
 /* Check if identifier is a known native built-in function (registered in VM globals). */
 static bool is_native_builtin(const char* name, int length) {
-    return (length == 5 && memcmp(name, "input", 5) == 0);
+    return (length == 5 && memcmp(name, "input", 5) == 0) ||
+           (length == 15 && memcmp(name, "new_blank_breed", 15) == 0);
 }
 
 static void emit_identifier(Compiler* c, ASTNode* node) {
@@ -1584,8 +1590,6 @@ typedef struct {
     int loop_start;
     int loop_continue;
     int loop_scope;
-    int break_count;
-    int continue_count;
     bool is_range;
 } LoopContext;
 
@@ -1594,8 +1598,6 @@ static LoopContext save_loop_context(Compiler* c) {
     ctx.loop_start = c->innermost_loop_start;
     ctx.loop_continue = c->innermost_loop_continue;
     ctx.loop_scope = c->innermost_loop_scope;
-    ctx.break_count = c->break_count;
-    ctx.continue_count = c->continue_jump_count;
     ctx.is_range = c->is_range_loop;
     return ctx;
 }
@@ -1604,8 +1606,6 @@ static void restore_loop_context(Compiler* c, LoopContext ctx) {
     c->innermost_loop_start = ctx.loop_start;
     c->innermost_loop_continue = ctx.loop_continue;
     c->innermost_loop_scope = ctx.loop_scope;
-    c->break_count = ctx.break_count;
-    c->continue_jump_count = ctx.continue_count;
     c->is_range_loop = ctx.is_range;
 }
 
@@ -1728,8 +1728,10 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     c->innermost_loop_start = loop_start;
     c->innermost_loop_continue = -1;  /* Will be set after body */
     c->innermost_loop_scope = c->scope_depth;
-    c->break_count = 0;
-    c->continue_jump_count = 0;
+    /* Pending break/continue jumps form a stack: this loop owns entries from
+     * its base index upward; nested loops push above it and truncate back. */
+    int break_base = c->break_count;
+    int continue_base = c->continue_jump_count;
     c->is_range_loop = true;
 
     int frame_id = push_loop_frame(c, node->loop_range.label, true, -1);
@@ -1760,9 +1762,10 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
 
     /* Patch all pending continue jumps to HERE (the step opcode) */
     int continue_patch_at = current_chunk(c)->count;
-    for (int i = 0; i < c->continue_jump_count; i++) {
+    for (int i = continue_base; i < c->continue_jump_count; i++) {
         patch_jump(c, c->continue_jumps[i]);
     }
+    c->continue_jump_count = continue_base;
     patch_labeled_jumps(c, frame_id, -1, continue_patch_at, line, col);
 
     /* STEP: advance and jump back to the INIT test.
@@ -1795,9 +1798,10 @@ static void emit_loop_range(Compiler* c, ASTNode* node) {
     current_chunk(c)->code[init_offset + 1] = (uint8_t)(forward_offset & 0xFF);
 
     /* Patch all pending break jumps to here (after the step) */
-    for (int i = 0; i < c->break_count; i++) {
+    for (int i = break_base; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    c->break_count = break_base;
     patch_labeled_jumps(c, frame_id,
                         current_chunk(c)->count, -1, line, col);
 
@@ -1820,8 +1824,7 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     c->innermost_loop_start = loop_start;
     c->innermost_loop_continue = loop_start;  /* Continue goes to condition */
     c->innermost_loop_scope = c->scope_depth;
-    c->break_count = 0;
-    c->continue_jump_count = 0;
+    int break_base = c->break_count;
     c->is_range_loop = false;
 
     int frame_id = push_loop_frame(c, node->loop_while.label, false, loop_start);
@@ -1846,9 +1849,10 @@ static void emit_loop_while(Compiler* c, ASTNode* node) {
     emit_byte(c, OP_POP, line, col);  /* Pop condition (false path) */
 
     /* Patch all pending break jumps */
-    for (int i = 0; i < c->break_count; i++) {
+    for (int i = break_base; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    c->break_count = break_base;
     patch_labeled_jumps(c, frame_id, current_chunk(c)->count, -1, 0, 0);
 
     if (frame_id >= 0) pop_loop_frame(c);
@@ -1946,8 +1950,8 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     c->innermost_loop_start = loop_start;
     c->innermost_loop_continue = -1;  /* Will be set via continue_jumps */
     c->innermost_loop_scope = c->scope_depth;
-    c->break_count = 0;
-    c->continue_jump_count = 0;
+    int break_base = c->break_count;
+    int continue_base = c->continue_jump_count;
     c->is_range_loop = true;  /* Use forward-jump continue (like range loops) */
 
     int frame_id = push_loop_frame(c, node->loop_each.label, true, -1);
@@ -1996,9 +2000,10 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
 
     /* Patch all pending continue jumps to HERE (before increment, after user var cleanup) */
     int continue_patch_at = current_chunk(c)->count;
-    for (int i = 0; i < c->continue_jump_count; i++) {
+    for (int i = continue_base; i < c->continue_jump_count; i++) {
         patch_jump(c, c->continue_jumps[i]);
     }
+    c->continue_jump_count = continue_base;
     patch_labeled_jumps(c, frame_id, -1, continue_patch_at, 0, 0);
 
     /* Increment: _i = _i + 1 */
@@ -2016,9 +2021,10 @@ static void emit_loop_each(Compiler* c, ASTNode* node) {
     emit_byte(c, OP_POP, line, col);  /* Pop condition (false exit path) */
 
     /* Patch all pending break jumps to here */
-    for (int i = 0; i < c->break_count; i++) {
+    for (int i = break_base; i < c->break_count; i++) {
         patch_jump(c, c->break_jumps[i]);
     }
+    c->break_count = break_base;
     patch_labeled_jumps(c, frame_id, current_chunk(c)->count, -1, 0, 0);
 
     if (frame_id >= 0) pop_loop_frame(c);
@@ -2244,9 +2250,15 @@ static void emit_fn_def(Compiler* c, ASTNode* node) {
     }
 
     /* In the parent compiler: emit OP_CLOSURE with ObjFunction as constant,
-     * followed by upvalue descriptors (is_local, index) for each upvalue. */
+     * followed by upvalue descriptors (is_local, index) for each upvalue.
+     * Use the LONG form when the pool exceeds 255 entries. */
     int fn_constant = chunk_add_constant(current_chunk(c), OBJ_VAL(fn));
-    emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+    if (fn_constant > UINT8_MAX) {
+        emit_bytes(c, OP_CLOSURE_LONG, (uint8_t)((fn_constant >> 8) & 0xFF), line, col);
+        emit_byte(c, (uint8_t)(fn_constant & 0xFF), line, col);
+    } else {
+        emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+    }
 
     for (int i = 0; i < fn->upvalue_count; i++) {
         emit_byte(c, child.upvalues[i].is_local ? 1 : 0, line, col);
@@ -2505,7 +2517,12 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
 
         /* In the parent compiler: emit OP_CLOSURE with ObjFunction as constant */
         int fn_constant = chunk_add_constant(current_chunk(c), OBJ_VAL(fn));
-        emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+        if (fn_constant > UINT8_MAX) {
+            emit_bytes(c, OP_CLOSURE_LONG, (uint8_t)((fn_constant >> 8) & 0xFF), line, col);
+            emit_byte(c, (uint8_t)(fn_constant & 0xFF), line, col);
+        } else {
+            emit_bytes(c, OP_CLOSURE, (uint8_t)fn_constant, line, col);
+        }
 
         for (int j = 0; j < fn->upvalue_count; j++) {
             emit_byte(c, child.upvalues[j].is_local ? 1 : 0, line, col);
@@ -2539,7 +2556,12 @@ static void emit_breed_def(Compiler* c, ASTNode* node) {
         ObjString* method_name = copy_string(member->fn_def.name.start,
                                               member->fn_def.name.length);
         int method_name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(method_name));
-        emit_bytes(c, OP_METHOD, (uint8_t)method_name_idx, line, col);
+        if (method_name_idx > UINT8_MAX) {
+            emit_bytes(c, OP_METHOD_LONG, (uint8_t)((method_name_idx >> 8) & 0xFF), line, col);
+            emit_byte(c, (uint8_t)(method_name_idx & 0xFF), line, col);
+        } else {
+            emit_bytes(c, OP_METHOD, (uint8_t)method_name_idx, line, col);
+        }
     }
 
     /* Copy inherited method defaults from parent(s) to child prefix */
@@ -2891,6 +2913,14 @@ static bool is_bark_call(ASTNode* node) {
     return name.length == 4 && memcmp(name.start, "bark", 4) == 0;
 }
 
+static bool is_assert_call(ASTNode* node) {
+    if (node->type != NODE_CALL) return false;
+    ASTNode* callee = node->call.callee;
+    if (callee->type != NODE_IDENTIFIER) return false;
+    Token name = callee->identifier.name;
+    return name.length == 6 && memcmp(name.start, "assert", 6) == 0;
+}
+
 static void emit_call(Compiler* c, ASTNode* node) {
     if (is_bark_call(node)) {
         /* bark(arg) -> compile arg, emit OP_BARK */
@@ -2899,6 +2929,51 @@ static void emit_call(Compiler* c, ASTNode* node) {
         }
         emit_byte(c, OP_BARK, node->line, node->column);
         return;
+    }
+
+    if (is_assert_call(node)) {
+        /* assert(cond) -> compile cond, emit OP_ASSERT with arg_count 1 */
+        if (node->call.arg_count >= 1) {
+            emit_node(c, node->call.args[0]);
+        }
+        emit_bytes(c, OP_ASSERT, 1, node->line, node->column);
+        return;
+    }
+
+    /* Static Bytes constructors: bytes(n) and bytes.from_array(arr).
+     * Modeled after the Matrix constructors above/below. */
+    {
+        bool is_bytes_ctor = false;
+        int bytes_mode = -1;
+
+        if (node->call.callee != NULL && node->call.callee->type == NODE_IDENTIFIER) {
+            Token name = node->call.callee->identifier.name;
+            is_bytes_ctor = (name.length == 5 && memcmp(name.start, "bytes", 5) == 0);
+            bytes_mode = 0;
+        } else if (node->call.callee != NULL && node->call.callee->type == NODE_MEMBER &&
+                   node->call.callee->member.object->type == NODE_IDENTIFIER) {
+            Token receiver_name = node->call.callee->member.object->identifier.name;
+            Token method = node->call.callee->member.name;
+            bool recv_is_bytes = (receiver_name.length == 5 &&
+                                  memcmp(receiver_name.start, "bytes", 5) == 0);
+            if (recv_is_bytes && method.length == 10 &&
+                memcmp(method.start, "from_array", 10) == 0) {
+                is_bytes_ctor = true;
+                bytes_mode = 1;
+            } else if (recv_is_bytes && method.length == 8 &&
+                       memcmp(method.start, "from_str", 8) == 0) {
+                is_bytes_ctor = true;
+                bytes_mode = 2;
+            }
+        }
+
+        if (is_bytes_ctor) {
+            if (node->call.arg_count >= 1) {
+                emit_node(c, node->call.args[0]);
+            }
+            emit_bytes(c, OP_BYTES_NEW, (uint8_t)bytes_mode, node->line, node->column);
+            return;
+        }
     }
 
     /* Static Matrix constructors: Matrix.identity(n), Matrix.zeros(r, c) */
@@ -3064,8 +3139,8 @@ static void emit_expr_stmt(Compiler* c, ASTNode* node) {
     ASTNode* expr = node->expr_stmt.expr;
     emit_node(c, expr);
 
-    /* bark() already consumed its argument -- no OP_POP needed */
-    if (is_bark_call(expr)) {
+    /* bark()/assert() already consumed their argument -- no OP_POP needed */
+    if (is_bark_call(expr) || is_assert_call(expr)) {
         return;
     }
 
@@ -3083,22 +3158,194 @@ static void emit_expr_stmt(Compiler* c, ASTNode* node) {
 
 /* ---------- Retrieve (import) compilation ---------- */
 
+/* ---------- Local-module enum support ----------
+ *
+ * Enums have no runtime representation: `EnumName.member` compiles to a
+ * plain int constant from the compile-time registry. A module that imports
+ * an enum therefore needs (a) the defining module's members registered in
+ * the importer's registry at compile time, and (b) the bare enum name kept
+ * out of OP_IMPORT, since the runtime has no value to push for it. */
+
+static char* compiler_module_dir = NULL;
+
+void compiler_set_module_dir(const char* dir) {
+    free(compiler_module_dir);
+    compiler_module_dir = dir != NULL ? strdup(dir) : NULL;
+}
+
+/* One scanned module: resolved path + the names of its top-level enums. */
+typedef struct ModuleEnums {
+    char* path;
+    char** names;      /* borrowed registry keys; array owned */
+    int name_count;
+    int capacity;
+    struct ModuleEnums* next;
+} ModuleEnums;
+
+static ModuleEnums* scanned_modules = NULL;
+
+static ModuleEnums* find_scanned_module(const char* path) {
+    for (ModuleEnums* m = scanned_modules; m != NULL; m = m->next) {
+        if (strcmp(m->path, path) == 0) return m;
+    }
+    return NULL;
+}
+
+/* Resolve an import path relative to compiler_module_dir (mirrors the
+ * checker's resolution incl. the VM's .poodle extension fallback). */
+static char* compiler_resolve_module(const char* module_path) {
+    const char* m = module_path;
+    if (strncmp(m, "./", 2) == 0 || strncmp(m, ".\\", 2) == 0) m += 2;
+    if (compiler_module_dir == NULL || compiler_module_dir[0] == '\0') {
+        return strdup(m);
+    }
+    size_t dl = strlen(compiler_module_dir);
+    bool needs_sep = compiler_module_dir[dl - 1] != '/' &&
+                     compiler_module_dir[dl - 1] != '\\';
+    size_t ml = strlen(m);
+    char* out = malloc(dl + (needs_sep ? 1 : 0) + ml + 1);
+    if (out == NULL) return NULL;
+    memcpy(out, compiler_module_dir, dl);
+    size_t off = dl;
+    if (needs_sep) out[off++] = '/';
+    memcpy(out + off, m, ml);
+    out[off + ml] = '\0';
+    return out;
+}
+
+static void record_module_enum(ModuleEnums* mod, const char* name) {
+    if (mod->name_count == mod->capacity) {
+        int cap = mod->capacity > 0 ? mod->capacity * 2 : 4;
+        char** grown = realloc(mod->names, (size_t)cap * sizeof(char*));
+        if (grown == NULL) return;
+        mod->names = grown;
+        mod->capacity = cap;
+    }
+    mod->names[mod->name_count++] = strdup(name);
+}
+
+static bool file_exists_probe(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return false;
+    fclose(f);
+    return true;
+}
+
+/* Read + parse a module source and register its top-level enums. Errors are
+ * silent here: the checker reports module problems with full context; the
+ * compiler only needs the registry populated when the module is valid. */
+static void scan_module_enums(const char* resolved) {
+    if (find_scanned_module(resolved) != NULL) return;
+
+    ModuleEnums* mod = calloc(1, sizeof(ModuleEnums));
+    if (mod == NULL) return;
+    mod->path = strdup(resolved);
+    mod->next = scanned_modules;
+    scanned_modules = mod;
+
+    char* source = read_file((char*)resolved);
+    if (source == NULL) return;
+
+    Arena arena = arena_create(1024 * 1024);
+    ParseResult pr = parse(source, &arena);
+    if (pr.had_error || pr.program == NULL) {
+        arena_destroy(&arena);
+        free(source);
+        return;
+    }
+
+    for (int i = 0; i < pr.program->program.stmt_count; i++) {
+        ASTNode* stmt = pr.program->program.stmts[i];
+        if (stmt != NULL && stmt->type == NODE_ENUM_DEF) {
+            register_enum_values(stmt);
+            Token n = stmt->enum_def.name;
+            char buf[128];
+            int len = n.length < (int)sizeof(buf) - 1 ? n.length : (int)sizeof(buf) - 1;
+            memcpy(buf, n.start, (size_t)len);
+            buf[len] = '\0';
+            record_module_enum(mod, buf);
+        }
+    }
+
+    arena_destroy(&arena);
+    free(source);
+}
+
+static bool module_defines_enum(const char* resolved, const char* name, int len) {
+    ModuleEnums* mod = find_scanned_module(resolved);
+    if (mod == NULL) return false;
+    for (int i = 0; i < mod->name_count; i++) {
+        if ((int)strlen(mod->names[i]) == len &&
+            memcmp(mod->names[i], name, (size_t)len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void emit_retrieve(Compiler* c, ASTNode* node) {
     int line = node->line;
     int col = node->column;
 
     /* Add the module path string to the constant pool (strip quotes) */
     Token path_tok = node->retrieve.path;
-    ObjString* path_str = copy_string(path_tok.start + 1, path_tok.length - 2);
+    const char* raw_path = path_tok.start + 1;
+    int raw_len = path_tok.length - 2;
+
+    /* Local modules: register their top-level enums so member references
+     * compile to constants, and keep bare enum names out of OP_IMPORT (the
+     * runtime has no value for them). Stdlib modules pass through unchanged. */
+    char* resolved = NULL;
+    bool is_stdlib = is_stdlib_module_name(raw_path);
+    if (!is_stdlib) {
+        char pathbuf[512];
+        int plen = raw_len < (int)sizeof(pathbuf) - 1 ? raw_len : (int)sizeof(pathbuf) - 1;
+        memcpy(pathbuf, raw_path, (size_t)plen);
+        pathbuf[plen] = '\0';
+        resolved = compiler_resolve_module(pathbuf);
+        if (resolved != NULL) {
+            if (!file_exists_probe(resolved)) {
+                size_t rl = strlen(resolved);
+                bool has_ext = rl >= 7 && memcmp(resolved + rl - 7, ".poodle", 7) == 0;
+                if (!has_ext) {
+                    char* with_ext = realloc(resolved, rl + 8);
+                    if (with_ext != NULL) {
+                        memcpy(with_ext + rl, ".poodle", 8);
+                        resolved = with_ext;
+                    }
+                }
+            }
+            scan_module_enums(resolved);
+        }
+    }
+
+    /* Filter names: drop enum types imported from local modules. */
+    Token kept[256];
+    int kept_count = 0;
+    for (int i = 0; i < node->retrieve.name_count && kept_count < 256; i++) {
+        Token name_tok2 = node->retrieve.names[i];
+        if (resolved != NULL &&
+            module_defines_enum(resolved, name_tok2.start, name_tok2.length)) {
+            continue;
+        }
+        kept[kept_count++] = name_tok2;
+    }
+
+    ObjString* path_str = copy_string(raw_path, raw_len);
     int path_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(path_str));
+
+    if (kept_count == 0) {
+        free(resolved);
+        return;  /* Only enum types were requested -- nothing to import. */
+    }
 
     /* Emit OP_IMPORT with path constant, name count, then each name constant */
     emit_byte(c, OP_IMPORT, line, col);
     emit_cidx(c, path_idx, line, col);
-    emit_byte(c, (uint8_t)node->retrieve.name_count, line, col);
+    emit_byte(c, (uint8_t)kept_count, line, col);
 
-    for (int i = 0; i < node->retrieve.name_count; i++) {
-        Token name_tok = node->retrieve.names[i];
+    for (int i = 0; i < kept_count; i++) {
+        Token name_tok = kept[i];
         ObjString* name_str = copy_string(name_tok.start, name_tok.length);
         int name_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(name_str));
         emit_cidx(c, name_idx, line, col);
@@ -3107,11 +3354,10 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
     /* After OP_IMPORT, the VM pushes each imported value onto the stack.
      * In REPL mode, define them as globals; in script mode, add as locals. */
     if (c->scope_depth == 0 && c->repl_globals != NULL) {
-        /* REPL: OP_IMPORT pushed values in order [name0, name1, ...nameN-1].
-         * nameN-1 is on top. Emit OP_DEFINE_GLOBAL in reverse order
-         * so each pop matches the correct name. */
-        for (int i = node->retrieve.name_count - 1; i >= 0; i--) {
-            Token iname = node->retrieve.names[i];
+        /* REPL: OP_IMPORT pushed values in order [name0, name1, ...].
+         * Emit OP_DEFINE_GLOBAL in reverse order so each pop matches. */
+        for (int i = kept_count - 1; i >= 0; i--) {
+            Token iname = kept[i];
             ObjString* iname_str = copy_string(iname.start, iname.length);
             int iname_idx = chunk_add_constant(current_chunk(c), OBJ_VAL(iname_str));
             emit_byte(c, OP_DEFINE_GLOBAL, node->line, node->column);
@@ -3121,10 +3367,11 @@ static void emit_retrieve(Compiler* c, ASTNode* node) {
         }
     } else {
         /* Script mode: add each imported name as a local */
-        for (int i = 0; i < node->retrieve.name_count; i++) {
-            add_local(c, node->retrieve.names[i], false);
+        for (int i = 0; i < kept_count; i++) {
+            add_local(c, kept[i], false);
         }
     }
+    free(resolved);
 }
 
 /* ---------- Main dispatch ---------- */
@@ -3331,7 +3578,9 @@ static void emit_node(Compiler* c, ASTNode* node) {
              * directly so the REPL can display it. */
             if (compiler_repl_mode && node->program.stmt_count > 0) {
                 ASTNode* last = node->program.stmts[node->program.stmt_count - 1];
-                if (last->type == NODE_EXPRESSION_STMT && !is_bark_call(last->expr_stmt.expr)) {
+                if (last->type == NODE_EXPRESSION_STMT &&
+                    !is_bark_call(last->expr_stmt.expr) &&
+                    !is_assert_call(last->expr_stmt.expr)) {
                     /* Expression value already on stack; return it directly */
                     emit_return_op(c, line, col);
                     break;
@@ -3417,3 +3666,4 @@ void compiler_cleanup_repl_registries(void) {
     free_enum_registry();
     free_fn_defaults_registry();
 }
+

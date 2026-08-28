@@ -36,6 +36,7 @@ typedef enum {
     OBJ_NATIVE,
     OBJ_RESULT,
     OBJ_MAYBE,
+    OBJ_BYTES,
 } ObjType;
 
 /* Base struct for all heap-allocated objects.
@@ -121,6 +122,15 @@ typedef struct {
     double* data;       /* Flat row-major data: data[row * cols + col] */
 } ObjMatrix;
 
+/* Heap-allocated fixed-length mutable byte buffer (self-hosting support:
+ * bytecode emission and binary serialization). Bytes hold raw uint8_t data,
+ * NOT Values -- no reference management inside. */
+typedef struct {
+    Obj obj;            /* Base object (must be first field) */
+    int length;         /* Number of bytes */
+    uint8_t* data;      /* Owned byte data */
+} ObjBytes;
+
 /* Heap-allocated breed class (struct definition). */
 typedef struct ObjClass {
     Obj obj;                /* Base object (must be first field) */
@@ -183,6 +193,8 @@ typedef struct {
 #define AS_TUPLE(value)      ((ObjTuple*)AS_OBJ(value))
 #define IS_MATRIX(value)     (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_MATRIX)
 #define AS_MATRIX(value)     ((ObjMatrix*)AS_OBJ(value))
+#define IS_BYTES(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_BYTES)
+#define AS_BYTES(value)      ((ObjBytes*)AS_OBJ(value))
 #define IS_CLASS(value)      (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_CLASS)
 #define AS_CLASS(value)      ((ObjClass*)AS_OBJ(value))
 #define IS_INSTANCE(value)   (IS_OBJ(value) && OBJ_TYPE(value) == OBJ_INSTANCE)
@@ -231,6 +243,13 @@ ObjTuple* new_tuple(Value* elements, int count);
  * Data is flat double* (row-major). No ref-counted Values inside.
  * Registered in the object linked list. */
 ObjMatrix* new_matrix(int rows, int cols, double fill_value);
+
+/* Allocate a new ObjBytes of `length` zero-filled bytes. Registered. */
+ObjBytes* new_bytes_zero(int length);
+
+/* Allocate a new ObjBytes taking ownership of `data` (malloc'd by caller,
+ * exactly `length` bytes). Registered in the object linked list. */
+ObjBytes* new_bytes_from_data(uint8_t* data, int length);
 
 /* Allocate a new ObjClass with the given name.
  * Initializes methods table, sets field_names=NULL, field_count=0.

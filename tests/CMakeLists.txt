@@ -43,6 +43,11 @@ pepper_add_test(test_diagnostic test_diagnostic.c)
 pepper_add_test(test_integration test_integration.c)
 pepper_add_test(test_regression test_regression.c)
 
+# Self-hosting Phase 0 gates (sources are stubs until each gate lands).
+pepper_add_test(test_gate_assert test_gate_assert.c)
+pepper_add_test(test_gate_bytes test_gate_bytes.c)
+pepper_add_test(test_gate_str test_gate_str.c)
+
 # Golden-output regression test for deterministic example programs.
 # Not available with the MSVC generator's per-config layout in the same way;
 # guarded to Unix shells where the helper script runs.

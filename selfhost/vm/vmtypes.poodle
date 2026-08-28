@@ -1,0 +1,142 @@
+# VM data types (no behavior): frames, globals, the VM itself.
+
+retrieve write from "io"
+retrieve Clo, Val, v_nil, value_repr, upval_new, upval_of from "./value.poodle"
+retrieve PFunction, Ctx, Chunk from "./../codegen/codegen.poodle"
+
+breed GlobalEntry:
+    v: Val
+    mutable: bool
+
+breed Frame:
+    clo: Clo
+    ip: int                # instruction offset into clo.fno.chunk.code
+    base: int              # slot base on the global stack
+
+breed VM:
+    ctx: Ctx
+    run_fn: fn(VM)         # set by vm_run_script (breaks loop/import cycle)
+    import_fn: fn(VM, Chunk, Frame)
+    exec_fn: fn(VM, PFunction): int
+    globals: dict[str, GlobalEntry]
+    stack: [Val]
+    frames: [Frame]
+    open_upvals: [int]
+    module_dir: str        # resolution base for local imports
+    loaded: dict[str, bool]
+    exit_code: int
+    exited: bool
+    prog_args: [str]
+
+fn vm_noop_run(m: VM):
+    fetch
+
+fn vm_noop_import(m: VM, ch: Chunk, fr: Frame):
+    fetch
+
+fn vm_noop_exec(m: VM, pf: PFunction): int:
+    fetch 0
+
+fn vm_alloc(ctx: Ctx): VM:
+    let m: VM = new_blank_breed(VM)
+    m.ctx = ctx
+    let g: dict[str, GlobalEntry] = {}
+    m.globals = g
+    let st: [Val] = []
+    m.stack = st
+    let fr: [Frame] = []
+    m.frames = fr
+    let ou: [int] = []
+    m.open_upvals = ou
+    let empty: str = ""
+    m.module_dir = empty
+    let ld: dict[str, bool] = {}
+    m.loaded = ld
+    m.exit_code = 0
+    m.exited = false
+    let pa: [str] = []
+    m.prog_args = pa
+    m.run_fn = vm_noop_run
+    m.import_fn = vm_noop_import
+    m.exec_fn = vm_noop_exec
+    fetch m
+
+fn vm_new_frame(clo: Clo, base: int): Frame:
+    let f: Frame = new_blank_breed(Frame)
+    f.clo = clo
+    f.ip = 0
+    f.base = base
+    fetch f
+
+fn vm_cur_frame(m: VM): Frame:
+    fetch m.frames[m.frames.length() - 1]
+
+fn vm_push(m: VM, v: Val):
+    m.stack.push(v)
+
+fn vm_pop(m: VM): Val:
+    fetch m.stack.pop()
+
+fn vm_peek(m: VM, dist: int): Val:
+    fetch m.stack[m.stack.length() - 1 - dist]
+
+fn vm_drop(m: VM):
+    m.stack.pop()
+
+fn vm_trunc_stack(m: VM, size: int):
+    loop while m.stack.length() > size:
+        m.stack.pop()
+
+fn vm_define_global(m: VM, name: str, v: Val, mutable: bool):
+    let ge: GlobalEntry = new_blank_breed(GlobalEntry)
+    ge.v = v
+    ge.mutable = mutable
+    m.globals[name] = ge
+
+fn vm_lookup_global(m: VM, name: str): Val:
+    sniff m.globals.has(name):
+        fetch m.globals[name].v
+    fetch v_nil()
+
+fn vm_capture_upval(m: VM, slot: int): int:
+    loop i in 0..m.open_upvals.length():
+        let id0: int = m.open_upvals[i]
+        let u0: Upval = upval_of(id0)
+        sniff u0.open and u0.slot == slot:
+            fetch id0
+    let id: int = upval_new()
+    let u: Upval = upval_of(id)
+    u.slot = slot
+    m.open_upvals.push(id)
+    fetch id
+
+fn vm_close_upvals_from(m: VM, from_slot: int):
+    mut w: int = 0
+    loop i in 0..m.open_upvals.length():
+        let id: int = m.open_upvals[i]
+        let u: Upval = upval_of(id)
+        sniff u.open and u.slot >= from_slot:
+            u.v = m.stack[u.slot]
+            u.open = false
+            stay
+        m.open_upvals[w] = id
+        w = w + 1
+    loop k in 0..(m.open_upvals.length() - w):
+        m.open_upvals.pop()
+
+fn vm_rt_error(m: VM, msg: str):
+    bark("runtime error: " + msg)
+    m.exited = true
+    m.exit_code = 1
+    loop while m.frames.length() > 0:
+        m.frames.pop()
+
+fn vm_bark(m: VM, v: Val):
+    write(1, value_repr(v))
+    write(1, "\n")
+
+fn vm_upval_new(): int:
+    fetch upval_new()
+
+fn vm_upval_of(uid: int): Upval:
+    fetch upval_of(uid)

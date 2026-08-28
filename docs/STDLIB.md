@@ -54,6 +54,19 @@ bark(f"Hello, {name}!")
 
 ---
 
+### `assert(cond: bool)`
+
+Aborts execution with a runtime error (including source location) when `cond` is `false` or not a `bool`. Does nothing when `cond` is `true`. Returns no value.
+
+```poodle
+assert(total >= 0)
+assert(found != -1)
+```
+
+`assert` is compiled to a dedicated VM opcode like `bark`; it cannot be stored in a variable or passed as a value.
+
+---
+
 ## Math Module
 
 Import individual names from the `"math"` module:
@@ -537,6 +550,39 @@ Returns `s` padded on the right with the first character of `pad_char` until the
 retrieve pad_right from "str"
 bark(pad_right("hi", 5, "."))  # "hi..."
 ```
+
+---
+
+## Bytes Type
+
+`bytes` is a fixed-length mutable buffer of raw bytes, designed for binary
+serialization (bytecode emission, file formats). Construct it with `bytes(n)`
+(zero-filled) or `bytes.from_array(values)`:
+
+```poodle
+let buf: bytes = bytes(4)
+let buf2: bytes = bytes.from_array([72, 105, 33])
+```
+
+All multi-byte accessors are **little-endian**. Indices are byte offsets;
+`get_u32(i)` requires `i + 4 <= length`, otherwise a runtime error occurs.
+
+| Method | Description |
+|---|---|
+| `b.length(): int` | Number of bytes |
+| `b.get(i): int` | Byte at index `i` (0..255); runtime error out of bounds |
+| `b.set(i, v)` | Write byte `v` (must be 0..255); runtime error out of bounds |
+| `b.slice(start, end): bytes` | New buffer with bytes `[start, end)`; bounds clamped |
+| `b.concat(other): bytes` | New buffer with `b` followed by `other` |
+| `b.to_array(): [int]` | New `[int]` array copy of the buffer |
+| `b.get_u16(i) / get_u32(i) / get_u64(i) / get_i64(i): int` | LE integer read |
+| `b.set_u16(i, v) / set_u32(i, v) / set_u64(i, v) / set_i64(i, v)` | LE integer write |
+| `b.get_f64(i): float` | IEEE-754 double read (bit pattern) |
+| `b.set_f64(i, v)` | IEEE-754 double write (bit pattern) |
+
+`bytes` values compare by content with `==`/`!=` and are hashable, so they may
+be used as dict keys or set members. `bark(b)` prints `<bytes N>` where `N` is
+the length.
 
 ---
 

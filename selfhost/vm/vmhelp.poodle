@@ -1,0 +1,1759 @@
+# VM behavior: dispatch loop, opcode implementations, method dispatch,
+# native bridge, module loading. Data types live in vmtypes.poodle.
+# Same-file definition order is significant (no forward references).
+
+retrieve PFunction, Chunk, Ctx from "./../codegen/codegen.poodle"
+retrieve Val, v_nil, v_bool, v_int, v_float, v_str, v_array, v_tuple from "./value.poodle"
+retrieve v_hbytes, v_hmatrix, v_result, v_maybe, v_closure, variant_payload from "./value.poodle"
+retrieve v_heap, VTEntry, v_dict, v_set, v_klass, v_instance from "./value.poodle"
+retrieve VTable, table_new, tbl_of, inst_fields, value_repr, nstr_v from "./value.poodle"
+retrieve new_klass, new_inst, new_clo from "./value.poodle"
+retrieve T_NIL, T_BOOL, T_INT, T_FLOAT, T_STR, T_ARRAY, T_DICT, T_SET, T_TUPLE from "./value.poodle"
+retrieve T_HBYTES, T_HMATRIX, T_KLASS, T_INSTANCE, T_CLOSURE, T_RESULT, T_MAYBE, T_NATIVE from "./value.poodle"
+retrieve ord_at, chr, to_int, to_float from "str"
+retrieve abs, min, max, pow, sqrt, floor, ceil from "math"
+retrieve sin, cos, tan, asin, acos, atan, exp, log, log2, log10 from "math"
+retrieve round, sign, clamp, random, hypot, PI, E from "math"
+retrieve read_file, write_file, file_readable, write from "io"
+retrieve getenv, clock from "os"
+retrieve Lexer from "./../lexer/lexer.poodle"
+retrieve Parser from "./../parser/parser.poodle"
+retrieve Node from "./../parser/ast.poodle"
+retrieve NODE_LET_DECL, NODE_MUT_DECL, NODE_FN_DEF, NODE_BREED_DEF, NODE_RETRIEVE from "./../parser/ast.poodle"
+retrieve Checker from "./../checker/checker.poodle"
+retrieve path_dirname from "./../checker/checker.poodle"
+retrieve PT from "./../checker/types.poodle"
+retrieve compile_program from "./../codegen/codegen.poodle"
+retrieve VM, Frame, GlobalEntry, vm_alloc, vm_new_frame, vm_cur_frame from "./vmtypes.poodle"
+retrieve vm_push, vm_pop, vm_peek, vm_drop, vm_trunc_stack, vm_define_global from "./vmtypes.poodle"
+retrieve vm_lookup_global, vm_capture_upval, vm_close_upvals_from, vm_rt_error, vm_bark from "./vmtypes.poodle"
+retrieve vm_upval_new, vm_upval_of from "./vmtypes.poodle"
+
+# ---- natives ----
+
+fn vm_native(name: str): Val:
+    let nv: Val = v_heap(T_NATIVE)
+    let items: [Val] = [v_str(name)]
+    nv.arr = items
+    fetch nv
+
+fn vm_native_name(v: Val): str:
+    fetch v.arr[0].s
+
+# ---- constant access ----
+
+fn vm_const_to_val(ch: Chunk, idx: int): Val:
+    let cv: CVal = ch.constants[idx]
+    sniff cv.tag == 0:
+        fetch v_int(cv.i)
+    sniff cv.tag == 1:
+        fetch v_float(cv.f)
+    sniff cv.tag == 2:
+        fetch v_bool(cv.b)
+    sniff cv.tag == 3:
+        fetch v_str(cv.s)
+    fetch v_nil()
+
+fn vm_const_str(ch: Chunk, idx: int): str:
+    fetch ch.constants[idx].s
+
+fn vm_fn_const(m: VM, ch: Chunk, idx: int): PFunction:
+    fetch m.ctx.pfunctions[ch.constants[idx].i]
+
+# ---- numeric helpers ----
+
+fn vm_as_float(v: Val): float:
+    sniff v.tag == T_INT:
+        fetch to_float(nstr_v(v.i))
+    fetch v.f
+
+fn vm_is_num(v: Val): bool:
+    fetch v.tag == T_INT or v.tag == T_FLOAT
+
+fn vm_int_min(x: int, y: int): int:
+    sniff x < y:
+        fetch x
+    fetch y
+
+fn vm_int_max(x: int, y: int): int:
+    sniff x > y:
+        fetch x
+    fetch y
+
+fn vm_int_clamp(v: Val, lo: Val, hi: Val): int:
+    sniff v.tag == T_INT and lo.tag == T_INT and hi.tag == T_INT:
+        sniff v.i < lo.i:
+            fetch lo.i
+        sniff v.i > hi.i:
+            fetch hi.i
+        fetch v.i
+    let f: float = vm_as_float(v)
+    sniff f < vm_as_float(lo):
+        fetch floor(vm_as_float(lo))
+    sniff f > vm_as_float(hi):
+        fetch ceil(vm_as_float(hi))
+    fetch floor(f)
+
+fn vm_ends_poodle(s: str): bool:
+    let n: int = s.length()
+    sniff n < 7:
+        fetch false
+    fetch s.slice(n - 7, n) == ".poodle"
+
+fn vm_num_pair(a: Val, b: Val): int:
+    sniff a.tag == T_INT and b.tag == T_INT:
+        fetch 0
+    sniff a.tag == T_FLOAT and b.tag == T_FLOAT:
+        fetch 1
+    sniff (a.tag == T_INT or a.tag == T_FLOAT) and (b.tag == T_INT or b.tag == T_FLOAT):
+        fetch 2
+    fetch 0 - 1
+
+fn vm_replace_top(m: VM, v: Val):
+    sniff m.stack.length() == 0:
+        m.stack.push(v)
+    else:
+        m.stack[m.stack.length() - 1] = v
+
+fn vm_lt(a: Val, b: Val): bool:
+    sniff a.tag == T_STR and b.tag == T_STR:
+        fetch a.s < b.s
+    sniff vm_is_num(a) and vm_is_num(b):
+        fetch vm_as_float(a) < vm_as_float(b)
+    sniff a.tag == T_BOOL and b.tag == T_BOOL:
+        fetch a.b and not b.b
+    fetch false
+
+fn vm_sort_vals(arr: [Val]):
+    loop i in 1..arr.length():
+        let key: Val = arr[i]
+        mut j: int = i - 1
+        loop while j >= 0 and vm_lt(key, arr[j]):
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+
+fn vm_sort_desc_vals(arr: [Val]):
+    loop i in 1..arr.length():
+        let key: Val = arr[i]
+        mut j: int = i - 1
+        loop while j >= 0 and vm_lt(arr[j], key):
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+
+# ---- arithmetic ----
+
+fn vm_op_add(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    let kind: int = vm_num_pair(a, b)
+    sniff kind == 0:
+        vm_push(m, v_int(a.i + b.i))
+    esniff kind == 1:
+        vm_push(m, v_float(a.f + b.f))
+    esniff kind == 2:
+        vm_push(m, v_float(vm_as_float(a) + vm_as_float(b)))
+    esniff a.tag == T_STR and b.tag == T_STR:
+        vm_push(m, v_str(a.s + b.s))
+    esniff a.tag == T_HMATRIX and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(a.hmat + b.hmat))
+    esniff a.tag == T_HMATRIX and vm_is_num(b):
+        vm_push(m, v_hmatrix(a.hmat + vm_as_float(b)))
+    esniff vm_is_num(a) and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(vm_as_float(a) + b.hmat))
+    else:
+        vm_rt_error(m, "Can't add those types together.")
+
+fn vm_op_sub(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    let kind: int = vm_num_pair(a, b)
+    sniff kind == 0:
+        vm_push(m, v_int(a.i - b.i))
+    esniff kind == 1:
+        vm_push(m, v_float(a.f - b.f))
+    esniff kind == 2:
+        vm_push(m, v_float(vm_as_float(a) - vm_as_float(b)))
+    esniff a.tag == T_HMATRIX and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(a.hmat - b.hmat))
+    esniff a.tag == T_HMATRIX and vm_is_num(b):
+        vm_push(m, v_hmatrix(a.hmat - vm_as_float(b)))
+    esniff vm_is_num(a) and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(vm_as_float(a) - b.hmat))
+    else:
+        vm_rt_error(m, "Can't subtract those types.")
+
+fn vm_op_mul(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    let kind: int = vm_num_pair(a, b)
+    sniff kind == 0:
+        vm_push(m, v_int(a.i * b.i))
+    esniff kind == 1:
+        vm_push(m, v_float(a.f * b.f))
+    esniff kind == 2:
+        vm_push(m, v_float(vm_as_float(a) * vm_as_float(b)))
+    esniff a.tag == T_HMATRIX and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(a.hmat * b.hmat))
+    esniff a.tag == T_HMATRIX and vm_is_num(b):
+        vm_push(m, v_hmatrix(a.hmat * vm_as_float(b)))
+    esniff vm_is_num(a) and b.tag == T_HMATRIX:
+        vm_push(m, v_hmatrix(vm_as_float(a) * b.hmat))
+    else:
+        vm_rt_error(m, "Can't multiply those types.")
+
+fn vm_op_div(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        sniff b.i == 0:
+            vm_rt_error(m, "Division by zero.")
+        sniff a.i == 0 - 9223372036854775807 - 1 and b.i == 0 - 1:
+            vm_rt_error(m, "Integer overflow.")
+        vm_push(m, v_int(a.i / b.i))
+    esniff a.tag == T_FLOAT and b.tag == T_FLOAT:
+        sniff b.f == 0.0:
+            vm_rt_error(m, "Division by zero.")
+        vm_push(m, v_float(a.f / b.f))
+    else:
+        vm_rt_error(m, "Can't divide those types.")
+
+fn vm_op_mod(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        sniff b.i == 0:
+            vm_rt_error(m, "Division by zero.")
+        sniff a.i == 0 - 9223372036854775807 - 1 and b.i == 0 - 1:
+            vm_rt_error(m, "Integer overflow.")
+        vm_push(m, v_int(a.i % b.i))
+    else:
+        vm_rt_error(m, "Can't use modulo on those types.")
+
+fn vm_op_pow(m: VM):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        sniff b.i < 0:
+            vm_rt_error(m, "integer ** with a negative exponent is not supported; use math.pow for float results.")
+        mut result: int = 1
+        mut base2: int = a.i
+        mut e2: int = b.i
+        loop while e2 > 0:
+            sniff (e2 & 1) == 1:
+                result = result * base2
+            e2 = e2 >> 1
+            sniff e2 > 0:
+                base2 = base2 * base2
+        vm_push(m, v_int(result))
+    esniff vm_is_num(a) and vm_is_num(b):
+        vm_push(m, v_float(pow(vm_as_float(a), vm_as_float(b))))
+    else:
+        vm_rt_error(m, "Can't pow those types.")
+
+fn vm_op_bitwise(m: VM, sym: str):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        sniff sym == "&":
+            vm_push(m, v_int(a.i & b.i))
+        esniff sym == "|":
+            vm_push(m, v_int(a.i | b.i))
+        else:
+            vm_push(m, v_int(a.i ^ b.i))
+    else:
+        vm_rt_error(m, "Bitwise operations require ints.")
+
+fn vm_op_shift(m: VM, sym: str):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        sniff b.i < 0 or b.i >= 64:
+            vm_rt_error(m, "Shift amount out of range.")
+        sniff sym == "<<":
+            vm_push(m, v_int(a.i << b.i))
+        else:
+            vm_push(m, v_int(a.i >> b.i))
+    else:
+        vm_rt_error(m, "Shift operations require ints.")
+
+fn vm_cmp_i(x: int, y: int, sym: str): bool:
+    sniff sym == "<":
+        fetch x < y
+    sniff sym == "<=":
+        fetch x <= y
+    sniff sym == ">":
+        fetch x > y
+    fetch x >= y
+
+fn vm_cmp_f(x: float, y: float, sym: str): bool:
+    sniff sym == "<":
+        fetch x < y
+    sniff sym == "<=":
+        fetch x <= y
+    sniff sym == ">":
+        fetch x > y
+    fetch x >= y
+
+fn vm_cmp_s(x: str, y: str, sym: str): bool:
+    sniff sym == "<":
+        fetch x < y
+    sniff sym == "<=":
+        fetch x <= y
+    sniff sym == ">":
+        fetch x > y
+    fetch x >= y
+
+fn vm_op_compare(m: VM, sym: str):
+    let b: Val = vm_pop(m)
+    let a: Val = vm_pop(m)
+    sniff a.tag == T_INT and b.tag == T_INT:
+        vm_push(m, v_bool(vm_cmp_i(a.i, b.i, sym)))
+    esniff a.tag == T_STR and b.tag == T_STR:
+        vm_push(m, v_bool(vm_cmp_s(a.s, b.s, sym)))
+    esniff vm_is_num(a) and vm_is_num(b):
+        vm_push(m, v_bool(vm_cmp_f(vm_as_float(a), vm_as_float(b), sym)))
+    else:
+        vm_rt_error(m, "Can't compare those types.")
+
+# ---- string helpers ----
+
+fn cp_slice(s: str, beg: int, endv: int): str:
+    sniff beg < 0 or endv > s.length() or beg > endv:
+        bark("runtime error: slice indices out of bounds")
+        fetch ""
+    fetch s.slice(beg, endv)
+
+fn cp_find(s: str, needle: str): int:
+    fetch s.find(needle)
+
+fn cp_split(s: str, sep: str): [str]:
+    let parts: [str] = []
+    sniff sep.length() == 0:
+        parts.push(s)
+        fetch parts
+    mut rest: str = s
+    loop while true:
+        let idx: int = rest.find(sep)
+        sniff idx < 0:
+            stay
+        parts.push(rest.slice(0, idx))
+        rest = rest.slice(idx + sep.length(), rest.length())
+    parts.push(rest)
+    fetch parts
+
+fn cp_upper(s: str): str:
+    mut out: str = ""
+    loop i in 0..s.length():
+        let c: int = ord_at(s, i)
+        sniff c >= 97 and c <= 122:
+            out = out + chr(c - 32)
+        else:
+            out = out + chr(c)
+    fetch out
+
+fn cp_lower(s: str): str:
+    mut out: str = ""
+    loop i in 0..s.length():
+        let c2: int = ord_at(s, i)
+        sniff c2 >= 65 and c2 <= 90:
+            out = out + chr(c2 + 32)
+        else:
+            out = out + chr(c2)
+    fetch out
+
+fn cp_trim(s: str): str:
+    mut beg: int = 0
+    mut endv: int = s.length()
+    loop while beg < endv and ord_at(s, beg) <= 32:
+        beg = beg + 1
+    loop while endv > beg and ord_at(s, endv - 1) <= 32:
+        endv = endv - 1
+    fetch s.slice(beg, endv)
+
+fn cp_starts_with(s: str, pfx: str): bool:
+    sniff pfx.length() > s.length():
+        fetch false
+    fetch s.slice(0, pfx.length()) == pfx
+
+fn cp_ends_with(s: str, sfx: str): bool:
+    sniff sfx.length() > s.length():
+        fetch false
+    fetch s.slice(s.length() - sfx.length(), s.length()) == sfx
+
+fn cp_replace(s: str, old_s: str, rep: str): str:
+    mut out: str = ""
+    mut i: int = 0
+    loop while i < s.length():
+        sniff cp_starts_with(s.slice(i, s.length()), old_s):
+            out = out + rep
+            i = i + old_s.length()
+        else:
+            out = out + s.slice(i, i + 1)
+            i = i + 1
+    fetch out
+
+# ---- natives ----
+
+fn vm_str_is_numeric(s: str): bool:
+    let n: int = s.length()
+    mut i: int = 0
+    sniff n > 0 and (ord_at(s, 0) == 43 or ord_at(s, 0) == 45):
+        i = 1
+    sniff i >= n:
+        fetch false
+    loop while i < n:
+        let c: int = ord_at(s, i)
+        sniff c < 48 or c > 57:
+            fetch false
+        i = i + 1
+    fetch true
+
+fn vm_call_native(m: VM, name: str, args: [Val]): Val:
+    sniff name == "input":
+        fetch v_str(input(args[0].s))
+    sniff name == "args":
+        let av2: [Val] = []
+        loop ai in 0..m.prog_args.length():
+            av2.push(v_str(m.prog_args[ai]))
+        fetch v_array(av2)
+    sniff name == "new_blank_breed":
+        sniff args[0].tag != T_KLASS:
+            vm_rt_error(m, "new_blank_breed expects a breed.")
+        let it0: Inst = new_inst(args[0].klass)
+        fetch v_instance(it0)
+    sniff name == "abs":
+        sniff args[0].tag == T_INT:
+            fetch v_int(abs(args[0].i))
+        fetch v_float(abs(args[0].f))
+    sniff name == "min":
+        sniff args[0].tag == T_INT and args[1].tag == T_INT:
+            fetch v_int(vm_int_min(args[0].i, args[1].i))
+        fetch v_float(min(vm_as_float(args[0]), vm_as_float(args[1])))
+    sniff name == "max":
+        sniff args[0].tag == T_INT and args[1].tag == T_INT:
+            fetch v_int(vm_int_max(args[0].i, args[1].i))
+        fetch v_float(max(vm_as_float(args[0]), vm_as_float(args[1])))
+    sniff name == "pow":
+        fetch v_float(pow(vm_as_float(args[0]), vm_as_float(args[1])))
+    sniff name == "sqrt":
+        fetch v_float(sqrt(vm_as_float(args[0])))
+    sniff name == "floor":
+        fetch v_int(floor(vm_as_float(args[0])))
+    sniff name == "ceil":
+        fetch v_int(ceil(vm_as_float(args[0])))
+    sniff name == "round":
+        fetch v_int(round(vm_as_float(args[0])))
+    sniff name == "sign":
+        fetch v_int(sign(vm_as_float(args[0])))
+    sniff name == "sin":
+        fetch v_float(sin(vm_as_float(args[0])))
+    sniff name == "cos":
+        fetch v_float(cos(vm_as_float(args[0])))
+    sniff name == "tan":
+        fetch v_float(tan(vm_as_float(args[0])))
+    sniff name == "asin":
+        fetch v_float(asin(vm_as_float(args[0])))
+    sniff name == "acos":
+        fetch v_float(acos(vm_as_float(args[0])))
+    sniff name == "atan":
+        fetch v_float(atan(vm_as_float(args[0])))
+    sniff name == "exp":
+        fetch v_float(exp(vm_as_float(args[0])))
+    sniff name == "log":
+        fetch v_float(log(vm_as_float(args[0])))
+    sniff name == "log2":
+        fetch v_float(log2(vm_as_float(args[0])))
+    sniff name == "log10":
+        fetch v_float(log10(vm_as_float(args[0])))
+    sniff name == "clamp":
+        fetch v_int(vm_int_clamp(args[0], args[1], args[2]))
+    sniff name == "random":
+        fetch v_float(random())
+    sniff name == "to_int":
+        fetch v_int(to_int(args[0].s))
+    sniff name == "to_float":
+        fetch v_float(to_float(args[0].s))
+    sniff name == "chr":
+        fetch v_str(chr(args[0].i))
+    sniff name == "try_int":
+        sniff vm_str_is_numeric(args[0].s):
+            fetch v_result(0, v_int(to_int(args[0].s)))
+        fetch v_result(1, v_str("invalid integer"))
+    sniff name == "try_float":
+        sniff vm_str_is_numeric(args[0].s):
+            fetch v_result(0, v_float(to_float(args[0].s)))
+        fetch v_result(1, v_str("invalid float"))
+    sniff name == "trim":
+        fetch v_str(cp_trim(args[0].s))
+    sniff name == "upper":
+        fetch v_str(cp_upper(args[0].s))
+    sniff name == "lower":
+        fetch v_str(cp_lower(args[0].s))
+    sniff name == "is_numeric":
+        fetch v_bool(vm_str_is_numeric(args[0].s))
+    sniff name == "ord_at":
+        fetch v_int(ord_at(args[0].s, args[1].i))
+    sniff name == "read_file":
+        fetch v_str(read_file(args[0].s))
+    sniff name == "write_file":
+        fetch v_bool(write_file(args[0].s, args[1].s))
+    sniff name == "file_readable":
+        fetch v_bool(file_readable(args[0].s))
+    sniff name == "io.write":
+        sniff args[0].i == 1:
+            write(1, args[1].s)
+            fetch v_bool(true)
+        fetch v_bool(false)
+    sniff name == "getenv":
+        fetch v_str(getenv(args[0].s))
+    sniff name == "exit":
+        m.exited = true
+        m.exit_code = args[0].i
+        fetch v_nil()
+    sniff name == "clock":
+        fetch v_float(clock())
+    sniff name == "PI":
+        fetch v_float(PI)
+    sniff name == "E":
+        fetch v_float(E)
+    sniff name == "repeat":
+        sniff args[1].i <= 0:
+            fetch v_str("")
+        mut rout2: str = ""
+        loop ri in 0..args[1].i:
+            rout2 = rout2 + args[0].s
+        fetch v_str(rout2)
+    sniff name == "contains":
+        fetch v_bool(cp_find(args[0].s, args[1].s) >= 0)
+    sniff name == "starts_with":
+        fetch v_bool(cp_starts_with(args[0].s, args[1].s))
+    sniff name == "ends_with":
+        fetch v_bool(cp_ends_with(args[0].s, args[1].s))
+    sniff name == "replace":
+        fetch v_str(cp_replace(args[0].s, args[1].s, args[2].s))
+    sniff name == "pad_left":
+        sniff args[0].s.length() >= args[1].i or args[2].s.length() == 0:
+            fetch v_str(args[0].s)
+        mut lout: str = ""
+        mut li: int = 0
+        loop while li < args[1].i - args[0].s.length():
+            lout = lout + args[2].s.slice(0, 1)
+            li = li + 1
+        fetch v_str(lout + args[0].s)
+    sniff name == "pad_right":
+        sniff args[0].s.length() >= args[1].i or args[2].s.length() == 0:
+            fetch v_str(args[0].s)
+        mut rout3: str = ""
+        mut ri3: int = 0
+        loop while ri3 < args[1].i - args[0].s.length():
+            rout3 = rout3 + args[2].s.slice(0, 1)
+            ri3 = ri3 + 1
+        fetch v_str(args[0].s + rout3)
+    sniff name == "is_alpha":
+        fetch v_bool(args[0].s.length() == 1 and ((args[0].s >= "A" and args[0].s <= "Z") or (args[0].s >= "a" and args[0].s <= "z")))
+    sniff name == "is_digit":
+        fetch v_bool(args[0].s.length() == 1 and (args[0].s >= "0" and args[0].s <= "9"))
+    sniff name == "is_ident_start":
+        fetch v_bool(args[0].s.length() == 1 and ((args[0].s >= "A" and args[0].s <= "Z") or (args[0].s >= "a" and args[0].s <= "z") or args[0].s == "_"))
+    sniff name == "is_ident_char":
+        fetch v_bool(args[0].s.length() == 1 and ((args[0].s >= "A" and args[0].s <= "Z") or (args[0].s >= "a" and args[0].s <= "z") or (args[0].s >= "0" and args[0].s <= "9") or args[0].s == "_"))
+    sniff name == "factorial":
+        sniff args[0].i < 0:
+            vm_rt_error(m, "factorial isn't defined for negative numbers.")
+        mut res: int = 1
+        mut fi: int = 2
+        loop while fi <= args[0].i:
+            res = res * fi
+            fi = fi + 1
+        fetch v_int(res)
+    sniff name == "gcd":
+        mut a: int = args[0].i
+        sniff a < 0:
+            a = 0 - a
+        mut b: int = args[1].i
+        sniff b < 0:
+            b = 0 - b
+        loop while b != 0:
+            let t: int = b
+            b = a % b
+            a = t
+        fetch v_int(a)
+    sniff name == "lcm":
+        mut la: int = args[0].i
+        sniff la < 0:
+            la = 0 - la
+        mut lb: int = args[1].i
+        sniff lb < 0:
+            lb = 0 - lb
+        sniff la == 0 or lb == 0:
+            fetch v_int(0)
+        mut x: int = la
+        mut y: int = lb
+        loop while y != 0:
+            let tt: int = y
+            y = x % y
+            x = tt
+        fetch v_int((la / x) * lb)
+    sniff name == "hypot":
+        fetch v_float(hypot(vm_as_float(args[0]), vm_as_float(args[1])))
+    vm_rt_error(m, "Unknown native '" + name + "'.")
+    fetch v_nil()
+
+fn vm_is_stdlib(mod: str): bool:
+    fetch mod == "math" or mod == "str" or mod == "io" or mod == "os"
+
+fn vm_stdlib_native(mod: str, member: str): Val:
+    # Constants push their value; functions push a named native.
+    sniff mod == "math" and member == "PI":
+        fetch v_float(PI)
+    sniff mod == "math" and member == "E":
+        fetch v_float(E)
+    fetch vm_native(member)
+
+# ---- method invokes ----
+
+fn vm_invoke_str(m: VM, name: str, argc: int):
+    let s: str = vm_peek(m, argc).s
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(s.length()))
+    esniff name == "slice" and argc == 2:
+        let endv: Val = vm_pop(m)
+        let begv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_str(cp_slice(s, begv.i, endv.i)))
+    esniff name == "find" and argc == 1:
+        let needle: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_int(cp_find(s, needle.s)))
+    esniff name == "contains" and argc == 1:
+        let nd: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_bool(cp_find(s, nd.s) >= 0))
+    esniff name == "chars" and argc == 0:
+        let chs: [Val] = []
+        loop ci in 0..s.length():
+            chs.push(v_str(s.slice(ci, ci + 1)))
+        vm_replace_top(m, v_array(chs))
+    esniff name == "count" and argc == 1:
+        let subv: Val = vm_pop(m)
+        vm_drop(m)
+        mut ncnt: int = 0
+        mut ci2: int = 0
+        loop while ci2 + subv.s.length() <= s.length():
+            sniff s.slice(ci2, ci2 + subv.s.length()) == subv.s:
+                ncnt = ncnt + 1
+                ci2 = ci2 + subv.s.length()
+            else:
+                ci2 = ci2 + 1
+        vm_push(m, v_int(ncnt))
+    esniff name == "reverse" and argc == 0:
+        vm_drop(m)
+        mut rout: str = ""
+        mut ri2: int = s.length() - 1
+        loop while ri2 >= 0:
+            rout = rout + s.slice(ri2, ri2 + 1)
+            ri2 = ri2 - 1
+        vm_push(m, v_str(rout))
+    esniff name == "char_at" and argc == 1:
+        let cav: Val = vm_pop(m)
+        vm_drop(m)
+        sniff cav.i < 0 or cav.i >= s.length():
+            vm_rt_error(m, "char_at() index " + nstr_v(cav.i) + " out of range.")
+        vm_push(m, v_str(s.slice(cav.i, cav.i + 1)))
+    esniff name == "split" and argc == 1:
+        let sep: Val = vm_pop(m)
+        vm_drop(m)
+        let parts: [Val] = []
+        let raw: [str] = cp_split(s, sep.s)
+        loop i in 0..raw.length():
+            parts.push(v_str(raw[i]))
+        vm_push(m, v_array(parts))
+    esniff name == "to_upper" and argc == 0:
+        vm_drop(m)
+        vm_push(m, v_str(cp_upper(s)))
+    esniff name == "to_lower" and argc == 0:
+        vm_drop(m)
+        vm_push(m, v_str(cp_lower(s)))
+    esniff name == "trim" and argc == 0:
+        vm_drop(m)
+        vm_push(m, v_str(cp_trim(s)))
+    esniff name == "replace" and argc == 2:
+        let rep: Val = vm_pop(m)
+        let old_s: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_str(cp_replace(s, old_s.s, rep.s)))
+    esniff name == "starts_with" and argc == 1:
+        let pfx: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_bool(cp_starts_with(s, pfx.s)))
+    esniff name == "ends_with" and argc == 1:
+        let sfx: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_bool(cp_ends_with(s, sfx.s)))
+    esniff name == "repeat" and argc == 1:
+        let cnt: Val = vm_pop(m)
+        vm_drop(m)
+        mut out: str = ""
+        loop i in 0..cnt.i:
+            out = out + s
+        vm_push(m, v_str(out))
+    else:
+        vm_rt_error(m, "str has no method '" + name + "'.")
+
+fn vm_invoke_array(m: VM, name: str, argc: int):
+    let arr: [Val] = vm_peek(m, argc).arr
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(arr.length()))
+    esniff name == "push" and argc == 1:
+        let pv: Val = vm_pop(m)
+        arr.push(pv)
+    esniff name == "pop" and argc == 0:
+        sniff arr.length() == 0:
+            vm_rt_error(m, "pop from empty array.")
+        let last: Val = arr[arr.length() - 1]
+        arr.pop()
+        vm_replace_top(m, last)
+    esniff name == "join" and argc == 1:
+        let sepv: Val = vm_pop(m)
+        vm_drop(m)
+        mut out: str = ""
+        loop i in 0..arr.length():
+            sniff i > 0:
+                out = out + sepv.s
+            out = out + value_repr(arr[i])
+        vm_push(m, v_str(out))
+    esniff name == "contains" and argc == 1:
+        let target: Val = vm_pop(m)
+        vm_drop(m)
+        mut found: bool = false
+        loop i in 0..arr.length():
+            sniff arr[i].eq(target):
+                found = true
+        vm_push(m, v_bool(found))
+    esniff name == "index_of" and argc == 1:
+        let target2: Val = vm_pop(m)
+        vm_drop(m)
+        mut at: int = 0 - 1
+        loop i2 in 0..arr.length():
+            sniff at < 0 and arr[i2].eq(target2):
+                at = i2
+        vm_push(m, v_int(at))
+    esniff name == "reverse" and argc == 0:
+        let rn: int = arr.length()
+        loop j in 0..rn / 2:
+            let tmp: Val = arr[j]
+            arr[j] = arr[rn - 1 - j]
+            arr[rn - 1 - j] = tmp
+    esniff name == "sort" and argc == 0:
+        sniff arr.length() > 1:
+            sniff not (arr[0].tag == T_INT or arr[0].tag == T_FLOAT or arr[0].tag == T_BOOL or arr[0].tag == T_STR):
+                vm_rt_error(m, "sort() only works on arrays of int, float, str, or bool.")
+            vm_sort_vals(arr)
+    esniff name == "sort_desc" and argc == 0:
+        sniff arr.length() > 1:
+            sniff not (arr[0].tag == T_INT or arr[0].tag == T_FLOAT or arr[0].tag == T_BOOL or arr[0].tag == T_STR):
+                vm_rt_error(m, "sort_desc() only works on arrays of int, float, str, or bool.")
+            vm_sort_desc_vals(arr)
+    esniff name == "clear" and argc == 0:
+        loop ci in 0..arr.length():
+            arr.pop()
+    esniff name == "insert" and argc == 2:
+        let val2: Val = vm_pop(m)
+        let iv2: Val = vm_pop(m)
+        sniff iv2.tag != T_INT:
+            vm_rt_error(m, "insert() index must be an integer.")
+        sniff iv2.i < 0 or iv2.i > arr.length():
+            vm_rt_error(m, "insert() index out of range.")
+        arr.push(v_nil())
+        mut ii: int = arr.length() - 1
+        loop while ii > iv2.i:
+            arr[ii] = arr[ii - 1]
+            ii = ii - 1
+        arr[iv2.i] = val2
+    esniff name == "extend" and argc == 1:
+        let other2: Val = vm_pop(m)
+        sniff other2.tag != T_ARRAY:
+            vm_rt_error(m, "extend() argument must be an array.")
+        loop ei in 0..other2.arr.length():
+            arr.push(other2.arr[ei])
+    esniff name == "remove_at" and argc == 1:
+        let rv: Val = vm_pop(m)
+        sniff rv.tag != T_INT:
+            vm_rt_error(m, "remove_at() index must be an integer.")
+        sniff rv.i < 0 or rv.i >= arr.length():
+            vm_rt_error(m, "remove_at() index out of range.")
+        let removed: Val = arr[rv.i]
+        mut ri: int = rv.i
+        loop while ri < arr.length() - 1:
+            arr[ri] = arr[ri + 1]
+            ri = ri + 1
+        arr.pop()
+        vm_replace_top(m, removed)
+    esniff name == "unique" and argc == 0:
+        let uniq: [Val] = []
+        loop ui in 0..arr.length():
+            mut seen: bool = false
+            loop uj in 0..uniq.length():
+                sniff uniq[uj].eq(arr[ui]):
+                    seen = true
+            sniff not seen:
+                uniq.push(arr[ui])
+        vm_drop(m)
+        vm_push(m, v_array(uniq))
+    esniff name == "sum" and argc == 0:
+        sniff arr.length() == 0:
+            vm_replace_top(m, v_int(0))
+        else:
+            sniff arr[0].tag == T_INT:
+                mut tsum: int = 0
+                loop k in 0..arr.length():
+                    sniff arr[k].tag != T_INT:
+                        vm_rt_error(m, "sum() needs a numeric array.")
+                    tsum = tsum + arr[k].i
+                vm_replace_top(m, v_int(tsum))
+            esniff arr[0].tag == T_FLOAT:
+                mut tsumf: float = 0.0
+                loop k2 in 0..arr.length():
+                    sniff arr[k2].tag != T_FLOAT:
+                        vm_rt_error(m, "sum() needs a numeric array.")
+                    tsumf = tsumf + arr[k2].f
+                vm_replace_top(m, v_float(tsumf))
+            else:
+                vm_rt_error(m, "sum() needs an array of int or float.")
+    esniff name == "min" and argc == 0:
+        sniff arr.length() == 0:
+            vm_rt_error(m, "min()/max() needs a non-empty array.")
+        sniff not (arr[0].tag == T_INT or arr[0].tag == T_FLOAT or arr[0].tag == T_STR):
+            vm_rt_error(m, "min()/max() needs an array of int, float, or str.")
+        mut best: Val = arr[0]
+        loop k2 in 1..arr.length():
+            sniff vm_lt(arr[k2], best):
+                best = arr[k2]
+        vm_replace_top(m, best)
+    esniff name == "max" and argc == 0:
+        sniff arr.length() == 0:
+            vm_rt_error(m, "min()/max() needs a non-empty array.")
+        sniff not (arr[0].tag == T_INT or arr[0].tag == T_FLOAT or arr[0].tag == T_STR):
+            vm_rt_error(m, "min()/max() needs an array of int, float, or str.")
+        mut best2: Val = arr[0]
+        loop k3 in 1..arr.length():
+            sniff vm_lt(best2, arr[k3]):
+                best2 = arr[k3]
+        vm_replace_top(m, best2)
+    esniff name == "elements" and argc == 0:
+        fetch
+    esniff name == "concat" and argc == 1:
+        let other: Val = vm_pop(m)
+        vm_drop(m)
+        let merged: [Val] = []
+        loop a in 0..arr.length():
+            merged.push(arr[a])
+        loop b in 0..other.arr.length():
+            merged.push(other.arr[b])
+        vm_push(m, v_array(merged))
+    else:
+        vm_rt_error(m, "array has no method '" + name + "'.")
+
+fn vm_invoke_dict(m: VM, name: str, argc: int):
+    let dt: VTable = tbl_of(vm_peek(m, argc))
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(dt.count()))
+    esniff name == "has" and argc == 1:
+        let kv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_bool(dt.has(kv)))
+    esniff name == "get" and argc == 2:
+        let defv: Val = vm_pop(m)
+        let kv2: Val = vm_pop(m)
+        vm_drop(m)
+        let out: Val = v_nil()
+        sniff dt.get(kv2, out):
+            vm_push(m, out)
+        else:
+            vm_push(m, defv)
+    esniff name == "remove" and argc == 1:
+        let kv3: Val = vm_pop(m)
+        vm_drop(m)
+        dt.delete_key(kv3)
+        vm_push(m, v_int(0))
+    esniff name == "keys" and argc == 0:
+        vm_drop(m)
+        let ks: [Val] = []
+        loop e in 0..dt.entries.length():
+            let ent: VTEntry = dt.entries[e]
+            sniff not ent.occupied:
+                stay
+            ks.push(ent.key)
+        vm_push(m, v_array(ks))
+    esniff name == "values" and argc == 0:
+        vm_drop(m)
+        let vs: [Val] = []
+        loop e2 in 0..dt.entries.length():
+            let ent2: VTEntry = dt.entries[e2]
+            sniff not ent2.occupied:
+                stay
+            vs.push(ent2.val)
+        vm_push(m, v_array(vs))
+    else:
+        vm_rt_error(m, "dict has no method '" + name + "'.")
+
+fn vm_invoke_set(m: VM, name: str, argc: int):
+    let st: VTable = tbl_of(vm_peek(m, argc))
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(st.count()))
+    esniff name == "has" and argc == 1:
+        let kv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_bool(st.has(kv)))
+    esniff name == "add" and argc == 1:
+        let av: Val = vm_pop(m)
+        vm_drop(m)
+        st.put(av, v_bool(true))
+        vm_push(m, v_int(0))
+    esniff name == "remove" and argc == 1:
+        let rv: Val = vm_pop(m)
+        vm_drop(m)
+        st.delete_key(rv)
+        vm_push(m, v_int(0))
+    esniff name == "elements" and argc == 0:
+        vm_drop(m)
+        let els: [Val] = []
+        loop e in 0..st.entries.length():
+            let ent: VTEntry = st.entries[e]
+            sniff not ent.occupied:
+                stay
+            els.push(ent.key)
+        vm_push(m, v_array(els))
+    else:
+        vm_rt_error(m, "set has no method '" + name + "'.")
+
+fn vm_invoke_tuple(m: VM, name: str, argc: int):
+    let items: [Val] = vm_peek(m, argc).arr
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(items.length()))
+    else:
+        vm_rt_error(m, "tuple has no method '" + name + "'.")
+
+fn vm_invoke_matrix(m: VM, name: str, argc: int):
+    let mat: matrix = vm_peek(m, argc).hmat
+    sniff name == "rows" and argc == 0:
+        vm_replace_top(m, v_int(mat.rows()))
+    esniff name == "cols" and argc == 0:
+        vm_replace_top(m, v_int(mat.cols()))
+    esniff name == "get" and argc == 2:
+        let cv: Val = vm_pop(m)
+        let rv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_float(mat.get(rv.i, cv.i)))
+    esniff name == "set" and argc == 3:
+        let fv: Val = vm_pop(m)
+        let cv2: Val = vm_pop(m)
+        let rv2: Val = vm_pop(m)
+        vm_drop(m)
+        sniff fv.tag == T_INT:
+            mat.set(rv2.i, cv2.i, to_float(nstr_v(fv.i)))
+        else:
+            mat.set(rv2.i, cv2.i, fv.f)
+        vm_push(m, v_int(0))
+    esniff name == "transpose" and argc == 0:
+        vm_drop(m)
+        vm_push(m, v_hmatrix(mat.transpose()))
+    else:
+        vm_rt_error(m, "matrix has no method '" + name + "'.")
+
+fn vm_invoke_bytes(m: VM, name: str, argc: int):
+    let bs: bytes = vm_peek(m, argc).hbytes
+    sniff name == "length" and argc == 0:
+        vm_replace_top(m, v_int(bs.length()))
+    esniff name == "get" and argc == 1:
+        let iv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_int(bs.get(iv.i)))
+    esniff name == "set" and argc == 2:
+        let vv: Val = vm_pop(m)
+        let iv2: Val = vm_pop(m)
+        vm_drop(m)
+        bs.set(iv2.i, vv.i)
+        vm_push(m, v_int(0))
+    esniff name == "slice" and argc == 2:
+        let ev: Val = vm_pop(m)
+        let bv: Val = vm_pop(m)
+        vm_drop(m)
+        vm_push(m, v_hbytes(bs.slice(bv.i, ev.i)))
+    esniff name == "to_str" and argc == 0:
+        vm_drop(m)
+        vm_push(m, v_str(bs.to_str()))
+    else:
+        vm_rt_error(m, "bytes has no method '" + name + "'.")
+
+# ---- calls ----
+
+fn vm_op_return(m: VM):
+    let result: Val = vm_pop(m)
+    let fr: Frame = vm_cur_frame(m)
+    vm_close_upvals_from(m, fr.base)
+    m.frames.pop()
+    sniff m.frames.length() == 0:
+        # Keep locals on the stack: module exports read them after return.
+        fetch
+    vm_trunc_stack(m, fr.base)
+    vm_push(m, result)
+
+fn vm_op_call(m: VM, argc: int):
+    let callee: Val = vm_peek(m, argc)
+    # Breed construction: map args onto named fields in declaration order.
+    sniff callee.tag == T_KLASS:
+        sniff argc != callee.klass.field_names.length():
+            vm_rt_error(m, "Breed '" + callee.klass.name + "' expects " + nstr_v(callee.klass.field_names.length()) + " fields but got " + nstr_v(argc) + ".")
+        let inst: Inst = new_inst(callee.klass)
+        let ft: VTable = inst_fields(inst)
+        loop i in 0..argc:
+            let arg_val: Val = m.stack[m.stack.length() - argc + i]
+            ft.put(v_str(callee.klass.field_names[i]), arg_val)
+        vm_trunc_stack(m, m.stack.length() - argc - 1)
+        vm_push(m, v_instance(inst))
+        fetch
+    sniff callee.tag == T_NATIVE:
+        mut args: [Val] = []
+        loop i in 0..argc:
+            args.push(vm_peek(m, argc - 1 - i))
+        let res: Val = vm_call_native(m, vm_native_name(callee), args)
+        loop j in 0..argc + 1:
+            vm_drop(m)
+        vm_push(m, res)
+        fetch
+    sniff callee.tag != T_CLOSURE:
+        vm_rt_error(m, "Can only call functions.")
+    let clo: Clo = callee.clo
+    sniff argc != clo.fno.arity:
+        vm_rt_error(m, "Expected " + nstr_v(clo.fno.arity) + " arguments but got " + nstr_v(argc) + ".")
+    let nf: Frame = vm_new_frame(clo, m.stack.length() - argc - 1)
+    m.frames.push(nf)
+
+fn vm_op_invoke(m: VM, name: str, argc: int):
+    let recv: Val = vm_peek(m, argc)
+    sniff recv.tag == T_KLASS:
+        # Static trick on the breed itself; slot 0 receives the class value.
+        sniff not recv.klass.methods.has(name):
+            vm_rt_error(m, "breed '" + recv.klass.name + "' has no static trick '" + name + "'.")
+        let sclo: Clo = recv.klass.methods[name]
+        sniff argc != sclo.fno.arity:
+            vm_rt_error(m, "static trick '" + name + "' expects " + nstr_v(sclo.fno.arity) + " arguments but got " + nstr_v(argc) + ".")
+        let snf: Frame = vm_new_frame(sclo, m.stack.length() - argc - 1)
+        m.frames.push(snf)
+        fetch
+    sniff recv.tag == T_INSTANCE:
+        sniff not recv.inst.klass.methods.has(name):
+            vm_rt_error(m, "'" + recv.inst.klass.name + "' instance has no method '" + name + "'.")
+        let clo: Clo = recv.inst.klass.methods[name]
+        sniff argc != clo.fno.arity:
+            vm_rt_error(m, "Method '" + name + "' expects " + nstr_v(clo.fno.arity) + " arguments but got " + nstr_v(argc) + ".")
+        let nf: Frame = vm_new_frame(clo, m.stack.length() - argc - 1)
+        m.frames.push(nf)
+        fetch
+    sniff recv.tag == T_STR:
+        vm_invoke_str(m, name, argc)
+        fetch
+    sniff recv.tag == T_ARRAY:
+        vm_invoke_array(m, name, argc)
+        fetch
+    sniff recv.tag == T_DICT:
+        vm_invoke_dict(m, name, argc)
+        fetch
+    sniff recv.tag == T_SET:
+        vm_invoke_set(m, name, argc)
+        fetch
+    sniff recv.tag == T_TUPLE:
+        vm_invoke_tuple(m, name, argc)
+        fetch
+    sniff recv.tag == T_HMATRIX:
+        vm_invoke_matrix(m, name, argc)
+        fetch
+    sniff recv.tag == T_HBYTES:
+        vm_invoke_bytes(m, name, argc)
+        fetch
+    vm_rt_error(m, "Type has no methods.")
+
+# ---- indexing ----
+
+fn vm_op_index_get(m: VM):
+    let idx: Val = vm_pop(m)
+    let obj: Val = vm_pop(m)
+    sniff obj.tag == T_STR and idx.tag == T_INT:
+        sniff idx.i < 0 or idx.i >= obj.s.length():
+            vm_rt_error(m, "String index " + nstr_v(idx.i) + " out of bounds (length " + nstr_v(obj.s.length()) + ").")
+        vm_push(m, v_str(obj.s.slice(idx.i, idx.i + 1)))
+    esniff obj.tag == T_ARRAY and idx.tag == T_INT:
+        sniff idx.i < 0 or idx.i >= obj.arr.length():
+            vm_rt_error(m, "Array index " + nstr_v(idx.i) + " out of bounds (length " + nstr_v(obj.arr.length()) + ").")
+        vm_push(m, obj.arr[idx.i])
+    esniff obj.tag == T_TUPLE and idx.tag == T_INT:
+        sniff idx.i < 0 or idx.i >= obj.arr.length():
+            vm_rt_error(m, "Tuple index out of bounds.")
+        vm_push(m, obj.arr[idx.i])
+    esniff obj.tag == T_DICT:
+        let out: Val = v_nil()
+        sniff tbl_of(obj).get(idx, out):
+            vm_push(m, out)
+        else:
+            vm_rt_error(m, "Key not found in dict.")
+    esniff obj.tag == T_HBYTES and idx.tag == T_INT:
+        vm_push(m, v_int(obj.hbytes.get(idx.i)))
+    else:
+        vm_rt_error(m, "Invalid index target.")
+
+fn vm_op_index_set(m: VM):
+    let value: Val = vm_pop(m)
+    let idx: Val = vm_pop(m)
+    let obj: Val = vm_pop(m)
+    sniff obj.tag == T_ARRAY and idx.tag == T_INT:
+        sniff idx.i < 0 or idx.i >= obj.arr.length():
+            vm_rt_error(m, "Array index " + nstr_v(idx.i) + " out of bounds (length " + nstr_v(obj.arr.length()) + ").")
+        obj.arr[idx.i] = value
+        vm_push(m, value)
+    esniff obj.tag == T_DICT:
+        tbl_of(obj).put(idx, value)
+        vm_push(m, value)
+    esniff obj.tag == T_HBYTES and idx.tag == T_INT and value.tag == T_INT:
+        obj.hbytes.set(idx.i, value.i)
+        vm_push(m, value)
+    else:
+        vm_rt_error(m, "Invalid index-set target.")
+
+# ---- classes ----
+
+fn vm_op_class(m: VM, ch: Chunk, fr: Frame):
+    let name_idx: int = ch.code[fr.ip]
+    let field_count: int = ch.code[fr.ip + 1]
+    fr.ip = fr.ip + 2
+    let k: Klass = new_klass(vm_const_str(ch, name_idx))
+    loop i in 0..field_count:
+        let fidx: int = ch.code[fr.ip]
+        fr.ip = fr.ip + 1
+        k.field_names.push(vm_const_str(ch, fidx))
+    vm_push(m, v_klass(k))
+
+fn vm_op_super_invoke(m: VM, ch: Chunk, fr: Frame):
+    let name_idx: int = ch.code[fr.ip]
+    let parent_idx: int = ch.code[fr.ip + 1]
+    let argc: int = ch.code[fr.ip + 2]
+    fr.ip = fr.ip + 3
+    let mname: str = vm_const_str(ch, name_idx)
+    let parent_name: str = vm_const_str(ch, parent_idx)
+    let recv: Val = vm_peek(m, argc)
+    sniff recv.tag != T_INSTANCE:
+        vm_rt_error(m, "'super' used outside breed method.")
+    mut scope: Klass = recv.inst.klass
+    loop while scope.uid != 0 and scope.name != parent_name:
+        scope = scope.super_klass
+    sniff not scope.methods.has(mname):
+        vm_rt_error(m, "super has no method '" + mname + "'.")
+    let clo: Clo = scope.methods[mname]
+    sniff argc != clo.fno.arity:
+        vm_rt_error(m, "Method '" + mname + "' expects " + nstr_v(clo.fno.arity) + " arguments but got " + nstr_v(argc) + ".")
+    let nf: Frame = vm_new_frame(clo, m.stack.length() - argc - 1)
+    m.frames.push(nf)
+
+fn vm_op_type_check(m: VM, ch: Chunk, fr: Frame):
+    let name_idx: int = ch.code[fr.ip]
+    fr.ip = fr.ip + 1
+    let tname: str = vm_const_str(ch, name_idx)
+    let subject: Val = vm_pop(m)
+    mut matches: bool = false
+    sniff tname == "int":
+        matches = subject.tag == T_INT
+    esniff tname == "float":
+        matches = subject.tag == T_FLOAT
+    esniff tname == "str":
+        matches = subject.tag == T_STR
+    esniff tname == "bool":
+        matches = subject.tag == T_BOOL
+    esniff subject.tag == T_INSTANCE:
+        mut scope: Klass = subject.inst.klass
+        loop while scope.uid != 0:
+            sniff scope.name == tname:
+                matches = true
+            scope = scope.super_klass
+    sniff matches:
+        vm_push(m, v_bool(true))
+    else:
+        vm_push(m, v_bool(false))
+
+# ---- constructors ----
+
+fn vm_op_matrix_new(m: VM, ch: Chunk, fr: Frame):
+    let mode: int = ch.code[fr.ip]
+    fr.ip = fr.ip + 1
+    sniff mode == 4:
+        let rows: int = ch.code[fr.ip]
+        let cols: int = ch.code[fr.ip + 1]
+        fr.ip = fr.ip + 2
+        let mat: matrix = Matrix(rows, cols)
+        let total: int = rows * cols
+        loop i in 0..total:
+            let v: Val = vm_pop(m)
+            let lin: int = total - 1 - i
+            sniff v.tag == T_INT:
+                mat.set(lin / cols, lin % cols, to_float(nstr_v(v.i)))
+            esniff v.tag == T_FLOAT:
+                mat.set(lin / cols, lin % cols, v.f)
+            else:
+                vm_rt_error(m, "Matrix literal elements must be numeric.")
+        vm_push(m, v_hmatrix(mat))
+    esniff mode == 5:
+        let nv: Val = vm_pop(m)
+        vm_push(m, v_hmatrix(Matrix.identity(nv.i)))
+    esniff mode == 6:
+        let cv: Val = vm_pop(m)
+        let rv: Val = vm_pop(m)
+        vm_push(m, v_hmatrix(Matrix.zeros(rv.i, cv.i)))
+    else:
+        sniff mode == 3:
+            let fill: Val = vm_pop(m)
+            let cv2: Val = vm_pop(m)
+            let rv2: Val = vm_pop(m)
+            sniff fill.tag == T_INT:
+                vm_push(m, v_hmatrix(Matrix(rv2.i, cv2.i, to_float(nstr_v(fill.i)))))
+            else:
+                vm_push(m, v_hmatrix(Matrix(rv2.i, cv2.i, fill.f)))
+        esniff mode == 2:
+            let cv3: Val = vm_pop(m)
+            let rv3: Val = vm_pop(m)
+            vm_push(m, v_hmatrix(Matrix(rv3.i, cv3.i)))
+        else:
+            vm_rt_error(m, "Matrix() takes 2 or 3 arguments.")
+
+fn vm_op_bytes_new(m: VM, mode: int):
+    sniff mode == 0:
+        let nv: Val = vm_pop(m)
+        vm_push(m, v_hbytes(bytes(nv.i)))
+    esniff mode == 1:
+        let av: Val = vm_pop(m)
+        let buf: bytes = bytes(av.arr.length())
+        loop i in 0..av.arr.length():
+            buf.set(i, av.arr[i].i)
+        vm_push(m, v_hbytes(buf))
+    else:
+        let sv: Val = vm_pop(m)
+        vm_push(m, v_hbytes(bytes.from_str(sv.s)))
+
+fn vm_op_length(m: VM):
+    let r: Val = vm_peek(m, 0)
+    sniff r.tag == T_ARRAY:
+        vm_replace_top(m, v_int(r.arr.length()))
+    esniff r.tag == T_STR:
+        vm_replace_top(m, v_int(r.s.length()))
+    esniff r.tag == T_DICT:
+        vm_replace_top(m, v_int(tbl_of(r).count()))
+    esniff r.tag == T_SET:
+        vm_replace_top(m, v_int(tbl_of(r).count()))
+    esniff r.tag == T_TUPLE:
+        vm_replace_top(m, v_int(r.arr.length()))
+    esniff r.tag == T_HBYTES:
+        vm_replace_top(m, v_int(r.hbytes.length()))
+    else:
+        vm_rt_error(m, "Type has no length().")
+
+# ---- imports ----
+
+# ---- THE DISPATCH LOOP ----
+
+fn vm_run_loop(m: VM):
+    loop while m.frames.length() > 0:
+        let fr: Frame = vm_cur_frame(m)
+        let ch: Chunk = fr.clo.fno.chunk
+        let op: int = ch.code[fr.ip]
+        fr.ip = fr.ip + 1
+        sniff op == 0:
+            let idx: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            vm_push(m, vm_const_to_val(ch, idx))
+        sniff op == 1:
+            let idxl: int = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+            fr.ip = fr.ip + 2
+            vm_push(m, vm_const_to_val(ch, idxl))
+        sniff op == 2:
+            vm_push(m, v_bool(true))
+        sniff op == 3:
+            vm_push(m, v_bool(false))
+        sniff op == 4:
+            vm_op_add(m)
+        sniff op == 5:
+            vm_op_sub(m)
+        sniff op == 6:
+            vm_op_mul(m)
+        sniff op == 7:
+            vm_op_div(m)
+        sniff op == 8:
+            vm_op_mod(m)
+        sniff op == 9:
+            vm_op_pow(m)
+        sniff op == 10:
+            let a10: Val = vm_pop(m)
+            sniff a10.tag == T_INT:
+                vm_push(m, v_int(0 - a10.i))
+            esniff a10.tag == T_FLOAT:
+                vm_push(m, v_float(0.0 - a10.f))
+            else:
+                vm_rt_error(m, "Can't negate that type.")
+        sniff op == 11:
+            vm_op_bitwise(m, "&")
+        sniff op == 12:
+            vm_op_bitwise(m, "|")
+        sniff op == 13:
+            vm_op_bitwise(m, "^")
+        sniff op == 14:
+            let a14: Val = vm_pop(m)
+            sniff a14.tag == T_INT:
+                vm_push(m, v_int(~a14.i))
+            else:
+                vm_rt_error(m, "Can't bitwise-not that type.")
+        sniff op == 15:
+            vm_op_shift(m, "<<")
+        sniff op == 16:
+            vm_op_shift(m, ">>")
+        sniff op == 17:
+            let b17: Val = vm_pop(m)
+            let a17: Val = vm_pop(m)
+            vm_push(m, v_bool(a17.eq(b17)))
+        sniff op == 18:
+            let b18: Val = vm_pop(m)
+            let a18: Val = vm_pop(m)
+            vm_push(m, v_bool(not a18.eq(b18)))
+        sniff op == 19:
+            vm_op_compare(m, "<")
+        sniff op == 20:
+            vm_op_compare(m, "<=")
+        sniff op == 21:
+            vm_op_compare(m, ">")
+        sniff op == 22:
+            vm_op_compare(m, ">=")
+        sniff op == 23:
+            let a23: Val = vm_pop(m)
+            sniff a23.tag == T_BOOL and a23.b:
+                vm_push(m, v_bool(false))
+            else:
+                vm_push(m, v_bool(true))
+        sniff op == 24:
+            let slot24: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            vm_push(m, m.stack[fr.base + slot24])
+        sniff op == 25:
+            let slot25: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            m.stack[fr.base + slot25] = vm_peek(m, 0)
+        sniff op == 26 or op == 75:
+            mut ni26: int = 0
+            sniff op == 26:
+                ni26 = ch.code[fr.ip]
+                fr.ip = fr.ip + 1
+            else:
+                ni26 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            let name26: str = vm_const_str(ch, ni26)
+            sniff m.globals.has(name26):
+                vm_push(m, m.globals[name26].v)
+            else:
+                vm_rt_error(m, "Undefined variable '" + name26 + "'.")
+        sniff op == 27 or op == 77:
+            mut ni27: int = 0
+            mut mf27: int = 0
+            sniff op == 27:
+                ni27 = ch.code[fr.ip]
+                mf27 = ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            else:
+                ni27 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                mf27 = ch.code[fr.ip + 2]
+                fr.ip = fr.ip + 3
+            vm_define_global(m, vm_const_str(ch, ni27), vm_pop(m), mf27 == 1)
+        sniff op == 28 or op == 76:
+            mut ni28: int = 0
+            sniff op == 28:
+                ni28 = ch.code[fr.ip]
+                fr.ip = fr.ip + 1
+            else:
+                ni28 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            let name28: str = vm_const_str(ch, ni28)
+            sniff m.globals.has(name28):
+                sniff not m.globals[name28].mutable:
+                    vm_rt_error(m, "Cannot assign to immutable variable '" + name28 + "'.")
+                m.globals[name28].v = vm_peek(m, 0)
+            else:
+                vm_rt_error(m, "Undefined variable '" + name28 + "'.")
+        sniff op == 29:
+            let j29: int = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+            fr.ip = fr.ip + 2
+            fr.ip = fr.ip + j29
+        sniff op == 30:
+            let j30: int = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+            fr.ip = fr.ip + 2
+            let cond30: Val = vm_peek(m, 0)
+            sniff cond30.tag == T_BOOL and not cond30.b:
+                fr.ip = fr.ip + j30
+        sniff op == 31:
+            let j31: int = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+            fr.ip = fr.ip + 2
+            fr.ip = fr.ip - j31
+        sniff op == 70:
+            let j70: int = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+            fr.ip = fr.ip + 2
+            let top70: Val = vm_peek(m, 0)
+            sniff top70.tag == T_MAYBE and top70.i == 0:
+                vm_replace_top(m, top70.arr[0])
+                fr.ip = fr.ip + j70
+            else:
+                vm_drop(m)
+        sniff op == 32:
+            vm_drop(m)
+        sniff op == 33:
+            let argc33: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            vm_op_call(m, argc33)
+        sniff op == 34:
+            vm_op_return(m)
+        sniff op == 35:
+            vm_bark(m, vm_pop(m))
+        sniff op == 36:
+            let cv36: Val = vm_pop(m)
+            sniff cv36.tag != T_BOOL or not cv36.b:
+                vm_rt_error(m, "Assertion failed.")
+        sniff op == 37:
+            let tv37: Val = vm_peek(m, 0)
+            sniff tv37.tag != T_STR:
+                vm_replace_top(m, v_str(value_repr(tv37)))
+        sniff op == 38 or op == 39:
+            mut ni38: int = 0
+            sniff op == 38:
+                ni38 = ch.code[fr.ip]
+                fr.ip = fr.ip + 1
+            else:
+                ni38 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            let argc38: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            vm_op_invoke(m, vm_const_str(ch, ni38), argc38)
+        sniff op == 40:
+            vm_op_index_get(m)
+        sniff op == 41:
+            vm_op_index_set(m)
+        sniff op == 42:
+            let cnt42: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 2
+            let items42: [Val] = []
+            loop i42 in 0..cnt42:
+                items42.push(v_nil())
+            loop j42 in 0..cnt42:
+                items42[cnt42 - 1 - j42] = vm_pop(m)
+            vm_push(m, v_array(items42))
+        sniff op == 43:
+            let pairs43: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let t43: VTable = table_new()
+            loop i43 in 0..pairs43:
+                let vv: Val = vm_pop(m)
+                let kk: Val = vm_pop(m)
+                t43.put(kk, vv)
+            vm_push(m, v_dict(t43))
+        sniff op == 44:
+            let cnt44: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let t44: VTable = table_new()
+            loop i44 in 0..cnt44:
+                t44.put(vm_pop(m), v_bool(true))
+            vm_push(m, v_set(t44))
+        sniff op == 45:
+            let cnt45: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let items45: [Val] = []
+            loop i45 in 0..cnt45:
+                items45.push(v_nil())
+            loop j45 in 0..cnt45:
+                items45[cnt45 - 1 - j45] = vm_pop(m)
+            vm_push(m, v_tuple(items45))
+        sniff op == 46:
+            vm_op_matrix_new(m, ch, fr)
+        sniff op == 47 or op == 48:
+            mut fi47: int = 0
+            sniff op == 47:
+                fi47 = ch.code[fr.ip]
+                fr.ip = fr.ip + 1
+            else:
+                fi47 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            let pf47: PFunction = vm_fn_const(m, ch, fi47)
+            let clo47: Clo = new_clo(pf47)
+            loop u47 in 0..pf47.upvalue_count:
+                let is_local: int = ch.code[fr.ip]
+                let uidx: int = ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+                sniff is_local == 1:
+                    clo47.upval_ids.push(vm_capture_upval(m, fr.base + uidx))
+                else:
+                    clo47.upval_ids.push(fr.clo.upval_ids[uidx])
+            vm_push(m, v_closure(clo47))
+        sniff op == 49:
+            let us49: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let uv49: Upval = vm_upval_of(fr.clo.upval_ids[us49])
+            sniff uv49.open:
+                vm_push(m, m.stack[uv49.slot])
+            else:
+                vm_push(m, uv49.v)
+        sniff op == 50:
+            let us50: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let uv50: Upval = vm_upval_of(fr.clo.upval_ids[us50])
+            sniff uv50.open:
+                m.stack[uv50.slot] = vm_peek(m, 0)
+            else:
+                uv50.v = vm_peek(m, 0)
+        sniff op == 51:
+            vm_close_upvals_from(m, vm_cur_frame(m).base)
+            vm_drop(m)
+        sniff op == 52:
+            vm_op_class(m, ch, fr)
+        sniff op == 53:
+            let pi53: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let pname53: str = vm_const_str(ch, pi53)
+            let recv53: Val = vm_peek(m, 0)
+            sniff recv53.tag != T_INSTANCE:
+                vm_rt_error(m, "Only breed instances have fields.")
+            let ft53: VTable = inst_fields(recv53.inst)
+            let key53: Val = v_str(pname53)
+            sniff ft53.has(key53):
+                let fv53: Val = v_nil()
+                ft53.get(key53, fv53)
+                vm_replace_top(m, fv53)
+            else:
+                vm_rt_error(m, "'" + recv53.inst.klass.name + "' instance has no field '" + pname53 + "'.")
+        sniff op == 54:
+            let pi54: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let val54: Val = vm_pop(m)
+            let recv54: Val = vm_pop(m)
+            let pname54: str = vm_const_str(ch, pi54)
+            sniff recv54.tag != T_INSTANCE:
+                vm_rt_error(m, "Only breed instances have fields.")
+            inst_fields(recv54.inst).put(v_str(pname54), val54)
+            vm_push(m, val54)
+        sniff op == 55 or op == 56:
+            mut mi55: int = 0
+            sniff op == 55:
+                mi55 = ch.code[fr.ip]
+                fr.ip = fr.ip + 1
+            else:
+                mi55 = (ch.code[fr.ip] << 8) | ch.code[fr.ip + 1]
+                fr.ip = fr.ip + 2
+            let mc: Val = vm_pop(m)
+            let kc: Val = vm_peek(m, 0)
+            let mn: str = vm_const_str(ch, mi55)
+            sniff kc.tag != T_KLASS:
+                vm_rt_error(m, "Bad method binding.")
+            kc.klass.methods[mn] = mc.clo
+        sniff op == 57:
+            let parent57: Val = vm_pop(m)
+            let child57: Val = vm_pop(m)
+            sniff child57.tag != T_KLASS or parent57.tag != T_KLASS:
+                vm_rt_error(m, "Bad inheritance.")
+            loop mk in parent57.klass.methods.keys():
+                child57.klass.methods[mk] = parent57.klass.methods[mk]
+            child57.klass.super_klass = parent57.klass
+        sniff op == 58:
+            vm_op_super_invoke(m, ch, fr)
+        sniff op == 59:
+            vm_op_type_check(m, ch, fr)
+        sniff op == 60:
+            let imp_fn: fn(VM, Chunk, Frame) = m.import_fn
+            imp_fn(m, ch, fr)
+        sniff op == 61:
+            let v61: int = ch.code[fr.ip]
+            let e61: int = ch.code[fr.ip + 1]
+            let off61: int = (ch.code[fr.ip + 2] << 8) | ch.code[fr.ip + 3]
+            fr.ip = fr.ip + 4
+            sniff m.stack[fr.base + v61].i >= m.stack[fr.base + e61].i:
+                fr.ip = fr.ip + off61
+        sniff op == 62:
+            let v62: int = ch.code[fr.ip]
+            let off62: int = (ch.code[fr.ip + 1] << 8) | ch.code[fr.ip + 2]
+            fr.ip = fr.ip + 3
+            sniff m.stack[fr.base + v62].i == 9223372036854775807:
+                vm_rt_error(m, "Integer overflow.")
+            m.stack[fr.base + v62] = v_int(m.stack[fr.base + v62].i + 1)
+            fr.ip = fr.ip - off62
+        sniff op == 63:
+            let v63: int = ch.code[fr.ip]
+            let e63: int = ch.code[fr.ip + 1]
+            let s63: int = ch.code[fr.ip + 2]
+            let off63: int = (ch.code[fr.ip + 3] << 8) | ch.code[fr.ip + 4]
+            fr.ip = fr.ip + 5
+            let var63: int = m.stack[fr.base + v63].i
+            let end63: int = m.stack[fr.base + e63].i
+            let step63: int = m.stack[fr.base + s63].i
+            sniff step63 == 0:
+                vm_rt_error(m, "loop step must not be zero")
+            mut exhausted63: bool = var63 >= end63
+            sniff step63 < 0:
+                exhausted63 = var63 <= end63
+            sniff exhausted63:
+                fr.ip = fr.ip + off63
+        sniff op == 64:
+            let v64: int = ch.code[fr.ip]
+            let s64: int = ch.code[fr.ip + 1]
+            let off64: int = (ch.code[fr.ip + 2] << 8) | ch.code[fr.ip + 3]
+            fr.ip = fr.ip + 4
+            m.stack[fr.base + v64] = v_int(m.stack[fr.base + v64].i + m.stack[fr.base + s64].i)
+            fr.ip = fr.ip - off64
+        sniff op == 65:
+            vm_op_length(m)
+        sniff op == 66:
+            let pv66: Val = vm_pop(m)
+            let rv66: Val = vm_pop(m)
+            rv66.arr.push(pv66)
+            vm_push(m, rv66)
+        sniff op == 67:
+            let tag67: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let pay67: Val = vm_pop(m)
+            vm_push(m, v_result(tag67, pay67))
+        sniff op == 68:
+            let tag68: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            sniff tag68 == 0:
+                let pay68: Val = vm_pop(m)
+                vm_push(m, v_maybe(0, pay68))
+            else:
+                vm_push(m, v_maybe(1, v_nil()))
+        sniff op == 69:
+            let top69: Val = vm_peek(m, 0)
+            sniff top69.i == 0:
+                vm_replace_top(m, top69.arr[0])
+            else:
+                let res69: Val = vm_pop(m)
+                let fr69: Frame = vm_cur_frame(m)
+                vm_close_upvals_from(m, fr69.base)
+                m.frames.pop()
+                sniff m.frames.length() == 0:
+                    stay
+                vm_trunc_stack(m, fr69.base)
+                vm_push(m, res69)
+        sniff op == 71:
+            let tag71: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let v71: Val = vm_pop(m)
+            sniff v71.tag == T_RESULT and v71.i == tag71:
+                vm_push(m, v_bool(true))
+            else:
+                vm_push(m, v_bool(false))
+        sniff op == 72:
+            let tag72: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            let v72: Val = vm_pop(m)
+            sniff v72.tag == T_MAYBE and v72.i == tag72:
+                vm_push(m, v_bool(true))
+            else:
+                vm_push(m, v_bool(false))
+        sniff op == 73:
+            let uv73: Val = vm_pop(m)
+            vm_push(m, uv73.arr[0])
+        sniff op == 74:
+            let mode74: int = ch.code[fr.ip]
+            fr.ip = fr.ip + 1
+            vm_op_bytes_new(m, mode74)
+
+
+fn vm_is_stdlib(mod: str): bool:
+    fetch mod == "math" or mod == "str" or mod == "io" or mod == "os"
+
+fn vm_resolve_module(base: str, module_path: str): str:
+    mut mm: str = module_path
+    sniff mm.length() >= 2 and mm.slice(0, 1) == "." and (mm.slice(1, 2) == "/" or mm.slice(1, 2) == "\\"):
+        mm = mm.slice(2, mm.length())
+    sniff base.length() > 0:
+        mut sep: str = "/"
+        sniff base.slice(base.length() - 1, base.length()) == "/" or base.slice(base.length() - 1, base.length()) == "\\":
+            sep = ""
+        fetch base + sep + mm
+    fetch mm
+
+fn vm_op_import(m: VM, ch: Chunk, fr: Frame):
+    let path_idx: int = ch.code[fr.ip]
+    let name_count: int = ch.code[fr.ip + 1]
+    fr.ip = fr.ip + 2
+    let mod_path: str = vm_const_str(ch, path_idx)
+    let names: [str] = []
+    loop i in 0..name_count:
+        names.push(vm_const_str(ch, ch.code[fr.ip]))
+        fr.ip = fr.ip + 1
+    sniff vm_is_stdlib(mod_path):
+        loop j in 0..names.length():
+            vm_push(m, vm_stdlib_native(mod_path, names[j]))
+        fetch
+    let resolved: str = vm_resolve_module(m.module_dir, mod_path)
+    mut probe: str = resolved
+    sniff not file_readable(probe) and not vm_ends_poodle(probe):
+        probe = probe + ".poodle"
+    let src: str = read_file(probe)
+    let lex: Lexer = Lexer.init(bytes.from_str(src))
+    let p: Parser = Parser.init(lex)
+    p.advance()
+    let prog: Node = p.parse_program()
+    sniff p.had_error:
+        vm_rt_error(m, "parse error in module " + mod_path)
+        fetch
+    let chk: Checker = Checker.init()
+    chk.module_dir = path_dirname(probe)
+    chk.chk(prog, PT.blank())
+    sniff chk.had_error:
+        vm_rt_error(m, "type error in module " + mod_path)
+        fetch
+    let mpf: PFunction = compile_program(m.ctx, prog)
+    let child: VM = vm_alloc(m.ctx)
+    child.module_dir = path_dirname(probe)
+    let ef: fn(VM, PFunction): int = m.exec_fn
+    ef(child, mpf)
+    sniff child.exited:
+        m.exited = true
+        m.exit_code = child.exit_code
+        fetch
+    # Build the export view by walking the module AST: top-level
+    # let/mut/fn/breed declarations occupy consecutive local slots on the
+    # child stack (retrieves occupy one slot per imported name).
+    let exports: dict[str, Val] = {}
+    mut slot: int = 0
+    loop si in 0..prog.program_stmts.length():
+        let stmt: Node = prog.program_stmts[si]
+        sniff stmt.kind == NODE_LET_DECL or stmt.kind == NODE_MUT_DECL:
+            exports[stmt.var_name.lexeme_str()] = child.stack[slot]
+            slot = slot + 1
+        esniff stmt.kind == NODE_FN_DEF:
+            exports[stmt.fn_name.lexeme_str()] = child.stack[slot]
+            slot = slot + 1
+        esniff stmt.kind == NODE_BREED_DEF:
+            exports[stmt.breed_name.lexeme_str()] = child.stack[slot]
+            slot = slot + 1
+        esniff stmt.kind == NODE_RETRIEVE:
+            slot = slot + stmt.retrieve_names.length()
+    loop k in 0..names.length():
+        sniff exports.has(names[k]):
+            vm_push(m, exports[names[k]])
+        else:
+            vm_rt_error(m, "Module '" + mod_path + "' has no member '" + names[k] + "'.")
+
+fn vm_run_script(m: VM, pf: PFunction): int:
+    m.run_fn = vm_run_loop
+    m.import_fn = vm_op_import
+    m.exec_fn = vm_run_script
+    let root_clo: Clo = new_clo(pf)
+    let f: Frame = vm_new_frame(root_clo, 0)
+    m.frames.push(f)
+    vm_define_global(m, "input", vm_native("input"), false)
+    vm_define_global(m, "new_blank_breed", vm_native("new_blank_breed"), false)
+    vm_run_loop(m)
+    sniff m.exited:
+        fetch m.exit_code
+    fetch 0
